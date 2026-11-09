@@ -42,6 +42,9 @@ interface RunResult {
   outputTokens: number;
   slips: string[];
   tier: string;
+  /** Largest prompt sent in one round (tokens), and how each round stopped. */
+  peakInputTokens: number;
+  stopReasons: Record<string, number>;
   end: string;
   finalText: string;
 }
@@ -105,7 +108,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
 
   const r: RunResult = {
     task: task.id, model: modelSpec, pass: false, failures: [], seconds: 0, rounds: 0, toolCalls: 0,
-    toolErrors: 0, asks: 0, inputTokens: 0, outputTokens: 0, slips: [], tier: profile.tier, end: "", finalText: "",
+    toolErrors: 0, asks: 0, inputTokens: 0, outputTokens: 0, slips: [], tier: profile.tier, peakInputTokens: 0, stopReasons: {}, end: "", finalText: "",
   };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMin * 60_000);
@@ -116,6 +119,8 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
     else if (ev.type === "round_end") {
       r.rounds++;
       r.inputTokens += ev.usage?.inputTokens ?? 0;
+      r.peakInputTokens = Math.max(r.peakInputTokens, ev.usage?.inputTokens ?? 0);
+      r.stopReasons[ev.stopReason] = (r.stopReasons[ev.stopReason] ?? 0) + 1;
       r.outputTokens += ev.usage?.outputTokens ?? 0;
       if (roundText.trim()) r.finalText = roundText;
       roundText = "";
@@ -199,11 +204,11 @@ async function main() {
   const lines = [
     `# Eval run ${stamp}`,
     "",
-    "| Model | Task | Result | Time (s) | Tool calls | Tool errors | Asks | Tokens in/out | Slips | Why it failed |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Model | Task | Result | Time (s) | Tool calls | Tool errors | Asks | Peak context | Tokens in/out | Slips | Why it failed |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...results.map(
       (r) =>
-        `| ${r.model} | ${r.task} | ${r.pass ? "pass" : "FAIL"} | ${r.seconds} | ${r.toolCalls} | ${r.toolErrors} | ${r.asks} | ${r.inputTokens}/${r.outputTokens} | ${r.slips.join(", ") || "-"} | ${r.failures.join("; ").replace(/\|/g, "/") || "-"} |`,
+        `| ${r.model} | ${r.task} | ${r.pass ? "pass" : "FAIL"} | ${r.seconds} | ${r.toolCalls} | ${r.toolErrors} | ${r.asks} | ${r.peakInputTokens} | ${r.inputTokens}/${r.outputTokens} | ${r.slips.join(", ") || "-"} | ${r.failures.join("; ").replace(/\|/g, "/") || "-"} |`,
     ),
     "",
     "## Pass rate by model",

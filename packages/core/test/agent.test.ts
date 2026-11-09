@@ -74,6 +74,20 @@ describe("Agent", () => {
     expect(tools.every((t) => t.role === "tool" && t.isError)).toBe(true);
   });
 
+  it("doesn't end a turn on an empty reply, and says so when the model ran out of room", async () => {
+    const provider = scripted([
+      [{ type: "thinking", text: "hmm" }, { type: "done", stopReason: "end" }],
+      [{ type: "text", text: "Done." }, { type: "done", stopReason: "end" }],
+    ]);
+    const agent = new Agent({ provider, model: "m", tools: [], cwd: os.tmpdir(), systemPrompt: "s", ask: async () => false });
+    expect((await collect(agent.run("go"))).at(-1)).toEqual({ type: "turn_end", reason: "done" });
+    expect(provider.requests[1]!.messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("last reply was empty") });
+
+    const full = scripted([[{ type: "thinking", text: "long..." }, { type: "done", stopReason: "max_tokens" }]]);
+    const a2 = new Agent({ provider: full, model: "m", tools: [], cwd: os.tmpdir(), systemPrompt: "s", ask: async () => false });
+    expect((await collect(a2.run("go"))).at(-1)).toMatchObject({ reason: "error", error: expect.stringContaining("ran out of room") });
+  });
+
   it("reports provider errors and stops", async () => {
     const provider = scripted([]);
     const agent = new Agent({ provider, model: "m", tools: [], cwd: os.tmpdir(), systemPrompt: "s", ask: async () => false });

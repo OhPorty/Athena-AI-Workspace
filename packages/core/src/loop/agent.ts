@@ -64,6 +64,7 @@ export class Agent {
       signal,
     };
     const textMode = this.profile.textTools;
+    let emptyInARow = 0;
     try {
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
@@ -102,6 +103,19 @@ export class Agent {
         }
         this.messages.push({ role: "assistant", content: text, toolCalls: calls.length ? calls : undefined, thinking: thinking || undefined });
         yield { type: "round_end", usage, stopReason };
+
+        // A reply with no words and no tool call is not an answer (often the model
+        // thought itself out of room, or its output got cut). Never end a turn on it silently.
+        if (!calls.length && !text.trim()) {
+          if (stopReason === "max_tokens") {
+            return yield { type: "turn_end", reason: "error", error: "The model ran out of room before replying (its context window or output limit is full)." };
+          }
+          emptyInARow++;
+          if (emptyInARow > 2) return yield { type: "turn_end", reason: "error", error: "The model kept returning empty replies." };
+          this.messages.push({ role: "user", content: "[Your last reply was empty. Continue the task: make your next tool call, or give your final answer.]" });
+          continue;
+        }
+        emptyInARow = 0;
         if (!calls.length) return yield { type: "turn_end", reason: "done" };
 
         for (const call of calls) {
