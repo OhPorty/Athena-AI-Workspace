@@ -1,0 +1,83 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { Agent, type AgentEvent } from "../src/loop/agent.ts";
+import type { ChatRequest, Provider, StreamEvent } from "../src/providers/types.ts";
+import { coreTools } from "../src/tools/index.ts";
+
+/** A provider that plays back scripted rounds and records what it was sent. */
+function scripted(rounds: StreamEvent[][]): Provider & { requests: ChatRequest[] } {
+  const requests: ChatRequest[] = [];
+  return {
+    id: "scripted",
+    requests,
+    async *chat(req) {
+      requests.push(structuredClone({ ...req, signal: undefined }));
+      const round = rounds.shift();
+      if (!round) throw new Error("script ran out");
+      for (const ev of round) yield ev;
+    },
+    async listModels() {
+      return [];
+    },
+  };
+}
+
+async function collect(gen: AsyncIterable<AgentEvent>) {
+  const out: AgentEvent[] = [];
+  for await (const ev of gen) out.push(ev);
+  return out;
+}
+
+describe("Agent", () => {
+  it("runs tool calls and feeds results back until the model answers", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-agent-"));
+    await fs.writeFile(path.join(dir, "n.txt"), "41\n");
+    const provider = scripted([
+      [
+        { type: "text", text: "Reading it." },
+        { type: "tool_call", call: { id: "c1", name: "read", args: { path: "n.txt" } } },
+        { type: "done", stopReason: "tool_calls" },
+      ],
+      [
+        { type: "text", text: "It says 41." },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    const agent = new Agent({ provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "sys", ask: async () => false });
+    const events = await collect(agent.run("what's in n.txt?"));
+    expect(events.at(-1)).toEqual({ type: "turn_end", reason: "done" });
+    const second = provider.requests[1]!.messages;
+    expect(second.at(-1)).toMatchObject({ role: "tool", toolCallId: "c1", content: "1\t41" });
+    expect(second.at(-2)).toMatchObject({ role: "assistant", content: "Reading it." });
+  });
+
+  it("turns unknown tools, bad JSON and bad arguments into errors the model can act on", async () => {
+    const provider = scripted([
+      [
+        { type: "tool_call", call: { id: "a", name: "nope", args: {} } },
+        { type: "tool_call", call: { id: "b", name: "read", args: {}, parseError: "bad json" } },
+        { type: "tool_call", call: { id: "c", name: "read", args: {} } },
+        { type: "done", stopReason: "tool_calls" },
+      ],
+      [{ type: "done", stopReason: "end" }],
+    ]);
+    const agent = new Agent({ provider, model: "m", tools: coreTools, cwd: os.tmpdir(), systemPrompt: "s", ask: async () => false });
+    await collect(agent.run("go"));
+    const tools = provider.requests[1]!.messages.filter((m) => m.role === "tool");
+    expect(tools.map((t) => t.content)).toEqual([
+      expect.stringContaining('no tool named "nope"'),
+      expect.stringContaining("could not be read"),
+      expect.stringContaining("path is required"),
+    ]);
+    expect(tools.every((t) => t.role === "tool" && t.isError)).toBe(true);
+  });
+
+  it("reports provider errors and stops", async () => {
+    const provider = scripted([]);
+    const agent = new Agent({ provider, model: "m", tools: [], cwd: os.tmpdir(), systemPrompt: "s", ask: async () => false });
+    const events = await collect(agent.run("hi"));
+    expect(events.at(-1)).toMatchObject({ type: "turn_end", reason: "error" });
+  });
+});

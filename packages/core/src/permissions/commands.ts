@@ -1,0 +1,130 @@
+// Decides which shell commands need a yes from the person before they run.
+// Commands run on the host (like Claude Code), so anything that deletes,
+// discards work, touches the system, or escalates privileges always asks.
+// This is a safety net for honest mistakes, not a sandbox against a hostile
+// model: it parses common shell shapes, and when unsure it asks.
+
+import path from "node:path";
+import { isInside } from "../tools/paths.ts";
+
+export interface CommandVerdict {
+  ask: boolean;
+  reasons: string[];
+}
+
+const DELETE_CMDS = new Set(["rm", "rmdir", "unlink", "shred", "trash", "trash-put"]);
+const PRIVILEGE_CMDS = new Set(["sudo", "su", "doas", "pkexec"]);
+const SYSTEM_CMDS = new Set([
+  "mkfs", "dd", "fdisk", "sfdisk", "parted", "wipefs", "mkswap", "swapoff", "mount", "umount",
+  "shutdown", "reboot", "poweroff", "halt", "init", "systemctl", "service", "crontab",
+  "useradd", "userdel", "usermod", "passwd", "chpasswd", "visudo", "iptables", "ufw",
+]);
+const PREFIX_CMDS = new Set(["env", "nohup", "nice", "time", "timeout", "xargs", "command", "exec", "stdbuf"]);
+
+/** Split a command line into simple commands at ; && || | & and newlines, and pull out $( ) and backtick bodies. */
+export function splitCommands(cmd: string): string[] {
+  const out: string[] = [];
+  const subs = [...cmd.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)].map((m) => m[1] ?? m[2] ?? "");
+  for (const s of subs) out.push(...splitCommands(s));
+  let cur = "";
+  let quote: string | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i]!;
+    if (quote) {
+      cur += c;
+      if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      cur += c;
+    } else if (c === "\\" && i + 1 < cmd.length) {
+      cur += c + cmd[++i];
+    } else if (c === ";" || c === "\n" || c === "|" || c === "&") {
+      if (c === "&" && cmd[i + 1] === ">") {
+        cur += c;
+        continue;
+      }
+      if (cur.trim()) out.push(cur.trim());
+      cur = "";
+      if ((c === "|" || c === "&") && cmd[i + 1] === c) i++;
+    } else cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+export function words(simple: string): string[] {
+  const out: string[] = [];
+  const re = /'([^']*)'|"((?:\\.|[^"\\])*)"|(\S+)/g;
+  for (const m of simple.matchAll(re)) out.push(m[1] ?? m[2] ?? m[3] ?? "");
+  return out;
+}
+
+function baseName(word: string): string {
+  return path.basename(word);
+}
+
+export function classifyCommand(command: string, cwd: string): CommandVerdict {
+  const reasons = new Set<string>();
+  const outside = (p: string) => {
+    if (!p || p.startsWith("-")) return false;
+    const expanded = p.startsWith("~") ? path.join(process.env.HOME ?? "/", p.slice(1)) : p;
+    if (expanded === "/" || expanded === "/*") return true;
+    return !isInside(cwd, path.resolve(cwd, expanded));
+  };
+
+  if (/:\s*\(\s*\)\s*\{/.test(command)) reasons.add("looks like a fork bomb");
+  if (/\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/.test(command)) reasons.add("runs a script downloaded from the internet");
+
+  for (const simple of splitCommands(command)) {
+    let w = words(simple);
+    // Skip leading VAR=value assignments and wrapper commands.
+    while (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]!) || PREFIX_CMDS.has(baseName(w[0]!)))) {
+      const name = baseName(w[0]!);
+      w = w.slice(1);
+      if (name === "timeout" && w.length && /^\d/.test(w[0]!)) w = w.slice(1);
+      while (w.length && w[0]!.startsWith("-")) w = w.slice(1);
+    }
+    if (!w.length) continue;
+    const name = baseName(w[0]!);
+    const args = w.slice(1);
+
+    if (PRIVILEGE_CMDS.has(name)) reasons.add(`runs as another user (${name})`);
+    if (DELETE_CMDS.has(name)) reasons.add("deletes files");
+    if (SYSTEM_CMDS.has(name) || name.startsWith("mkfs.")) reasons.add(`changes the system (${name})`);
+    if (name === "eval" || ((name === "bash" || name === "sh" || name === "zsh") && args.includes("-c"))) {
+      reasons.add("runs a command built from text, which can't be checked first");
+    }
+    if (name === "find" && (args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir") && DELETE_CMDS.has(baseName(args[i + 1] ?? ""))))) {
+      reasons.add("deletes files");
+    }
+    if ((name === "chmod" || name === "chown" || name === "chgrp") && (args.some((a) => /^-[a-zA-Z]*R/.test(a) || a === "--recursive") || args.some(outside))) {
+      reasons.add(`changes permissions${args.some(outside) ? " outside the workspace" : " recursively"}`);
+    }
+    if ((name === "mv" || name === "cp" || name === "ln" || name === "install" || name === "tee" || name === "truncate") && args.some(outside)) {
+      reasons.add(`writes outside the workspace (${name})`);
+    }
+    if (name === "kill" || name === "killall" || name === "pkill") reasons.add("stops running processes");
+    if (name === "git") {
+      const sub = args.find((a) => !a.startsWith("-"));
+      const rest = args.join(" ");
+      if (sub === "push" && /(^|\s)(-f|--force|--force-with-lease|--delete|-d)(\s|=|$)/.test(rest)) reasons.add("force-pushes or deletes a remote branch");
+      if (sub === "reset" && /--hard/.test(rest)) reasons.add("discards uncommitted work (git reset --hard)");
+      if (sub === "clean") reasons.add("deletes untracked files (git clean)");
+      if (sub === "checkout" && /(^|\s)(--|\.)(\s|$)/.test(rest)) reasons.add("discards uncommitted changes");
+      if (sub === "restore") reasons.add("discards uncommitted changes");
+      if (sub === "rm") reasons.add("deletes files");
+      if (sub === "branch" && /(^|\s)-D(\s|$)/.test(rest)) reasons.add("deletes a branch");
+      if (sub === "stash" && /\b(drop|clear)\b/.test(rest)) reasons.add("deletes stashed work");
+    }
+    // Output redirection to a file outside the workspace or to a device.
+    for (const m of simple.matchAll(/(?:^|[^0-9&])>>?\s*("[^"]*"|'[^']*'|[^\s;&|]+)/g)) {
+      const target = m[1]!.replace(/^["']|["']$/g, "");
+      if (target.startsWith("/dev/") && !/^\/dev\/(null|stdout|stderr|tty)$/.test(target)) reasons.add("writes to a device");
+      else if (!target.startsWith("/dev/") && !target.startsWith("&") && outside(target)) reasons.add("writes outside the workspace");
+    }
+  }
+  return { ask: reasons.size > 0, reasons: [...reasons] };
+}

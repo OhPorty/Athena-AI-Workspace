@@ -1,0 +1,25 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DEFAULT_PROVIDERS, type ProviderConfig } from "./providers/index.ts";
+
+export interface AthenaConfig {
+  /** "<provider>:<model>", e.g. "ollama:qwen3.5:4b" */
+  defaultModel?: string;
+  providers: Record<string, ProviderConfig>;
+  /** Context window to request from engines that need one set (Ollama). */
+  contextWindow?: number;
+}
+
+export const CONFIG_DIR = path.join(os.homedir(), ".athena");
+export const CONFIG_PATH = path.join(CONFIG_DIR, "config.json");
+
+export async function loadConfig(file = CONFIG_PATH): Promise<AthenaConfig> {
+  let user: Partial<AthenaConfig> = {};
+  try {
+    user = JSON.parse(await fs.readFile(file, "utf8")) as Partial<AthenaConfig>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`Could not read ${file}: ${(err as Error).message}`);
+  }
+  return { ...user, providers: { ...DEFAULT_PROVIDERS, ...(user.providers ?? {}) } };
+}

@@ -1,0 +1,103 @@
+// The one interface every model engine is turned into. The agent loop only
+// ever sees these types, never a provider's own wire format.
+
+export type JSONSchema = {
+  type?: string | string[];
+  description?: string;
+  properties?: Record<string, JSONSchema>;
+  required?: string[];
+  items?: JSONSchema;
+  enum?: unknown[];
+  default?: unknown;
+  minimum?: number;
+  maximum?: number;
+  additionalProperties?: boolean | JSONSchema;
+};
+
+export interface ToolSchema {
+  name: string;
+  description: string;
+  parameters: JSONSchema;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+  /** Set when the model sent arguments that were not valid JSON. */
+  parseError?: string;
+}
+
+export type Message =
+  | { role: "system"; content: string }
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string; toolCalls?: ToolCall[]; thinking?: string }
+  | { role: "tool"; toolCallId: string; toolName: string; content: string; isError?: boolean };
+
+export interface ChatRequest {
+  model: string;
+  messages: Message[];
+  tools?: ToolSchema[];
+  /** Context window to run the model with (engines like Ollama default to a tiny one). */
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  temperature?: number;
+  signal?: AbortSignal;
+}
+
+export interface Usage {
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+export type StopReason = "end" | "tool_calls" | "max_tokens" | "aborted" | "other";
+
+export type StreamEvent =
+  | { type: "text"; text: string }
+  | { type: "thinking"; text: string }
+  | { type: "tool_call"; call: ToolCall }
+  | { type: "done"; stopReason: StopReason; usage?: Usage };
+
+export interface ModelInfo {
+  id: string;
+  contextWindow?: number;
+  parameterCount?: number;
+  supportsTools?: boolean;
+  supportsVision?: boolean;
+}
+
+export interface Provider {
+  readonly id: string;
+  chat(req: ChatRequest): AsyncIterable<StreamEvent>;
+  listModels(): Promise<ModelInfo[]>;
+}
+
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = "ProviderError";
+  }
+}
+
+let callCounter = 0;
+export function newCallId(): string {
+  callCounter += 1;
+  return `call_${Date.now().toString(36)}_${callCounter}`;
+}
+
+/** Parse tool-call arguments, keeping the error instead of throwing so the model can be told. */
+export function parseArgs(raw: string | undefined): { args: Record<string, unknown>; parseError?: string } {
+  if (raw === undefined || raw.trim() === "") return { args: {} };
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return { args: value as Record<string, unknown> };
+    }
+    return { args: {}, parseError: "arguments must be a JSON object" };
+  } catch (err) {
+    return { args: {}, parseError: `arguments were not valid JSON: ${(err as Error).message}` };
+  }
+}

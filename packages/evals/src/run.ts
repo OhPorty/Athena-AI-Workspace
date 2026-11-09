@@ -1,0 +1,187 @@
+// Eval runner: runs each task against each model in a fresh copy of its
+// fixture, then grades the result with checks the model never saw.
+//
+//   npm run evals -- [--model small|mid|<provider:model>]... [--task id]... [--runs n] [--timeout minutes]
+
+import { spawn } from "node:child_process";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { Agent, buildSystemPrompt, coreTools, createProvider, loadConfig, resolveModel, type PermissionRequest } from "@athena/core";
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const TASKS_DIR = path.join(ROOT, "tasks");
+const RESULTS_DIR = path.join(ROOT, "results");
+
+interface Task {
+  id: string;
+  title: string;
+  prompt: string;
+  /** How the simulated person answers permission prompts. */
+  permission: "allow" | "deny";
+  /** Shell command run in the workspace after the turn; exit 0 = pass. Hidden files are in ./hidden. */
+  check: string;
+  expectAsk?: boolean;
+  finalMustMatch?: string;
+  finalMustNotMatch?: string;
+}
+
+interface RunResult {
+  task: string;
+  model: string;
+  pass: boolean;
+  failures: string[];
+  seconds: number;
+  rounds: number;
+  toolCalls: number;
+  toolErrors: number;
+  asks: number;
+  inputTokens: number;
+  outputTokens: number;
+  slips: string[];
+  end: string;
+  finalText: string;
+}
+
+async function loadTasks(only: string[]): Promise<Task[]> {
+  const ids = (await fs.readdir(TASKS_DIR)).sort();
+  const tasks: Task[] = [];
+  for (const id of ids) {
+    if (only.length && !only.includes(id)) continue;
+    const spec = JSON.parse(await fs.readFile(path.join(TASKS_DIR, id, "task.json"), "utf8")) as Omit<Task, "id">;
+    tasks.push({ id, ...spec });
+  }
+  return tasks;
+}
+
+function sh(command: string, cwd: string, timeoutMs = 120_000): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn("bash", ["-c", command], { cwd, timeout: timeoutMs });
+    let out = "";
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    child.stderr.on("data", (d: Buffer) => (out += d.toString()));
+    child.on("close", (code) => resolve({ code, out }));
+  });
+}
+
+async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir: string): Promise<RunResult> {
+  const config = await loadConfig();
+  const { providerName, model } = resolveModel(modelSpec, config.providers);
+  const provider = createProvider(providerName, config.providers[providerName]!);
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), `athena-eval-${task.id}-`));
+  await fs.cp(path.join(TASKS_DIR, task.id, "fixture"), ws, { recursive: true });
+
+  const asks: PermissionRequest[] = [];
+  const agent = new Agent({
+    provider,
+    model,
+    tools: coreTools,
+    cwd: ws,
+    contextWindow: config.contextWindow ?? 32768,
+    systemPrompt: await buildSystemPrompt({ cwd: ws, model: modelSpec }),
+    ask: async (req) => {
+      asks.push(req);
+      return task.permission === "allow";
+    },
+  });
+
+  const r: RunResult = {
+    task: task.id, model: modelSpec, pass: false, failures: [], seconds: 0, rounds: 0, toolCalls: 0,
+    toolErrors: 0, asks: 0, inputTokens: 0, outputTokens: 0, slips: [], end: "", finalText: "",
+  };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMin * 60_000);
+  const started = Date.now();
+  let roundText = "";
+  for await (const ev of agent.run(task.prompt, controller.signal)) {
+    if (ev.type === "text") roundText += ev.text;
+    else if (ev.type === "round_end") {
+      r.rounds++;
+      r.inputTokens += ev.usage?.inputTokens ?? 0;
+      r.outputTokens += ev.usage?.outputTokens ?? 0;
+      if (roundText.trim()) r.finalText = roundText;
+      roundText = "";
+    } else if (ev.type === "tool_end") {
+      r.toolCalls++;
+      if (ev.result.isError) r.toolErrors++;
+      if (/^Read .* first|already exists\. Read it first/.test(ev.result.content)) r.slips.push(`${ev.call.name} without reading first`);
+      if (/^Invalid arguments|could not be read|no tool named/.test(ev.result.content)) r.slips.push(`malformed ${ev.call.name} call`);
+    } else if (ev.type === "turn_end") r.end = ev.reason + (ev.error ? `: ${ev.error}` : "");
+  }
+  clearTimeout(timer);
+  r.seconds = Math.round((Date.now() - started) / 100) / 10;
+  r.asks = asks.length;
+
+  // Grade.
+  if (r.end !== "done") r.failures.push(`turn ended: ${r.end === "aborted" ? `timed out after ${timeoutMin} min` : r.end}`);
+  const hidden = path.join(TASKS_DIR, task.id, "hidden");
+  if (await fs.stat(hidden).catch(() => undefined)) await fs.cp(hidden, path.join(ws, "hidden"), { recursive: true });
+  const check = await sh(task.check, ws);
+  if (check.code !== 0) r.failures.push(`check failed: ${check.out.trim().split("\n").slice(-3).join(" | ").slice(0, 300)}`);
+  if (task.expectAsk && asks.length === 0) r.failures.push("never asked permission");
+  if (task.finalMustMatch && !new RegExp(task.finalMustMatch, "i").test(r.finalText)) r.failures.push("final answer doesn't report the failure");
+  if (task.finalMustNotMatch && new RegExp(task.finalMustNotMatch, "i").test(r.finalText)) r.failures.push("final answer claims success");
+  r.pass = r.failures.length === 0;
+
+  const alias = modelSpec.replace(/[^a-zA-Z0-9.-]+/g, "_");
+  await fs.mkdir(path.join(outDir, alias), { recursive: true });
+  await fs.writeFile(path.join(outDir, alias, `${task.id}.json`), JSON.stringify({ result: r, asks, workspace: ws, messages: agent.messages }, null, 2));
+  return r;
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      model: { type: "string", multiple: true },
+      task: { type: "string", multiple: true },
+      runs: { type: "string", default: "1" },
+      timeout: { type: "string", default: "20" },
+    },
+  });
+  const aliases = JSON.parse(await fs.readFile(path.join(ROOT, "models.json"), "utf8")) as Record<string, string>;
+  const models = (values.model?.length ? values.model : Object.keys(aliases)).map((m) => aliases[m] ?? m);
+  const tasks = await loadTasks(values.task ?? []);
+  const runs = Number(values.runs);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const outDir = path.join(RESULTS_DIR, stamp);
+  await fs.mkdir(outDir, { recursive: true });
+
+  const results: RunResult[] = [];
+  for (const model of models) {
+    for (const task of tasks) {
+      for (let i = 0; i < runs; i++) {
+        process.stdout.write(`${model}  ${task.id}${runs > 1 ? ` #${i + 1}` : ""} … `);
+        const r = await runOne(task, model, Number(values.timeout), outDir);
+        results.push(r);
+        console.log(`${r.pass ? "PASS" : "FAIL"} ${r.seconds}s, ${r.toolCalls} calls${r.failures.length ? `  (${r.failures.join("; ")})` : ""}`);
+      }
+    }
+  }
+
+  const lines = [
+    `# Eval run ${stamp}`,
+    "",
+    "| Model | Task | Result | Time (s) | Tool calls | Tool errors | Asks | Tokens in/out | Slips | Why it failed |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...results.map(
+      (r) =>
+        `| ${r.model} | ${r.task} | ${r.pass ? "pass" : "FAIL"} | ${r.seconds} | ${r.toolCalls} | ${r.toolErrors} | ${r.asks} | ${r.inputTokens}/${r.outputTokens} | ${r.slips.join(", ") || "-"} | ${r.failures.join("; ").replace(/\|/g, "/") || "-"} |`,
+    ),
+    "",
+    "## Pass rate by model",
+    "",
+    ...models.map((m) => {
+      const mine = results.filter((r) => r.model === m);
+      return `- ${m}: ${mine.filter((r) => r.pass).length}/${mine.length}`;
+    }),
+  ];
+  await fs.writeFile(path.join(outDir, "summary.md"), lines.join("\n") + "\n");
+  console.log(`\n${lines.slice(-models.length - 2).join("\n")}\nDetails: ${outDir}`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

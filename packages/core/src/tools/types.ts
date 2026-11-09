@@ -1,0 +1,36 @@
+import type { JSONSchema } from "../providers/types.ts";
+
+export interface PermissionRequest {
+  tool: string;
+  /** One plain-language line describing what will happen. */
+  summary: string;
+  /** Why this needs a yes from the person. */
+  reason: string;
+}
+
+export interface ToolContext {
+  /** Workspace root; relative paths resolve against it. */
+  cwd: string;
+  /** Files read this session (absolute path -> mtime when read). Edits require an entry. */
+  readFiles: Map<string, number>;
+  /** Ask the person. Resolves true when they allow it. */
+  ask(req: PermissionRequest): Promise<boolean>;
+  signal?: AbortSignal;
+}
+
+export interface ToolResult {
+  content: string;
+  isError?: boolean;
+}
+
+export interface Tool {
+  name: string;
+  description: string;
+  parameters: JSONSchema;
+  /** Read-only tools never change anything (used by plan mode later). */
+  readOnly: boolean;
+  run(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;
+}
+
+export const ok = (content: string): ToolResult => ({ content });
+export const fail = (content: string): ToolResult => ({ content, isError: true });

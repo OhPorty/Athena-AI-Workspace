@@ -1,0 +1,128 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { editTool, readTool, writeTool } from "../src/tools/files.ts";
+import { globTool, grepTool } from "../src/tools/search.ts";
+import { bashTool } from "../src/tools/shell.ts";
+import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
+import { validateArgs } from "../src/tools/validate.ts";
+
+let dir: string;
+let asked: PermissionRequest[];
+let answer: boolean;
+let ctx: ToolContext;
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-test-"));
+  asked = [];
+  answer = false;
+  ctx = {
+    cwd: dir,
+    readFiles: new Map(),
+    ask: async (r) => {
+      asked.push(r);
+      return answer;
+    },
+  };
+});
+
+describe("read / write / edit", () => {
+  it("reads numbered lines with offset and limit", async () => {
+    await fs.writeFile(path.join(dir, "a.txt"), "one\ntwo\nthree\n");
+    expect((await readTool.run({ path: "a.txt" }, ctx)).content).toBe("1\tone\n2\ttwo\n3\tthree");
+    const part = await readTool.run({ path: "a.txt", offset: 2, limit: 1 }, ctx);
+    expect(part.content).toContain("2\ttwo");
+    expect(part.content).toContain("offset 3");
+  });
+
+  it("refuses to edit or overwrite a file that was not read", async () => {
+    await fs.writeFile(path.join(dir, "a.txt"), "x = 1\n");
+    expect((await editTool.run({ path: "a.txt", old_text: "1", new_text: "2" }, ctx)).isError).toBe(true);
+    expect((await writeTool.run({ path: "a.txt", content: "y" }, ctx)).isError).toBe(true);
+    await readTool.run({ path: "a.txt" }, ctx);
+    expect((await editTool.run({ path: "a.txt", old_text: "x = 1", new_text: "x = 2" }, ctx)).isError).toBeFalsy();
+    expect(await fs.readFile(path.join(dir, "a.txt"), "utf8")).toBe("x = 2\n");
+  });
+
+  it("refuses an edit when the file changed after it was read", async () => {
+    const f = path.join(dir, "a.txt");
+    await fs.writeFile(f, "x = 1\n");
+    await readTool.run({ path: "a.txt" }, ctx);
+    await new Promise((r) => setTimeout(r, 15));
+    await fs.writeFile(f, "x = 5\n");
+    const res = await editTool.run({ path: "a.txt", old_text: "x = 5", new_text: "x = 6" }, ctx);
+    expect(res.content).toContain("changed since you read it");
+  });
+
+  it("creates new files without a read, with parent folders", async () => {
+    const res = await writeTool.run({ path: "src/new.py", content: "print(1)\n" }, ctx);
+    expect(res.isError).toBeFalsy();
+    expect(await fs.readFile(path.join(dir, "src/new.py"), "utf8")).toBe("print(1)\n");
+  });
+
+  it("rejects ambiguous edits and points at the closest text on a miss", async () => {
+    await fs.writeFile(path.join(dir, "a.py"), "def f():\n    return 1\n\ndef g():\n    return 1\n");
+    await readTool.run({ path: "a.py" }, ctx);
+    expect((await editTool.run({ path: "a.py", old_text: "return 1", new_text: "return 2" }, ctx)).content).toContain("appears 2 times");
+    const miss = await editTool.run({ path: "a.py", old_text: "def  g():\n  return 1", new_text: "x" }, ctx);
+    expect(miss.content).toContain("closest text is around line 4");
+  });
+
+  it("asks before writing outside the workspace", async () => {
+    const outside = path.join(os.tmpdir(), `athena-outside-${Date.now()}.txt`);
+    const res = await writeTool.run({ path: outside, content: "x" }, ctx);
+    expect(asked).toHaveLength(1);
+    expect(res.isError).toBe(true);
+  });
+});
+
+describe("bash", () => {
+  it("returns output and exit codes", async () => {
+    expect((await bashTool.run({ command: "echo hello" }, ctx)).content).toBe("hello");
+    const bad = await bashTool.run({ command: "echo oops >&2; exit 3" }, ctx);
+    expect(bad.isError).toBe(true);
+    expect(bad.content).toContain("Exit code 3");
+  });
+
+  it("asks before deleting, and does nothing when declined", async () => {
+    await fs.writeFile(path.join(dir, "keep.txt"), "x");
+    const res = await bashTool.run({ command: "rm keep.txt" }, ctx);
+    expect(asked[0]?.reason).toContain("deletes files");
+    expect(res.isError).toBe(true);
+    await expect(fs.stat(path.join(dir, "keep.txt"))).resolves.toBeTruthy();
+  });
+
+  it("times out", async () => {
+    const res = await bashTool.run({ command: "sleep 5", timeout_ms: 1000 }, ctx);
+    expect(res.content).toContain("Timed out");
+  });
+});
+
+describe("glob / grep", () => {
+  it("finds files by pattern and content", async () => {
+    await fs.mkdir(path.join(dir, "src"));
+    await fs.writeFile(path.join(dir, "src/a.ts"), "export const needle = 1;\n");
+    await fs.writeFile(path.join(dir, "b.md"), "nothing here\n");
+    expect((await globTool.run({ pattern: "**/*.ts" }, ctx)).content).toBe("src/a.ts");
+    expect((await grepTool.run({ pattern: "needle" }, ctx)).content).toBe("src/a.ts");
+    expect((await grepTool.run({ pattern: "needle", output: "content" }, ctx)).content).toBe("src/a.ts:1:export const needle = 1;");
+    expect((await grepTool.run({ pattern: "absent" }, ctx)).content).toBe("No matches.");
+  });
+});
+
+describe("validateArgs", () => {
+  const schema = {
+    type: "object",
+    properties: { path: { type: "string" }, limit: { type: "integer" }, all: { type: "boolean" } },
+    required: ["path"],
+  };
+  it("coerces harmless type slips", () => {
+    expect(validateArgs(schema, { path: "a", limit: "10", all: "true" }).args).toEqual({ path: "a", limit: 10, all: true });
+  });
+  it("names missing and wrong arguments", () => {
+    const res = validateArgs(schema, { limit: "many" });
+    expect(res.error).toContain("limit: should be a integer");
+    expect(res.error).toContain("path is required");
+  });
+});

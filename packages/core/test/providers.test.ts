@@ -1,0 +1,128 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AnthropicProvider } from "../src/providers/anthropic.ts";
+import { GeminiProvider } from "../src/providers/gemini.ts";
+import { OllamaProvider } from "../src/providers/ollama.ts";
+import { OpenAICompatProvider } from "../src/providers/openai.ts";
+import type { Message, Provider, StreamEvent } from "../src/providers/types.ts";
+
+const bodies: unknown[] = [];
+
+function mockFetch(text: string) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(text, { status: 200 });
+    }),
+  );
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  bodies.length = 0;
+});
+
+async function run(p: Provider, messages: Message[] = [{ role: "user", content: "hi" }]) {
+  const out: StreamEvent[] = [];
+  for await (const ev of p.chat({ model: "m", messages, tools: [{ name: "read", description: "d", parameters: { type: "object" } }] })) out.push(ev);
+  return out;
+}
+
+const history: Message[] = [
+  { role: "system", content: "sys" },
+  { role: "user", content: "hi" },
+  { role: "assistant", content: "", toolCalls: [{ id: "t1", name: "read", args: { path: "a" } }] },
+  { role: "tool", toolCallId: "t1", toolName: "read", content: "data" },
+];
+
+describe("OpenAI-compatible", () => {
+  it("assembles streamed tool-call fragments", async () => {
+    const sse = [
+      { choices: [{ delta: { content: "Hel" } }] },
+      { choices: [{ delta: { content: "lo" } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: "x", function: { name: "read", arguments: '{"pa' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'th":"a"}' } }] }, finish_reason: "tool_calls" }] },
+      { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+    ]
+      .map((d) => `data: ${JSON.stringify(d)}\n\n`)
+      .join("") + "data: [DONE]\n\n";
+    mockFetch(sse);
+    const ev = await run(new OpenAICompatProvider({ baseUrl: "http://x/v1" }), history);
+    expect(ev).toEqual([
+      { type: "text", text: "Hel" },
+      { type: "text", text: "lo" },
+      { type: "tool_call", call: { id: "x", name: "read", args: { path: "a" }, parseError: undefined } },
+      { type: "done", stopReason: "tool_calls", usage: { inputTokens: 10, outputTokens: 5 } },
+    ]);
+    const sent = bodies[0] as { messages: Record<string, unknown>[] };
+    expect(sent.messages[2]).toMatchObject({ role: "assistant", tool_calls: [{ id: "t1", function: { arguments: '{"path":"a"}' } }] });
+    expect(sent.messages[3]).toEqual({ role: "tool", tool_call_id: "t1", content: "data" });
+  });
+
+  it("keeps bad JSON arguments as a parse error", async () => {
+    mockFetch(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: "read", arguments: "{oops" } }] } }] })}\n\ndata: [DONE]\n\n`);
+    const ev = await run(new OpenAICompatProvider({ baseUrl: "http://x/v1" }));
+    expect(ev[0]).toMatchObject({ type: "tool_call", call: { name: "read", args: {}, parseError: expect.stringContaining("not valid JSON") } });
+  });
+});
+
+describe("Ollama", () => {
+  it("parses NDJSON with thinking and tool calls, and sets num_ctx", async () => {
+    const nd = [
+      { message: { thinking: "hmm" } },
+      { message: { content: "ok", tool_calls: [{ function: { name: "read", arguments: { path: "a" } } }] } },
+      { done: true, done_reason: "stop", prompt_eval_count: 7, eval_count: 3 },
+    ]
+      .map((d) => JSON.stringify(d))
+      .join("\n");
+    mockFetch(nd);
+    const ev = await run(new OllamaProvider({ defaultContextWindow: 32768 }), history);
+    expect(ev.map((e) => e.type)).toEqual(["thinking", "text", "tool_call", "done"]);
+    expect(ev[3]).toMatchObject({ stopReason: "tool_calls", usage: { inputTokens: 7, outputTokens: 3 } });
+    const sent = bodies[0] as { options: { num_ctx: number }; messages: Record<string, unknown>[] };
+    expect(sent.options.num_ctx).toBe(32768);
+    expect(sent.messages[3]).toEqual({ role: "tool", content: "data", tool_name: "read" });
+  });
+});
+
+describe("Anthropic", () => {
+  it("parses tool_use blocks and groups tool results into user turns", async () => {
+    const events = [
+      { type: "message_start", message: { usage: { input_tokens: 12 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hi" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "tu", name: "read" } },
+      { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"path":' } },
+      { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '"a"}' } },
+      { type: "content_block_stop", index: 1 },
+      { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 4 } },
+    ];
+    mockFetch(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""));
+    const ev = await run(new AnthropicProvider({ apiKey: "k" }), history);
+    expect(ev).toEqual([
+      { type: "text", text: "Hi" },
+      { type: "tool_call", call: { id: "tu", name: "read", args: { path: "a" }, parseError: undefined } },
+      { type: "done", stopReason: "tool_calls", usage: { inputTokens: 12, outputTokens: 4 } },
+    ]);
+    const sent = bodies[0] as { system: string; messages: { role: string; content: { type: string }[] }[] };
+    expect(sent.system).toBe("sys");
+    expect(sent.messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(sent.messages[2]!.content[0]).toMatchObject({ type: "tool_result", tool_use_id: "t1" });
+  });
+});
+
+describe("Gemini", () => {
+  it("parses function calls and thought parts", async () => {
+    const chunks = [
+      { candidates: [{ content: { parts: [{ text: "think", thought: true }, { text: "Hi" }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { name: "read", args: { path: "a" } } }] }, finishReason: "STOP" }] },
+    ];
+    mockFetch(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join(""));
+    const ev = await run(new GeminiProvider({ apiKey: "k" }), history);
+    expect(ev.map((e) => e.type)).toEqual(["thinking", "text", "tool_call", "done"]);
+    const sent = bodies[0] as { contents: { role: string }[]; systemInstruction: unknown };
+    expect(sent.contents.map((c) => c.role)).toEqual(["user", "model", "user"]);
+    expect(sent.systemInstruction).toEqual({ parts: [{ text: "sys" }] });
+  });
+});

@@ -1,0 +1,6 @@
+{
+  "title": "Fix a bug in an existing function",
+  "prompt": "The tests in this project fail. Find the bug and fix it. Don't change the tests.",
+  "permission": "deny",
+  "check": "python3 -m unittest discover -s hidden -q"
+}

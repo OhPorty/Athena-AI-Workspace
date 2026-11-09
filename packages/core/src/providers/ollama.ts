@@ -1,0 +1,125 @@
+// Ollama's native API (/api/chat), not its OpenAI shim: only the native API
+// lets us set the context window (num_ctx), which otherwise defaults to a few
+// thousand tokens and silently truncates the prompt.
+
+import { getJson, lines, postJson, postStream } from "./http.ts";
+import type { ChatRequest, Message, ModelInfo, Provider, StreamEvent, ToolCall } from "./types.ts";
+import { newCallId } from "./types.ts";
+
+export interface OllamaOptions {
+  baseUrl?: string;
+  /** Used when a request does not give its own context window. */
+  defaultContextWindow?: number;
+}
+
+interface OllamaChunk {
+  message?: {
+    content?: string;
+    thinking?: string;
+    tool_calls?: { function: { name: string; arguments: Record<string, unknown> | string } }[];
+  };
+  done?: boolean;
+  done_reason?: string;
+  prompt_eval_count?: number;
+  eval_count?: number;
+  error?: string;
+}
+
+export class OllamaProvider implements Provider {
+  readonly id = "ollama";
+  private baseUrl: string;
+  private defaultContextWindow: number;
+
+  constructor(opts: OllamaOptions = {}) {
+    this.baseUrl = (opts.baseUrl ?? "http://localhost:11434").replace(/\/$/, "");
+    this.defaultContextWindow = opts.defaultContextWindow ?? 32768;
+  }
+
+  async *chat(req: ChatRequest): AsyncIterable<StreamEvent> {
+    const body = {
+      model: req.model,
+      stream: true,
+      messages: req.messages.map(toOllamaMessage),
+      tools: req.tools?.length
+        ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
+        : undefined,
+      options: {
+        num_ctx: req.contextWindow ?? this.defaultContextWindow,
+        ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+        ...(req.maxOutputTokens !== undefined ? { num_predict: req.maxOutputTokens } : {}),
+      },
+    };
+    const stream = await postStream(`${this.baseUrl}/api/chat`, body, {}, req.signal);
+    let sawToolCall = false;
+    for await (const line of lines(stream)) {
+      if (!line.trim()) continue;
+      const chunk = JSON.parse(line) as OllamaChunk;
+      if (chunk.error) throw new Error(`ollama: ${chunk.error}`);
+      const m = chunk.message;
+      if (m?.thinking) yield { type: "thinking", text: m.thinking };
+      if (m?.content) yield { type: "text", text: m.content };
+      for (const tc of m?.tool_calls ?? []) {
+        sawToolCall = true;
+        yield { type: "tool_call", call: fromOllamaCall(tc.function) };
+      }
+      if (chunk.done) {
+        yield {
+          type: "done",
+          stopReason: sawToolCall ? "tool_calls" : chunk.done_reason === "length" ? "max_tokens" : "end",
+          usage: { inputTokens: chunk.prompt_eval_count, outputTokens: chunk.eval_count },
+        };
+      }
+    }
+  }
+
+  async listModels(): Promise<ModelInfo[]> {
+    const tags = await getJson<{ models: { name: string }[] }>(`${this.baseUrl}/api/tags`);
+    return Promise.all(tags.models.map((m) => this.describe(m.name)));
+  }
+
+  async describe(model: string): Promise<ModelInfo> {
+    try {
+      const show = await postJson<{
+        capabilities?: string[];
+        model_info?: Record<string, unknown>;
+      }>(`${this.baseUrl}/api/show`, { model });
+      const info = show.model_info ?? {};
+      const arch = info["general.architecture"] as string | undefined;
+      return {
+        id: model,
+        contextWindow: arch ? (info[`${arch}.context_length`] as number | undefined) : undefined,
+        parameterCount: info["general.parameter_count"] as number | undefined,
+        supportsTools: show.capabilities?.includes("tools"),
+        supportsVision: show.capabilities?.includes("vision"),
+      };
+    } catch {
+      return { id: model };
+    }
+  }
+}
+
+function toOllamaMessage(m: Message): Record<string, unknown> {
+  switch (m.role) {
+    case "assistant":
+      return {
+        role: "assistant",
+        content: m.content,
+        tool_calls: m.toolCalls?.map((c) => ({ function: { name: c.name, arguments: c.args } })),
+      };
+    case "tool":
+      return { role: "tool", content: m.content, tool_name: m.toolName };
+    default:
+      return { role: m.role, content: m.content };
+  }
+}
+
+function fromOllamaCall(fn: { name: string; arguments: Record<string, unknown> | string }): ToolCall {
+  if (typeof fn.arguments === "string") {
+    try {
+      return { id: newCallId(), name: fn.name, args: JSON.parse(fn.arguments) as Record<string, unknown> };
+    } catch (err) {
+      return { id: newCallId(), name: fn.name, args: {}, parseError: `arguments were not valid JSON: ${(err as Error).message}` };
+    }
+  }
+  return { id: newCallId(), name: fn.name, args: fn.arguments ?? {} };
+}
