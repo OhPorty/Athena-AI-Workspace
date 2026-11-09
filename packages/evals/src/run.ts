@@ -99,6 +99,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
     model: modelSpec,
     cwd: ws,
     scratchDir: scratch,
+    dbPath: path.join(outDir, "conversations.db"),
     wrapShell: sandbox(ws, scratch),
     ask: async (req) => {
       asks.push(req);

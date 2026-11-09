@@ -1,0 +1,217 @@
+// Lossless storage for conversations: every message exactly as it happened,
+// plus the summaries LCM writes over them. One SQLite file for all
+// workspaces; every row carries its session id, and every query is scoped by
+// it, so conversations never mix. Each session also records a hash of its
+// workspace path.
+
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, realpathSync } from "node:fs";
+import path from "node:path";
+import type { DatabaseSync as DB } from "node:sqlite";
+import type { Message, ToolCall } from "../providers/types.ts";
+
+// node:sqlite prints an "experimental" warning on first use; it's stable enough for this and the warning is noise.
+const originalEmit = process.emitWarning;
+process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
+  const text = typeof warning === "string" ? warning : warning.message;
+  if (/SQLite is an experimental feature/.test(text)) return;
+  return (originalEmit as (...a: unknown[]) => void).call(process, warning, ...rest);
+}) as typeof process.emitWarning;
+const { DatabaseSync } = await import("node:sqlite");
+
+export interface StoredMessage {
+  seq: number;
+  turn: number;
+  message: Message;
+  /** True once its tool output has been replaced by a stub in the model's context. */
+  compacted: boolean;
+  /** Summary node that covers this message, if any. */
+  coveredBy?: number;
+}
+
+export interface SummaryNode {
+  id: number;
+  summary: string;
+  level: number;
+  coversSeqs: number[];
+  coversNodes: number[];
+  coveredBy?: number;
+}
+
+export interface SessionInfo {
+  id: string;
+  workspace: string;
+  workspaceHash: string;
+  model: string;
+  createdAt: number;
+  lastActive: number;
+  title?: string;
+}
+
+export function workspaceHash(workspace: string): string {
+  let real = workspace;
+  try {
+    real = realpathSync(workspace);
+  } catch {
+    /* not on disk; hash the path as given */
+  }
+  return createHash("sha256").update(real).digest("hex").slice(0, 16);
+}
+
+export class MemoryStore {
+  private db: DB;
+
+  constructor(file: string) {
+    if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        workspace_hash TEXT NOT NULL,
+        model TEXT NOT NULL,
+        title TEXT,
+        created_at REAL NOT NULL,
+        last_active REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS sessions_by_workspace ON sessions (workspace_hash, last_active);
+      CREATE TABLE IF NOT EXISTS messages (
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        seq INTEGER NOT NULL,
+        turn INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tool_calls TEXT,
+        tool_call_id TEXT,
+        tool_name TEXT,
+        is_error INTEGER NOT NULL DEFAULT 0,
+        thinking TEXT,
+        compacted INTEGER NOT NULL DEFAULT 0,
+        covered_by INTEGER,
+        created_at REAL NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      );
+      CREATE TABLE IF NOT EXISTS nodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        summary TEXT NOT NULL,
+        level INTEGER NOT NULL,
+        covers_seqs TEXT NOT NULL,
+        covers_nodes TEXT NOT NULL,
+        covered_by INTEGER,
+        created_at REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS nodes_by_session ON nodes (session_id);
+    `);
+  }
+
+  createSession(workspace: string, model: string): SessionInfo {
+    const now = Date.now();
+    const info: SessionInfo = { id: randomUUID(), workspace, workspaceHash: workspaceHash(workspace), model, createdAt: now, lastActive: now };
+    this.db
+      .prepare("INSERT INTO sessions (id, workspace, workspace_hash, model, created_at, last_active) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(info.id, info.workspace, info.workspaceHash, info.model, now, now);
+    return info;
+  }
+
+  getSession(id: string): SessionInfo | undefined {
+    const row = this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id) as Record<string, any> | undefined;
+    return row ? toSession(row) : undefined;
+  }
+
+  /** The most recently used session for a workspace. */
+  latestSession(workspace: string): SessionInfo | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM sessions WHERE workspace_hash = ? ORDER BY last_active DESC LIMIT 1")
+      .get(workspaceHash(workspace)) as Record<string, any> | undefined;
+    return row ? toSession(row) : undefined;
+  }
+
+  setTitle(sessionId: string, title: string) {
+    this.db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(title, sessionId);
+  }
+
+  addMessage(sessionId: string, m: StoredMessage) {
+    const msg = m.message as Message & { toolCalls?: ToolCall[]; toolCallId?: string; toolName?: string; isError?: boolean; thinking?: string };
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO messages (session_id, seq, turn, role, content, tool_calls, tool_call_id, tool_name, is_error, thinking, compacted, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        sessionId, m.seq, m.turn, msg.role, msg.content,
+        msg.toolCalls?.length ? JSON.stringify(msg.toolCalls) : null,
+        msg.toolCallId ?? null, msg.toolName ?? null, msg.isError ? 1 : 0, msg.thinking ?? null,
+        m.compacted ? 1 : 0, now,
+      );
+    this.db.prepare("UPDATE sessions SET last_active = ? WHERE id = ?").run(now, sessionId);
+  }
+
+  markCompacted(sessionId: string, seqs: number[]) {
+    const stmt = this.db.prepare("UPDATE messages SET compacted = 1 WHERE session_id = ? AND seq = ?");
+    for (const seq of seqs) stmt.run(sessionId, seq);
+  }
+
+  addNode(sessionId: string, node: Omit<SummaryNode, "id">): number {
+    const res = this.db
+      .prepare("INSERT INTO nodes (session_id, summary, level, covers_seqs, covers_nodes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(sessionId, node.summary, node.level, JSON.stringify(node.coversSeqs), JSON.stringify(node.coversNodes), Date.now());
+    const id = Number(res.lastInsertRowid);
+    const msg = this.db.prepare("UPDATE messages SET covered_by = ? WHERE session_id = ? AND seq = ?");
+    for (const seq of node.coversSeqs) msg.run(id, sessionId, seq);
+    const sub = this.db.prepare("UPDATE nodes SET covered_by = ? WHERE session_id = ? AND id = ?");
+    for (const nid of node.coversNodes) sub.run(id, sessionId, nid);
+    return id;
+  }
+
+  load(sessionId: string): { messages: StoredMessage[]; nodes: SummaryNode[] } {
+    const rows = this.db.prepare("SELECT * FROM messages WHERE session_id = ? ORDER BY seq").all(sessionId) as Record<string, any>[];
+    const nodes = this.db.prepare("SELECT * FROM nodes WHERE session_id = ? ORDER BY id").all(sessionId) as Record<string, any>[];
+    return {
+      messages: rows.map((r) => ({
+        seq: r.seq,
+        turn: r.turn,
+        compacted: !!r.compacted,
+        coveredBy: r.covered_by ?? undefined,
+        message: toMessage(r),
+      })),
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        summary: n.summary,
+        level: n.level,
+        coversSeqs: JSON.parse(n.covers_seqs),
+        coversNodes: JSON.parse(n.covers_nodes),
+        coveredBy: n.covered_by ?? undefined,
+      })),
+    };
+  }
+
+  close() {
+    this.db.close();
+  }
+}
+
+function toSession(r: Record<string, any>): SessionInfo {
+  return {
+    id: r.id, workspace: r.workspace, workspaceHash: r.workspace_hash, model: r.model,
+    createdAt: r.created_at, lastActive: r.last_active, title: r.title ?? undefined,
+  };
+}
+
+function toMessage(r: Record<string, any>): Message {
+  switch (r.role) {
+    case "assistant":
+      return {
+        role: "assistant",
+        content: r.content,
+        ...(r.tool_calls ? { toolCalls: JSON.parse(r.tool_calls) as ToolCall[] } : {}),
+        ...(r.thinking ? { thinking: r.thinking } : {}),
+      };
+    case "tool":
+      return { role: "tool", toolCallId: r.tool_call_id, toolName: r.tool_name, content: r.content, ...(r.is_error ? { isError: true } : {}) };
+    default:
+      return { role: r.role, content: r.content };
+  }
+}

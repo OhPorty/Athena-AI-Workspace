@@ -1,3 +1,4 @@
+import type { RecallSource } from "../memory/memory.ts";
 import type { JSONSchema } from "../providers/types.ts";
 
 export interface PermissionRequest {
@@ -19,6 +20,8 @@ export interface ToolContext {
   scratchDir?: string;
   /** Optional wrapper for shell commands, e.g. a sandbox for eval runs. Gets and returns argv. */
   wrapShell?: (argv: string[]) => string[];
+  /** This conversation's memory, for the recall tool. */
+  memory?: RecallSource;
   /** Ask the person. Resolves true when they allow it. */
   ask(req: PermissionRequest): Promise<boolean>;
   signal?: AbortSignal;

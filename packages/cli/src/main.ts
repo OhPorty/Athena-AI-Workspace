@@ -23,6 +23,8 @@ Options:
   -m, --model <provider:model>  Model to use, e.g. ollama:qwen3.5:4b
   -p, --print                   Answer the prompt once and exit (no chat)
   -C, --cwd <dir>               Workspace folder (default: current folder)
+  -c, --continue                Continue this workspace's last conversation
+      --resume <session-id>     Continue a specific conversation
       --ctx <tokens>            Context window for engines that need one set
   -h, --help                    Show this help
 
@@ -35,6 +37,8 @@ async function main() {
       model: { type: "string", short: "m" },
       print: { type: "boolean", short: "p" },
       cwd: { type: "string", short: "C" },
+      continue: { type: "boolean", short: "c" },
+      resume: { type: "string" },
       ctx: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -63,7 +67,8 @@ async function main() {
     return answer === "y" || answer === "yes";
   };
 
-  const { agent, profile, providerName, model } = await createAgent({ model: spec, cwd, ask, config });
+  const resume = values.resume ?? (values.continue ? "latest" : undefined);
+  let { agent, profile, providerName, model, session, contextWindow, resumed } = await createAgent({ model: spec, cwd, ask, config, resume });
 
   const runTurn = async (prompt: string) => {
     const controller = new AbortController();
@@ -90,7 +95,8 @@ async function main() {
     return;
   }
 
-  console.log(`${c.bold("Athena")} ${c.dim(`· ${providerName}:${model} (${profile.tier}: ${profile.why}) · ${cwd}`)}`);
+  console.log(`${c.bold("Athena")} ${c.dim(`· ${providerName}:${model} (${profile.tier}: ${profile.why}, ${Math.round(contextWindow / 1024)}k context) · ${cwd}`)}`);
+  console.log(c.dim(`${resumed ? "Continuing" : "Session"} ${session.id}${resumed && session.title ? ` · ${session.title}` : ""}`));
   console.log(c.dim("Type a message. /help for commands, Ctrl+C stops a turn, /exit quits.\n"));
   if (first) await runTurn(first);
   while (true) {
@@ -107,8 +113,8 @@ async function main() {
       continue;
     }
     if (line === "/clear") {
-      agent.messages.splice(1);
-      console.log(c.dim("Conversation cleared."));
+      ({ agent, session } = await createAgent({ model: spec, cwd, ask, config }));
+      console.log(c.dim(`New conversation ${session.id}. The previous one is saved; continue it with --resume.`));
       continue;
     }
     await runTurn(line);

@@ -8,3 +8,6 @@ export { createAgent, type AgentSession, type CreateAgentOptions } from "./sessi
 export { buildProfile, activeParams, THRESHOLDS, type ModelProfile, type ModelOverride, type Tier } from "./adapt/profile.ts";
 export { SessionMonitor } from "./adapt/monitor.ts";
 export { parseTextToolCalls } from "./adapt/textcalls.ts";
+export { ConversationMemory, POLICIES, estimateTokens, type CompactionPolicy } from "./memory/memory.ts";
+export { MemoryStore, workspaceHash, type SessionInfo } from "./memory/store.ts";
+export { modelSummarizer, exactDetails, type Summarizer } from "./memory/summarize.ts";

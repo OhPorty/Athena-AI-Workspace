@@ -12,6 +12,10 @@ export interface AthenaConfig {
   contextWindow?: number;
   /** Per-model overrides keyed by "<provider>:<model>": tier, text tool calls, context window, temperature. */
   models?: Record<string, ModelOverride>;
+  /** Model that writes conversation summaries, "<provider>:<model>". Default: the model in use. */
+  summarizer?: string;
+  /** Conversation database. Default: ~/.athena/athena.db */
+  dbPath?: string;
 }
 
 export const CONFIG_DIR = path.join(os.homedir(), ".athena");
@@ -24,5 +28,9 @@ export async function loadConfig(file = CONFIG_PATH): Promise<AthenaConfig> {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`Could not read ${file}: ${(err as Error).message}`);
   }
-  return { ...user, providers: { ...DEFAULT_PROVIDERS, ...(user.providers ?? {}) } };
+  return {
+    ...user,
+    ...(process.env.ATHENA_DB ? { dbPath: process.env.ATHENA_DB } : {}),
+    providers: { ...DEFAULT_PROVIDERS, ...(user.providers ?? {}) },
+  };
 }
