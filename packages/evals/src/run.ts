@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { createAgent, type PermissionRequest } from "@athena/core";
+import { createAgent, loadConfig, OllamaProvider, resolveModel, type PermissionRequest } from "@athena/core";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const TASKS_DIR = path.join(ROOT, "tasks");
@@ -142,6 +142,25 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
   return r;
 }
 
+/**
+ * Test one local model at a time: unload everything else Ollama still holds
+ * (it keeps models resident for minutes), so the model under test gets the
+ * whole GPU. Pass undefined to unload everything when the run ends.
+ */
+async function onlyThisModelLoaded(modelSpec: string | undefined) {
+  const config = await loadConfig();
+  const ollamaCfg = config.providers.ollama;
+  if (ollamaCfg?.type !== "ollama") return;
+  const keep = modelSpec ? resolveModel(modelSpec, config.providers) : undefined;
+  const ollama = new OllamaProvider({ baseUrl: ollamaCfg.baseUrl });
+  try {
+    const gone = await ollama.unloadOthers(keep?.providerName === "ollama" ? keep.model : undefined);
+    if (gone.length) console.log(`(unloaded ${gone.join(", ")})`);
+  } catch {
+    /* Ollama not running: nothing to unload */
+  }
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -163,6 +182,7 @@ async function main() {
 
   const results: RunResult[] = [];
   for (const model of models) {
+    await onlyThisModelLoaded(model);
     for (const task of tasks) {
       for (let i = 0; i < runs; i++) {
         process.stdout.write(`${model}  ${task.id}${runs > 1 ? ` #${i + 1}` : ""} … `);
@@ -190,6 +210,7 @@ async function main() {
       return `- ${m}: ${mine.filter((r) => r.pass).length}/${mine.length}`;
     }),
   ];
+  await onlyThisModelLoaded(undefined);
   await fs.writeFile(path.join(outDir, "summary.md"), lines.join("\n") + "\n");
   console.log(`\n${lines.slice(-models.length - 2).join("\n")}\nDetails: ${outDir}`);
 }

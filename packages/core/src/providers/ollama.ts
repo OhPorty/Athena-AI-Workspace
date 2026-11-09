@@ -77,6 +77,26 @@ export class OllamaProvider implements Provider {
     return Promise.all(tags.models.map((m) => this.describe(m.name)));
   }
 
+  /** Models currently loaded in memory. */
+  async loaded(): Promise<string[]> {
+    const ps = await getJson<{ models: { name: string }[] }>(`${this.baseUrl}/api/ps`);
+    return ps.models.map((m) => m.name);
+  }
+
+  /**
+   * Unload every loaded model except `keep`. On small GPUs a model left resident
+   * from earlier steals VRAM from the next one and slows it down.
+   */
+  async unloadOthers(keep?: string): Promise<string[]> {
+    const unloaded: string[] = [];
+    for (const name of await this.loaded()) {
+      if (name === keep) continue;
+      await postJson(`${this.baseUrl}/api/generate`, { model: name, keep_alive: 0 }, {}, 30_000);
+      unloaded.push(name);
+    }
+    return unloaded;
+  }
+
   async describe(model: string): Promise<ModelInfo> {
     try {
       const show = await postJson<{
