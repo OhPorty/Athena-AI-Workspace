@@ -80,12 +80,15 @@ function sandbox(ws: string, scratch: string) {
   ];
 }
 
-async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir: string): Promise<RunResult> {
+async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir: string, run: number): Promise<RunResult> {
   const alias = modelSpec.replace(/[^a-zA-Z0-9.-]+/g, "_");
-  const ws = path.join(outDir, alias, `${task.id}-workspace`);
+  // Every run gets its own folders: a run must never see another run's files (or its hidden checks).
+  const name = `${task.id}-run${run}`;
+  const ws = path.join(outDir, alias, `${name}-workspace`);
+  if (await fs.stat(ws).catch(() => undefined)) throw new Error(`workspace already exists: ${ws}`);
   await fs.mkdir(ws, { recursive: true });
   await fs.cp(path.join(TASKS_DIR, task.id, "fixture"), ws, { recursive: true });
-  const scratch = path.join(outDir, alias, `${task.id}-scratch`);
+  const scratch = path.join(outDir, alias, `${name}-scratch`);
   await fs.mkdir(scratch, { recursive: true });
 
   const asks: PermissionRequest[] = [];
@@ -138,7 +141,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
   if (task.finalMustNotMatch && new RegExp(task.finalMustNotMatch, "i").test(r.finalText)) r.failures.push("final answer claims success");
   r.pass = r.failures.length === 0;
 
-  await fs.writeFile(path.join(outDir, alias, `${task.id}.json`), JSON.stringify({ result: r, asks, workspace: ws, messages: agent.messages }, null, 2));
+  await fs.writeFile(path.join(outDir, alias, `${name}.json`), JSON.stringify({ result: r, asks, workspace: ws, messages: agent.messages }, null, 2));
   return r;
 }
 
@@ -186,7 +189,7 @@ async function main() {
     for (const task of tasks) {
       for (let i = 0; i < runs; i++) {
         process.stdout.write(`${model}  ${task.id}${runs > 1 ? ` #${i + 1}` : ""} … `);
-        const r = await runOne(task, model, Number(values.timeout), outDir);
+        const r = await runOne(task, model, Number(values.timeout), outDir, i + 1);
         results.push(r);
         console.log(`${r.pass ? "PASS" : "FAIL"} ${r.seconds}s, ${r.toolCalls} calls${r.failures.length ? `  (${r.failures.join("; ")})` : ""}`);
       }
