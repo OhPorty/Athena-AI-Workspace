@@ -83,6 +83,13 @@ describe("Ollama", () => {
     expect(sent.options.num_ctx).toBe(32768);
     expect(sent.messages[3]).toEqual({ role: "tool", content: "data", tool_name: "read" });
   });
+
+  it("turns Ollama's invalid-tool-call error into a call the model can correct", async () => {
+    mockFetch(JSON.stringify({ error: 'llama-server returned invalid tool call arguments for "write": unexpected end of JSON input' }));
+    const ev = await run(new OllamaProvider());
+    expect(ev[0]).toMatchObject({ type: "tool_call", call: { name: "write", parseError: expect.stringContaining("unexpected end of JSON input") } });
+    expect(ev[1]).toEqual({ type: "done", stopReason: "tool_calls" });
+  });
 });
 
 describe("Anthropic", () => {

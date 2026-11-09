@@ -54,7 +54,17 @@ export class OllamaProvider implements Provider {
     for await (const line of lines(stream)) {
       if (!line.trim()) continue;
       const chunk = JSON.parse(line) as OllamaChunk;
-      if (chunk.error) throw new Error(`ollama: ${chunk.error}`);
+      if (chunk.error) {
+        // Ollama parses tool calls itself and reports a malformed one as a stream error.
+        // That's the model's mistake to correct, not a reason to end the turn.
+        const bad = chunk.error.match(/invalid tool call arguments for "([^"]+)": (.*)/);
+        if (bad) {
+          yield { type: "tool_call", call: { id: newCallId(), name: bad[1]!, args: {}, parseError: `arguments were not valid JSON (${bad[2]}). If the content is long, write the file in smaller pieces` } };
+          yield { type: "done", stopReason: "tool_calls" };
+          return;
+        }
+        throw new Error(`ollama: ${chunk.error}`);
+      }
       const m = chunk.message;
       if (m?.thinking) yield { type: "thinking", text: m.thinking };
       if (m?.content) yield { type: "text", text: m.content };
