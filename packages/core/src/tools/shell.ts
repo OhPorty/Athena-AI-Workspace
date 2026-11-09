@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { classifyCommand } from "../permissions/commands.ts";
+import { writableRoots } from "./access.ts";
 import { fail, ok, type Tool } from "./types.ts";
 
 const DEFAULT_TIMEOUT = 120_000;
@@ -29,7 +30,7 @@ export const bashTool: Tool = {
   async run(args, ctx) {
     const command = String(args.command ?? "").trim();
     if (!command) return fail("command is empty.");
-    const verdict = classifyCommand(command, ctx.cwd);
+    const verdict = classifyCommand(command, writableRoots(ctx));
     if (verdict.ask) {
       const allowed = await ctx.ask({ tool: "bash", summary: command, reason: `This command ${verdict.reasons.join("; ")}.` });
       if (!allowed) return fail("The person declined this command. Ask them how they'd like to proceed, or find another way.");

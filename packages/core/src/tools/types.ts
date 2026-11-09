@@ -15,6 +15,8 @@ export interface ToolContext {
   readFiles: Map<string, number>;
   /** Folders outside the workspace the person has allowed reading this session. */
   allowedRoots: string[];
+  /** Per-session folder for throwaway scripts and experiments; writable without asking. */
+  scratchDir?: string;
   /** Optional wrapper for shell commands, e.g. a sandbox for eval runs. Gets and returns argv. */
   wrapShell?: (argv: string[]) => string[];
   /** Ask the person. Resolves true when they allow it. */

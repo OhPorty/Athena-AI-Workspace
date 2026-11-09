@@ -70,6 +70,8 @@ export interface Provider {
   readonly id: string;
   chat(req: ChatRequest): AsyncIterable<StreamEvent>;
   listModels(): Promise<ModelInfo[]>;
+  /** Facts about one model, when the engine can report them. */
+  describe?(model: string): Promise<ModelInfo>;
 }
 
 export class ProviderError extends Error {

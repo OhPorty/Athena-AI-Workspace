@@ -3,6 +3,9 @@
 // There is deliberately no cap on rounds or tool calls (a turn ends when the
 // model is done, or when the person stops it).
 
+import { SessionMonitor } from "../adapt/monitor.ts";
+import { THRESHOLDS, type ModelProfile } from "../adapt/profile.ts";
+import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
 import type { Message, Provider, StopReason, ToolCall, Usage } from "../providers/types.ts";
 import { toSchemas, validateArgs, type PermissionRequest, type Tool, type ToolContext, type ToolResult } from "../tools/index.ts";
 
@@ -21,21 +24,32 @@ export interface AgentOptions {
   cwd: string;
   systemPrompt: string;
   ask: (req: PermissionRequest) => Promise<boolean>;
+  /** Tier and help level; defaults to a standard model with native tools. */
+  profile?: ModelProfile;
+  /** Per-session folder for throwaway scripts; writable without asking. */
+  scratchDir?: string;
   contextWindow?: number;
   temperature?: number;
   /** Wraps every shell command (eval runs use this for a sandbox). */
   wrapShell?: (argv: string[]) => string[];
 }
 
+const DEFAULT_PROFILE: ModelProfile = { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "default" };
+
 export class Agent {
   readonly messages: Message[];
+  readonly profile: ModelProfile;
   private readFiles = new Map<string, number>();
   private allowedRoots: string[] = [];
   private toolsByName: Map<string, Tool>;
+  private monitor: SessionMonitor;
 
   constructor(private opts: AgentOptions) {
-    this.messages = [{ role: "system", content: opts.systemPrompt }];
+    this.profile = opts.profile ?? DEFAULT_PROFILE;
+    const system = this.profile.textTools ? `${opts.systemPrompt}\n\n${describeToolsForText(opts.tools)}` : opts.systemPrompt;
+    this.messages = [{ role: "system", content: system }];
     this.toolsByName = new Map(opts.tools.map((t) => [t.name, t]));
+    this.monitor = new SessionMonitor(this.profile.thresholds);
   }
 
   async *run(userText: string, signal?: AbortSignal): AsyncGenerator<AgentEvent> {
@@ -44,22 +58,24 @@ export class Agent {
       cwd: this.opts.cwd,
       readFiles: this.readFiles,
       allowedRoots: this.allowedRoots,
+      scratchDir: this.opts.scratchDir,
       wrapShell: this.opts.wrapShell,
       ask: this.opts.ask,
       signal,
     };
+    const textMode = this.profile.textTools;
     try {
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
         let text = "";
         let thinking = "";
-        const calls: ToolCall[] = [];
+        let calls: ToolCall[] = [];
         let stopReason: StopReason = "end";
         let usage: Usage | undefined;
         for await (const ev of this.opts.provider.chat({
           model: this.opts.model,
-          messages: this.messages,
-          tools: toSchemas(this.opts.tools),
+          messages: textMode ? toTextTranscript(this.messages) : this.messages,
+          tools: textMode ? undefined : toSchemas(this.opts.tools),
           contextWindow: this.opts.contextWindow,
           temperature: this.opts.temperature,
           signal,
@@ -76,6 +92,14 @@ export class Agent {
             usage = ev.usage;
           }
         }
+        // Text-mode models write their calls as text; native models sometimes leak them as text too.
+        if (!calls.length && text) {
+          const parsed = parseTextToolCalls(text, this.toolsByName.keys());
+          if (parsed.calls.length) {
+            calls = parsed.calls;
+            text = parsed.text;
+          }
+        }
         this.messages.push({ role: "assistant", content: text, toolCalls: calls.length ? calls : undefined, thinking: thinking || undefined });
         yield { type: "round_end", usage, stopReason };
         if (!calls.length) return yield { type: "turn_end", reason: "done" };
@@ -87,7 +111,10 @@ export class Agent {
           }
           yield { type: "tool_start", call };
           const started = Date.now();
-          const result = await this.runTool(call, ctx);
+          const raw = await this.runTool(call, ctx);
+          const tool = this.toolsByName.get(call.name);
+          const note = this.monitor.observe(call, raw, tool, !!tool && !tool.readOnly && !raw.isError);
+          const result = note ? { ...raw, content: raw.content + note } : raw;
           yield { type: "tool_end", call, result, ms: Date.now() - started };
           this.messages.push({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
         }

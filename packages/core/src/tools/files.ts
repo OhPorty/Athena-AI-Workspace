@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { allowRead, declinedOutside } from "./access.ts";
+import { allowRead, declinedOutside, writableRoots } from "./access.ts";
+import { syntaxNote } from "./checks.ts";
 import { displayPath, isInside, resolvePath } from "./paths.ts";
 import { fail, ok, type Tool, type ToolContext } from "./types.ts";
 
@@ -23,7 +24,7 @@ function looksBinary(buf: Buffer): boolean {
 
 /** Writing outside the workspace always needs a yes. */
 async function allowWrite(ctx: ToolContext, tool: string, abs: string, verb: string): Promise<boolean> {
-  if (isInside(ctx.cwd, abs)) return true;
+  if (writableRoots(ctx).some((root) => isInside(root, abs))) return true;
   return ctx.ask({ tool, summary: `${verb} ${abs}`, reason: "This file is outside the workspace." });
 }
 
@@ -97,7 +98,8 @@ export const writeTool: Tool = {
     await fs.writeFile(abs, content);
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
     const lines = content === "" ? 0 : content.split("\n").length;
-    return ok(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} lines).`);
+    const check = await syntaxNote(abs, ctx.cwd, ctx.wrapShell);
+    return ok(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} lines).${check}`);
   },
 };
 
@@ -138,7 +140,8 @@ export const editTool: Tool = {
     const updated = args.replace_all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText);
     await fs.writeFile(abs, updated);
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
-    return ok(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}.`);
+    const check = await syntaxNote(abs, ctx.cwd, ctx.wrapShell);
+    return ok(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}.${check}`);
   },
 };
 

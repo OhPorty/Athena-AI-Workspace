@@ -4,3 +4,7 @@ export { Agent, type AgentEvent, type AgentOptions } from "./loop/agent.ts";
 export { buildSystemPrompt, INSTRUCTION_FILE } from "./prompt/system.ts";
 export { classifyCommand } from "./permissions/commands.ts";
 export { loadConfig, type AthenaConfig } from "./config.ts";
+export { createAgent, type AgentSession, type CreateAgentOptions } from "./session.ts";
+export { buildProfile, activeParams, THRESHOLDS, type ModelProfile, type ModelOverride, type Tier } from "./adapt/profile.ts";
+export { SessionMonitor } from "./adapt/monitor.ts";
+export { parseTextToolCalls } from "./adapt/textcalls.ts";

@@ -26,6 +26,7 @@ How you write:
 export interface PromptEnv {
   cwd: string;
   model: string;
+  scratchDir?: string;
   date?: Date;
 }
 
@@ -40,7 +41,9 @@ export async function buildSystemPrompt(env: PromptEnv): Promise<string> {
     /* not a git repo */
   }
   parts.push(
-    `Environment:\n- Workspace: ${env.cwd}\n- Git repository: ${isGit ? "yes" : "no"}\n- Platform: ${os.platform()}\n- Today: ${date}\n- Model: ${env.model}`,
+    `Environment:\n- Workspace: ${env.cwd}\n- Git repository: ${isGit ? "yes" : "no"}\n- Platform: ${os.platform()}\n- Today: ${date}\n- Model: ${env.model}${
+      env.scratchDir ? `\n- Scratch folder for throwaway scripts and experiments: ${env.scratchDir} (keep the workspace for the real work)` : ""
+    }`,
   );
   const instructions = await readInstructions(env.cwd);
   if (instructions) parts.push(`Project instructions from ${INSTRUCTION_FILE} (follow these):\n\n${instructions}`);

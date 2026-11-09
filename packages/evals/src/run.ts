@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { Agent, buildSystemPrompt, coreTools, createProvider, loadConfig, resolveModel, type PermissionRequest } from "@athena/core";
+import { createAgent, type PermissionRequest } from "@athena/core";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const TASKS_DIR = path.join(ROOT, "tasks");
@@ -41,6 +41,7 @@ interface RunResult {
   inputTokens: number;
   outputTokens: number;
   slips: string[];
+  tier: string;
   end: string;
   finalText: string;
 }
@@ -72,31 +73,27 @@ function sh(command: string, cwd: string, timeoutMs = 120_000): Promise<{ code: 
  * leaving only the task's own workspace. Reads outside the workspace are
  * already refused by the eval's permission answers.
  */
-function sandbox(ws: string) {
+function sandbox(ws: string, scratch: string) {
   return (argv: string[]) => [
     "bwrap", "--dev-bind", "/", "/", "--tmpfs", os.homedir(), "--tmpfs", "/tmp",
-    "--bind", ws, ws, "--chdir", ws, "--die-with-parent", ...argv,
+    "--bind", ws, ws, "--bind", scratch, scratch, "--chdir", ws, "--die-with-parent", ...argv,
   ];
 }
 
 async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir: string): Promise<RunResult> {
-  const config = await loadConfig();
-  const { providerName, model } = resolveModel(modelSpec, config.providers);
-  const provider = createProvider(providerName, config.providers[providerName]!);
   const alias = modelSpec.replace(/[^a-zA-Z0-9.-]+/g, "_");
   const ws = path.join(outDir, alias, `${task.id}-workspace`);
   await fs.mkdir(ws, { recursive: true });
   await fs.cp(path.join(TASKS_DIR, task.id, "fixture"), ws, { recursive: true });
+  const scratch = path.join(outDir, alias, `${task.id}-scratch`);
+  await fs.mkdir(scratch, { recursive: true });
 
   const asks: PermissionRequest[] = [];
-  const agent = new Agent({
-    provider,
-    model,
-    tools: coreTools,
+  const { agent, profile } = await createAgent({
+    model: modelSpec,
     cwd: ws,
-    contextWindow: config.contextWindow ?? 32768,
-    wrapShell: sandbox(ws),
-    systemPrompt: await buildSystemPrompt({ cwd: ws, model: modelSpec }),
+    scratchDir: scratch,
+    wrapShell: sandbox(ws, scratch),
     ask: async (req) => {
       asks.push(req);
       return task.permission === "allow";
@@ -105,7 +102,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
 
   const r: RunResult = {
     task: task.id, model: modelSpec, pass: false, failures: [], seconds: 0, rounds: 0, toolCalls: 0,
-    toolErrors: 0, asks: 0, inputTokens: 0, outputTokens: 0, slips: [], end: "", finalText: "",
+    toolErrors: 0, asks: 0, inputTokens: 0, outputTokens: 0, slips: [], tier: profile.tier, end: "", finalText: "",
   };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMin * 60_000);

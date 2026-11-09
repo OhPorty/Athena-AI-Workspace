@@ -66,13 +66,20 @@ function baseName(word: string): string {
   return path.basename(word);
 }
 
-export function classifyCommand(command: string, cwd: string): CommandVerdict {
+/**
+ * `roots` are the folders the model may write to freely: the workspace first
+ * (relative paths resolve against it), then e.g. its scratch folder.
+ */
+export function classifyCommand(command: string, roots: string | string[]): CommandVerdict {
+  const all = Array.isArray(roots) ? roots : [roots];
+  const cwd = all[0]!;
   const reasons = new Set<string>();
   const outside = (p: string) => {
     if (!p || p.startsWith("-")) return false;
     const expanded = p.startsWith("~") ? path.join(process.env.HOME ?? "/", p.slice(1)) : p;
     if (expanded === "/" || expanded === "/*") return true;
-    return !isInside(cwd, path.resolve(cwd, expanded));
+    const abs = path.resolve(cwd, expanded);
+    return !all.some((root) => isInside(root, abs));
   };
 
   if (/:\s*\(\s*\)\s*\{/.test(command)) reasons.add("looks like a fork bomb");

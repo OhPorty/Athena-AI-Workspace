@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { ModelOverride } from "./adapt/profile.ts";
 import { DEFAULT_PROVIDERS, type ProviderConfig } from "./providers/index.ts";
 
 export interface AthenaConfig {
@@ -9,6 +10,8 @@ export interface AthenaConfig {
   providers: Record<string, ProviderConfig>;
   /** Context window to request from engines that need one set (Ollama). */
   contextWindow?: number;
+  /** Per-model overrides keyed by "<provider>:<model>": tier, text tool calls, context window, temperature. */
+  models?: Record<string, ModelOverride>;
 }
 
 export const CONFIG_DIR = path.join(os.homedir(), ".athena");

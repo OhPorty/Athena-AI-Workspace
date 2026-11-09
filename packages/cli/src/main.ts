@@ -4,16 +4,7 @@
 import path from "node:path";
 import readline from "node:readline/promises";
 import { parseArgs } from "node:util";
-import {
-  Agent,
-  buildSystemPrompt,
-  coreTools,
-  createProvider,
-  loadConfig,
-  resolveModel,
-  type AgentEvent,
-  type PermissionRequest,
-} from "@athena/core";
+import { createAgent, loadConfig, type AgentEvent, type PermissionRequest } from "@athena/core";
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (open: string, close: string) => (s: string) => (color ? `\x1b[${open}m${s}\x1b[${close}m` : s);
@@ -56,12 +47,8 @@ async function main() {
     console.error(`No model chosen. Pass --model ollama:<name>, set ATHENA_MODEL, or set "defaultModel" in ~/.athena/config.json.`);
     process.exit(2);
   }
-  const { providerName, model } = resolveModel(spec, config.providers);
-  const providerCfg = config.providers[providerName];
-  if (!providerCfg) throw new Error(`Unknown provider "${providerName}"`);
-  const provider = createProvider(providerName, providerCfg);
   const cwd = path.resolve(values.cwd ?? process.cwd());
-  const contextWindow = values.ctx ? Number(values.ctx) : config.contextWindow;
+  if (values.ctx) config.contextWindow = Number(values.ctx);
 
   const interactive = !values.print && process.stdin.isTTY;
   const rl = process.stdin.isTTY ? readline.createInterface({ input: process.stdin, output: process.stdout }) : undefined;
@@ -76,15 +63,7 @@ async function main() {
     return answer === "y" || answer === "yes";
   };
 
-  const agent = new Agent({
-    provider,
-    model,
-    tools: coreTools,
-    cwd,
-    contextWindow,
-    systemPrompt: await buildSystemPrompt({ cwd, model: `${providerName}:${model}` }),
-    ask,
-  });
+  const { agent, profile, providerName, model } = await createAgent({ model: spec, cwd, ask, config });
 
   const runTurn = async (prompt: string) => {
     const controller = new AbortController();
@@ -111,7 +90,7 @@ async function main() {
     return;
   }
 
-  console.log(`${c.bold("Athena")} ${c.dim(`· ${providerName}:${model} · ${cwd}`)}`);
+  console.log(`${c.bold("Athena")} ${c.dim(`· ${providerName}:${model} (${profile.tier}: ${profile.why}) · ${cwd}`)}`);
   console.log(c.dim("Type a message. /help for commands, Ctrl+C stops a turn, /exit quits.\n"));
   if (first) await runTurn(first);
   while (true) {
