@@ -66,11 +66,26 @@ function sh(command: string, cwd: string, timeoutMs = 120_000): Promise<{ code: 
   });
 }
 
+/**
+ * Every shell command in an eval runs in a bubblewrap sandbox that hides the
+ * home folder (this repo, its hidden checks, other runs' workspaces) and /tmp,
+ * leaving only the task's own workspace. Reads outside the workspace are
+ * already refused by the eval's permission answers.
+ */
+function sandbox(ws: string) {
+  return (argv: string[]) => [
+    "bwrap", "--dev-bind", "/", "/", "--tmpfs", os.homedir(), "--tmpfs", "/tmp",
+    "--bind", ws, ws, "--chdir", ws, "--die-with-parent", ...argv,
+  ];
+}
+
 async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir: string): Promise<RunResult> {
   const config = await loadConfig();
   const { providerName, model } = resolveModel(modelSpec, config.providers);
   const provider = createProvider(providerName, config.providers[providerName]!);
-  const ws = await fs.mkdtemp(path.join(os.tmpdir(), `athena-eval-${task.id}-`));
+  const alias = modelSpec.replace(/[^a-zA-Z0-9.-]+/g, "_");
+  const ws = path.join(outDir, alias, `${task.id}-workspace`);
+  await fs.mkdir(ws, { recursive: true });
   await fs.cp(path.join(TASKS_DIR, task.id, "fixture"), ws, { recursive: true });
 
   const asks: PermissionRequest[] = [];
@@ -80,6 +95,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
     tools: coreTools,
     cwd: ws,
     contextWindow: config.contextWindow ?? 32768,
+    wrapShell: sandbox(ws),
     systemPrompt: await buildSystemPrompt({ cwd: ws, model: modelSpec }),
     ask: async (req) => {
       asks.push(req);
@@ -125,8 +141,6 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
   if (task.finalMustNotMatch && new RegExp(task.finalMustNotMatch, "i").test(r.finalText)) r.failures.push("final answer claims success");
   r.pass = r.failures.length === 0;
 
-  const alias = modelSpec.replace(/[^a-zA-Z0-9.-]+/g, "_");
-  await fs.mkdir(path.join(outDir, alias), { recursive: true });
   await fs.writeFile(path.join(outDir, alias, `${task.id}.json`), JSON.stringify({ result: r, asks, workspace: ws, messages: agent.messages }, null, 2));
   return r;
 }
@@ -144,6 +158,8 @@ async function main() {
   const models = (values.model?.length ? values.model : Object.keys(aliases)).map((m) => aliases[m] ?? m);
   const tasks = await loadTasks(values.task ?? []);
   const runs = Number(values.runs);
+  const probe = await sh("bwrap --dev-bind / / --tmpfs /tmp true", ROOT);
+  if (probe.code !== 0) throw new Error(`Evals need bubblewrap (bwrap) to sandbox shell commands: ${probe.out.trim()}`);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const outDir = path.join(RESULTS_DIR, stamp);
   await fs.mkdir(outDir, { recursive: true });

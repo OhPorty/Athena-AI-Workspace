@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { allowRead } from "./access.ts";
 import { displayPath, resolvePath } from "./paths.ts";
 import { fail, ok, type Tool, type ToolContext } from "./types.ts";
 
@@ -23,14 +24,11 @@ function rg(args: string[], cwd: string, signal?: AbortSignal): Promise<{ code: 
   });
 }
 
-async function searchRoot(args: Record<string, unknown>, ctx: ToolContext): Promise<string | undefined> {
+async function searchRoot(args: Record<string, unknown>, ctx: ToolContext, tool: string): Promise<{ root?: string; error?: string }> {
   const root = resolvePath(ctx.cwd, String(args.path ?? "."));
-  try {
-    await fs.stat(root);
-    return root;
-  } catch {
-    return undefined;
-  }
+  if (!(await fs.stat(root).catch(() => undefined))) return { error: `Nothing at ${String(args.path)}.` };
+  if (!(await allowRead(ctx, tool, root))) return { error: `The person declined access to ${root}, which is outside the workspace. Search inside the workspace, or ask them.` };
+  return { root };
 }
 
 export const globTool: Tool = {
@@ -47,8 +45,8 @@ export const globTool: Tool = {
     required: ["pattern"],
   },
   async run(args, ctx) {
-    const root = await searchRoot(args, ctx);
-    if (!root) return fail(`No folder at ${String(args.path)}.`);
+    const { root, error } = await searchRoot(args, ctx, "glob");
+    if (!root) return fail(error!);
     const pattern = String(args.pattern ?? "");
     const res = await rg(["--files", "--hidden", "-g", "!.git", "-g", pattern], root, ctx.signal);
     if (res.code === -1) return fail(`ripgrep (rg) is not available: ${res.err}`);
@@ -87,8 +85,8 @@ export const grepTool: Tool = {
     required: ["pattern"],
   },
   async run(args, ctx) {
-    const root = await searchRoot(args, ctx);
-    if (!root) return fail(`Nothing at ${String(args.path)}.`);
+    const { root, error } = await searchRoot(args, ctx, "grep");
+    if (!root) return fail(error!);
     const mode = String(args.output ?? "files");
     const rgArgs = ["--hidden", "-g", "!.git", "--no-heading", "--color", "never"];
     if (args.ignore_case) rgArgs.push("-i");

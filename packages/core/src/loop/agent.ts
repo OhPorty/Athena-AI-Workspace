@@ -23,11 +23,14 @@ export interface AgentOptions {
   ask: (req: PermissionRequest) => Promise<boolean>;
   contextWindow?: number;
   temperature?: number;
+  /** Wraps every shell command (eval runs use this for a sandbox). */
+  wrapShell?: (argv: string[]) => string[];
 }
 
 export class Agent {
   readonly messages: Message[];
   private readFiles = new Map<string, number>();
+  private allowedRoots: string[] = [];
   private toolsByName: Map<string, Tool>;
 
   constructor(private opts: AgentOptions) {
@@ -37,7 +40,14 @@ export class Agent {
 
   async *run(userText: string, signal?: AbortSignal): AsyncGenerator<AgentEvent> {
     this.messages.push({ role: "user", content: userText });
-    const ctx: ToolContext = { cwd: this.opts.cwd, readFiles: this.readFiles, ask: this.opts.ask, signal };
+    const ctx: ToolContext = {
+      cwd: this.opts.cwd,
+      readFiles: this.readFiles,
+      allowedRoots: this.allowedRoots,
+      wrapShell: this.opts.wrapShell,
+      ask: this.opts.ask,
+      signal,
+    };
     try {
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };

@@ -13,6 +13,10 @@ export interface ToolContext {
   cwd: string;
   /** Files read this session (absolute path -> mtime when read). Edits require an entry. */
   readFiles: Map<string, number>;
+  /** Folders outside the workspace the person has allowed reading this session. */
+  allowedRoots: string[];
+  /** Optional wrapper for shell commands, e.g. a sandbox for eval runs. Gets and returns argv. */
+  wrapShell?: (argv: string[]) => string[];
   /** Ask the person. Resolves true when they allow it. */
   ask(req: PermissionRequest): Promise<boolean>;
   signal?: AbortSignal;

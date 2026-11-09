@@ -20,6 +20,7 @@ beforeEach(async () => {
   ctx = {
     cwd: dir,
     readFiles: new Map(),
+    allowedRoots: [],
     ask: async (r) => {
       asked.push(r);
       return answer;
@@ -77,7 +78,30 @@ describe("read / write / edit", () => {
   });
 });
 
+describe("reading outside the workspace", () => {
+  it("asks once per folder, and refuses when declined", async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "athena-outside-"));
+    await fs.writeFile(path.join(outside, "a.txt"), "secret\n");
+    await fs.writeFile(path.join(outside, "b.txt"), "other\n");
+    const declined = await readTool.run({ path: path.join(outside, "a.txt") }, ctx);
+    expect(declined.isError).toBe(true);
+    expect(declined.content).not.toContain("secret");
+    expect((await grepTool.run({ pattern: "secret", path: outside }, ctx)).isError).toBe(true);
+    expect((await globTool.run({ pattern: "*.txt", path: outside }, ctx)).isError).toBe(true);
+    expect(asked).toHaveLength(3);
+    answer = true;
+    expect((await readTool.run({ path: path.join(outside, "a.txt") }, ctx)).content).toContain("secret");
+    expect((await readTool.run({ path: path.join(outside, "b.txt") }, ctx)).content).toContain("other");
+    expect(asked).toHaveLength(4);
+  });
+});
+
 describe("bash", () => {
+  it("runs through a wrapper when one is set", async () => {
+    const res = await bashTool.run({ command: "echo hi" }, { ...ctx, wrapShell: (argv) => ["env", "WRAPPED=1", ...argv.slice(0, 2), `echo $WRAPPED; ${argv[2]}`] });
+    expect(res.content).toBe("1\nhi");
+  });
+
   it("returns output and exit codes", async () => {
     expect((await bashTool.run({ command: "echo hello" }, ctx)).content).toBe("hello");
     const bad = await bashTool.run({ command: "echo oops >&2; exit 3" }, ctx);

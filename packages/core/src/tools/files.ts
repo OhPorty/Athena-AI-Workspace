@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { allowRead, declinedOutside } from "./access.ts";
 import { displayPath, isInside, resolvePath } from "./paths.ts";
 import { fail, ok, type Tool, type ToolContext } from "./types.ts";
 
@@ -42,6 +43,7 @@ export const readTool: Tool = {
   },
   async run(args, ctx) {
     const abs = resolvePath(ctx.cwd, String(args.path));
+    if (!(await allowRead(ctx, "read", abs))) return fail(declinedOutside(abs));
     let stat;
     try {
       stat = await fs.stat(abs);

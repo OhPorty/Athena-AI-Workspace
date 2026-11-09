@@ -36,7 +36,8 @@ export const bashTool: Tool = {
     }
     const timeout = Math.min(Math.max(1000, Number(args.timeout_ms ?? DEFAULT_TIMEOUT)), MAX_TIMEOUT);
     return new Promise((resolve) => {
-      const child = spawn("bash", ["-c", command], {
+      const argv = ctx.wrapShell ? ctx.wrapShell(["bash", "-c", command]) : ["bash", "-c", command];
+      const child = spawn(argv[0]!, argv.slice(1), {
         cwd: ctx.cwd,
         env: { ...process.env, PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb" },
         stdio: ["ignore", "pipe", "pipe"],
