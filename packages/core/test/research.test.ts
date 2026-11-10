@@ -103,3 +103,11 @@ describe("research", () => {
     expect(run.status).toBe("cancelled");
   });
 });
+
+describe("second opinions", () => {
+  it("low word overlap between claim and quote is flagged", async () => {
+    const { quoteOverlap } = await import("../src/research/pipeline.ts");
+    expect(quoteOverlap("The James Webb Space Telescope was launched on 25 Jul 2022.", "- 25 Jul 2022 Updated with actual JWST orbit information.", "JWST Orbit - JWST User Documentation")).toBeLessThan(0.5);
+    expect(quoteOverlap("The James Webb Space Telescope orbits around the Sun-Earth L2 Lagrange point.", "JWST orbits around the Sun-Earth L2 Lagrange point, located about 1.5 million km from Earth.", "JWST Orbit")).toBeGreaterThanOrEqual(0.5);
+  });
+});

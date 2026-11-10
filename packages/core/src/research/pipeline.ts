@@ -295,6 +295,17 @@ async function pageOnTopic(question: string, title: string, text: string, deps: 
   }
 }
 
+const STOP = new Set("the a an and or of to in on at for by with from as is are was were be been it its this that these those which who whom whose has have had not no but also than then there their they he she his her into about over under after before during per".split(" "));
+/** Share of the claim's words (outside the page title, numbers aside) that the quote itself contains. */
+export function quoteOverlap(claim: string, quote: string, title: string): number {
+  const tokens = (s: string) => s.toLowerCase().match(/[\p{L}][\p{L}\p{N}'-]*/gu) ?? [];
+  const inQuote = new Set(tokens(quote).map((w) => w.slice(0, 5)));
+  const inTitle = new Set(tokens(title).map((w) => w.slice(0, 5)));
+  const words = tokens(claim).filter((w) => !STOP.has(w) && !inTitle.has(w.slice(0, 5)));
+  if (!words.length) return 1;
+  return words.filter((w) => inQuote.has(w.slice(0, 5))).length / words.length;
+}
+
 async function judgeSupport(claim: string, quote: string, title: string, deps: ResearchDeps): Promise<"yes" | "partly" | "no"> {
   if (deps.decide) {
     const q = {
@@ -305,7 +316,12 @@ async function judgeSupport(claim: string, quote: string, title: string, deps: R
       },
     };
     try {
-      return ((await deps.decide({ quote, claim }, q)).s?.noul ?? 0) >= DECISION_YES ? "yes" : "no";
+      const yes = ((await deps.decide({ quote, claim }, q)).s?.noul ?? 0) >= DECISION_YES;
+      if (!yes) return "no";
+      // The decision model sometimes accepts a quote that shares a date or a name but not what the claim says
+      // (a page's "updated 25 Jul 2022" read as a launch date). When the quote barely contains the claim's
+      // own words, the research model gives a second opinion.
+      if (quoteOverlap(claim, quote, title) >= 0.5) return "yes";
     } catch {
       /* fall back to the research model */
     }
