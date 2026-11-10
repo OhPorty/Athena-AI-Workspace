@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, CONFIG_DIR, OllamaProvider, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -82,6 +82,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   const accounts = new Accounts(storePath(opts.config, opts.dbPath));
   const trustProxy = !!opts.config.server?.trustProxy;
   const webDir = opts.webDir ?? DEFAULT_WEB_DIR;
+  const version = codeVersion();
 
   const clientIp = (req: http.IncomingMessage) =>
     (trustProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim() : "") || req.socket.remoteAddress || "?";
@@ -118,7 +119,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     };
     try {
       if (!url.pathname.startsWith("/api/")) return serveStatic(webDir, url.pathname, res);
-      if (url.pathname === "/api/health") return send(200, { ok: true, name: "athena" });
+      if (url.pathname === "/api/health") return send(200, { ok: true, name: "athena", version, busy: manager.list().some((s) => s.busy) });
 
       // Logging in and out.
       if (url.pathname === "/api/login" && req.method === "POST") {

@@ -6,27 +6,39 @@ import { spawn } from "node:child_process";
 import { openSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_DIR } from "@athena/core";
+import { CONFIG_DIR, codeVersion } from "@athena/core";
 import { AthenaClient, DEFAULT_PORT, TOKEN_PATH } from "@athena/server";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "athena.js");
 export const SERVER_LOG = path.join(CONFIG_DIR, "server.log");
 
-async function healthy(port: number): Promise<boolean> {
+async function health(port: number): Promise<{ version?: number; busy?: boolean } | undefined> {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1000) });
-    return res.ok && ((await res.json()) as { name?: string }).name === "athena";
+    const body = (await res.json()) as { name?: string; version?: number; busy?: boolean };
+    return res.ok && body.name === "athena" ? body : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
+const healthy = async (port: number) => !!(await health(port));
 
 const PORT = Number(process.env.ATHENA_PORT) || DEFAULT_PORT;
 
 export async function ensureServer(port: number = PORT, onStarting?: () => void): Promise<AthenaClient> {
   port = Number(process.env.ATHENA_PORT) || port || DEFAULT_PORT;
-  if (!(await healthy(port))) {
+  // A server started before Athena was updated runs the old code: restart it, unless it's mid-reply.
+  const h = await health(port);
+  let announced = false;
+  if (h && (h.version ?? 0) < codeVersion() && !h.busy) {
     onStarting?.();
+    announced = true;
+    await stopServer(port);
+    const until = Date.now() + 10_000;
+    while ((await healthy(port)) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+  }
+  if (!(await healthy(port))) {
+    if (!announced) onStarting?.();
     await fs.mkdir(CONFIG_DIR, { recursive: true });
     const log = openSync(SERVER_LOG, "a");
     const child = spawn(process.execPath, [BIN, "serve", "--port", String(port)], {

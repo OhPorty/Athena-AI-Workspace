@@ -323,3 +323,6 @@ code, pre { font-family: var(--mono); }
   .avatar { width: 28px; height: 28px; }
   .avatar .athena-mark { width: 22px; height: 22px; }
 }
+
+.stale-banner { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 50; max-width: calc(100vw - 24px); background: var(--gold-soft); border: 1px solid var(--gold); color: var(--fg); border-radius: 12px; padding: 8px 14px; font-size: 13.5px; box-shadow: var(--shadow); }
+.stale-banner code { font-size: 12.5px; }
