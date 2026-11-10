@@ -11,7 +11,8 @@ export type Block =
   | { k: "note"; id: string; text: string; tone?: "error" | "dim" }
   | { k: "files"; id: string; files: { path: string; bytes?: number }[] }
   | { k: "memory"; id: string; text: string }
-  | { k: "page"; id: string; path: string; title: string };
+  | { k: "page"; id: string; path: string; title: string }
+  | { k: "plan"; id: string; steps: PlanStep[] };
 
 /** An image shown in the conversation: a URL (stored image or local preview) and its name. */
 export interface Shown {
@@ -66,6 +67,14 @@ export function fromHistory(messages: Message[]): Block[] {
       if (m.thinking) out.push({ k: "thinking", id: uid(), text: m.thinking });
       if (m.content.trim()) out.push({ k: "assistant", id: uid(), text: m.content });
       for (const c of m.toolCalls ?? []) {
+        if ((c.name === "propose_plan" || c.name === "todo") && Array.isArray(c.args.steps)) {
+          const steps = (c.args.steps as unknown[]).map((x) =>
+            typeof x === "string" ? { text: x, status: "pending" as const } : { text: String((x as { text?: unknown }).text ?? ""), status: (["pending", "in_progress", "done"].includes(String((x as { status?: unknown }).status)) ? (x as { status: PlanStep["status"] }).status : "pending") },
+          );
+          const replaced = withPlan(out, steps);
+          out.length = 0;
+          out.push(...replaced);
+        }
         const b: Extract<Block, { k: "tool" }> = { k: "tool", id: c.id, name: c.name, args: c.args, running: false };
         tools.set(c.id, b);
         out.push(b);
@@ -78,8 +87,8 @@ export function fromHistory(messages: Message[]): Block[] {
         if (b.name === "make_file" && !m.isError && typeof b.args.path === "string") made.push(b.args.path);
         const line = b.name === "memory" && !m.isError ? memoryLine(m.content) : undefined;
         if (line) out.push({ k: "memory", id: uid(), text: line });
-        const page = b.name === "research" && !m.isError ? m.content.match(/saved as (research\/[^\s]+\.html)/)?.[1] : undefined;
-        if (page) out.push({ k: "page", id: uid(), path: page, title: String(b.args.question ?? "Research") });
+        const page = m.isError ? undefined : b.name === "research" ? m.content.match(/saved as (research\/[^\s]+\.html)/)?.[1] : b.name === "page" ? m.content.match(/^Made the page (pages\/[^\s]+\.html)/)?.[1] : undefined;
+        if (page) out.push({ k: "page", id: uid(), path: page, title: String(b.args.question ?? b.args.title ?? "Page") });
       }
     }
   }
@@ -105,6 +114,16 @@ export type Action =
   | { type: "helper"; description: string; kind: string; event: AgentEvent }
   | { type: "progress"; id: string; text: string };
 
+/** The turn's plan shows as one card in the conversation that updates as steps are done. */
+function withPlan(blocks: Block[], steps: PlanStep[]): Block[] {
+  if (!steps.length) return blocks;
+  const lastUser = blocks.map((b) => b.k).lastIndexOf("user");
+  const at = blocks.findIndex((b, i) => i > lastUser && b.k === "plan");
+  const clean = steps.map(({ text, status }) => ({ text, status }));
+  if (at >= 0) return blocks.map((b, i) => (i === at ? { ...b, steps: clean } as Block : b));
+  return [...closeLive(blocks), { k: "plan", id: uid(), steps: clean }];
+}
+
 function closeLive(blocks: Block[]): Block[] {
   const last = blocks.at(-1);
   if (last && (last.k === "assistant" || last.k === "thinking") && last.live) return [...blocks.slice(0, -1), { ...last, live: false }];
@@ -122,7 +141,7 @@ export function reduce(s: LiveState, a: Action): LiveState {
     case "note":
       return { ...s, blocks: [...closeLive(s.blocks), { k: "note", id: uid(), text: a.text, tone: a.tone }] };
     case "plan":
-      return { ...s, plan: a.steps };
+      return { ...s, plan: a.steps, blocks: withPlan(s.blocks, a.steps) };
     case "helper": {
       if (a.event.type === "turn_end") return { ...s, helper: undefined };
       const h = s.helper;
@@ -165,7 +184,7 @@ function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
     case "mode":
       return { ...s, blocks: [...closeLive(blocks), { k: "note", id: uid(), text: `Mode: ${ev.mode} (${ev.reason})`, tone: "dim" }] };
     case "plan":
-      return { ...s, plan: ev.steps };
+      return { ...s, plan: ev.steps, blocks: withPlan(blocks, ev.steps) };
     case "files":
       return { ...s, blocks: [...closeLive(blocks), { k: "files", id: uid(), files: ev.files }] };
     case "page":

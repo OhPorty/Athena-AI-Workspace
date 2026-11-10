@@ -42,4 +42,29 @@ describe("conversation blocks", () => {
     expect(mainArg({ command: "npm  test" })).toBe("npm test");
     expect(mainArg({ kind: "explore", description: "find x", prompt: "..." })).toBe("find x");
   });
+
+  it("keeps one live plan card per turn and rebuilds it, and page cards, from history", () => {
+    let st = reduce(empty, { type: "user", text: "do it" });
+    st = reduce(st, { type: "event", event: { type: "plan", steps: [{ text: "Read", status: "pending" }, { text: "Fix", status: "pending" }] } });
+    st = reduce(st, { type: "event", event: { type: "tool_start", call: { id: "t", name: "read", args: { path: "a" } } } });
+    st = reduce(st, { type: "event", event: { type: "plan", steps: [{ text: "Read", status: "done" }, { text: "Fix", status: "in_progress" }] } });
+    const plans = st.blocks.filter((b) => b.k === "plan");
+    expect(plans).toHaveLength(1);
+    expect((plans[0] as { steps: { status: string }[] }).steps.map((s) => s.status)).toEqual(["done", "in_progress"]);
+
+    const history = fromHistory([
+      { role: "user", content: "review it" },
+      { role: "assistant", content: "", toolCalls: [{ id: "p", name: "propose_plan", args: { summary: "x", steps: ["Look", "Write"] } }] },
+      { role: "tool", toolCallId: "p", toolName: "propose_plan", content: "Approved." },
+      { role: "assistant", content: "", toolCalls: [{ id: "d", name: "todo", args: { steps: [{ text: "Look", status: "done" }, { text: "Write", status: "done" }] } }] },
+      { role: "tool", toolCallId: "d", toolName: "todo", content: "ok" },
+      { role: "assistant", content: "", toolCalls: [{ id: "g", name: "page", args: { title: "Review", kind: "review" } }] },
+      { role: "tool", toolCallId: "g", toolName: "page", content: 'Made the page pages/review.html ("Review"); the person sees it now.' },
+      { role: "assistant", content: "Done." },
+    ]);
+    const plan = history.filter((b) => b.k === "plan");
+    expect(plan).toHaveLength(1);
+    expect((plan[0] as { steps: { status: string }[] }).steps.every((s) => s.status === "done")).toBe(true);
+    expect(history.find((b) => b.k === "page")).toMatchObject({ path: "pages/review.html", title: "Review" });
+  });
 });

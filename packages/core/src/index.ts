@@ -30,3 +30,5 @@ export { reportHtml, reportSummary } from "./research/report.ts";
 export { ResearchStore, openResearch } from "./research/store.ts";
 export { newRun, saveReportFile, researchResult } from "./research/tool.ts";
 export { pageHtml, escapeHtml } from "./pages/page.ts";
+export { makePageTool, pageName } from "./pages/tool.ts";
+export { renderKind, PAGE_KINDS, HELPERS, type PageKind } from "./pages/templates.ts";

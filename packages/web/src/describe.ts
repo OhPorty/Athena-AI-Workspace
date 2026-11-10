@@ -44,6 +44,8 @@ export function describeTool(name: string, args: Record<string, unknown>): ToolW
       const host = typeof args.url === "string" ? args.url.replace(/^https?:\/\//, "").split("/")[0] : "a page";
       return { done: `Read ${host}`, doing: `Reading ${host}`, ask: `read ${host}`, detail: short(args.url, 70) };
     }
+    case "page":
+      return { done: `Made a page: ${short(args.title, 60)}`, doing: `Making a page: ${short(args.title, 60)}`, ask: "make a page" };
     case "research":
       return { done: `Researched "${short(args.question, 60)}"`, doing: `Researching "${short(args.question, 60)}"`, ask: "research a question on the web" };
     case "make_file":

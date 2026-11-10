@@ -520,7 +520,8 @@ async function serveWorkspacePage(workspace: string, url: URL, res: http.ServerR
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
-    "content-security-policy": "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+    // Isolated: its own opaque origin (no cookies, no Athena), no network at all; inline scripts may run inside.
+    "content-security-policy": "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:",
   });
   res.end(await fs.readFile(real));
 }

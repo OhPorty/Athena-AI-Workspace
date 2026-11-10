@@ -58,6 +58,12 @@ export function Thread({ blocks, sessionId, onOpenPage }: { blocks: Block[]; ses
         }
         const b = item.block;
         switch (b.k) {
+          case "plan":
+            return (
+              <Row key={b.id} avatar={showAvatar}>
+                <PlanCard steps={b.steps} />
+              </Row>
+            );
           case "page": {
             const url = `/api/sessions/${sessionId}/page?path=${encodeURIComponent(b.path)}`;
             return (
@@ -68,7 +74,7 @@ export function Thread({ blocks, sessionId, onOpenPage }: { blocks: Block[]; ses
                   </span>
                   <span className="page-card-text">
                     <span className="page-card-title">{b.title}</span>
-                    <span className="page-card-sub">{b.path} · open the report</span>
+                    <span className="page-card-sub">{b.path} · open</span>
                   </span>
                 </button>
               </Row>
@@ -616,7 +622,7 @@ const MODE_HINT: Record<PermissionMode, string> = {
   plan: "looks around, then proposes a plan",
 };
 
-/** A page (report) beside the conversation, in a sandboxed frame: no scripts, links open in a new tab. */
+/** A page beside the conversation, in a sandboxed frame: its scripts can't reach Athena or the network; links open in a new tab. */
 export function PagePanel({ page, onClose }: { page: { url: string; title: string }; onClose: () => void }) {
   return (
     <>
@@ -631,8 +637,33 @@ export function PagePanel({ page, onClose }: { page: { url: string; title: strin
             Close
           </button>
         </div>
-        <iframe title={page.title} src={page.url} sandbox="allow-popups allow-popups-to-escape-sandbox" />
+        <iframe title={page.title} src={page.url} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" />
       </aside>
     </>
+  );
+}
+
+function PlanCard({ steps }: { steps: { text: string; status: "pending" | "in_progress" | "done" }[] }) {
+  const done = steps.filter((s) => s.status === "done").length;
+  return (
+    <section className="plan-card" aria-label="Plan">
+      <div className="plan-card-head">
+        <strong>Plan</strong>
+        <span className="plan-progress">
+          {done} of {steps.length} done
+        </span>
+      </div>
+      <div className="plan-bar">
+        <span style={{ width: `${(done / Math.max(1, steps.length)) * 100}%` }} />
+      </div>
+      <ol>
+        {steps.map((s, i) => (
+          <li key={i} className={s.status}>
+            <span className="plan-mark">{s.status === "done" ? "✓" : s.status === "in_progress" ? "" : i + 1}</span>
+            <span>{s.text}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

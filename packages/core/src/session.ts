@@ -18,6 +18,7 @@ import { makeNotesTool, openNotes } from "./notes/notes.ts";
 import type { Depth } from "./research/pipeline.ts";
 import { openResearch } from "./research/store.ts";
 import { makeResearchTool } from "./research/tool.ts";
+import { makePageTool } from "./pages/tool.ts";
 import { describeMemories, extractFacts, makeMemoryTool, openMemories, soundsLasting } from "./memory/facts.ts";
 import { Snapshots } from "./memory/snapshots.ts";
 import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } from "./memory/store.ts";
@@ -265,7 +266,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), makePageTool({ workspace: opts.cwd, large: current.profile.tier !== "small" }), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,

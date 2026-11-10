@@ -42,8 +42,12 @@ footer { margin-top: 40px; color: var(--muted); font-size: 12.5px; border-top: 1
 
 export const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** A complete, self-contained page. `body` is trusted HTML built by Athena's own templates. */
-export function pageHtml(p: { title: string; kicker?: string; meta?: string; body: string }): string {
+/**
+ * A complete, self-contained page. `body` is HTML from Athena's templates or a
+ * model; pages are always shown isolated (sandboxed, no network), so a page can
+ * hold scripts without reaching anything else. `script` is inline JavaScript.
+ */
+export function pageHtml(p: { title: string; kicker?: string; meta?: string; body: string; style?: string; script?: string }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -51,7 +55,8 @@ export function pageHtml(p: { title: string; kicker?: string; meta?: string; bod
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Athena">
 <title>${escapeHtml(p.title)}</title>
-<style>${STYLE}</style>
+<style>${STYLE}${p.style ?? ""}</style>
+${p.script ? `<script>${p.script.replace(/<\/script/gi, "<\\/script")}</script>` : ""}
 </head>
 <body>
 <main>
