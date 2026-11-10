@@ -126,6 +126,9 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         case "mode":
           add({ kind: "info", text: `${MODE_LABELS[ev.mode]}: ${ev.reason}`, tone: "dim" });
           break;
+        case "notice":
+          add({ kind: "info", text: ev.text, tone: "dim" });
+          break;
         case "round_end":
           if (ev.usage?.inputTokens) setContextUsed(ev.usage.inputTokens + (ev.usage.outputTokens ?? 0));
           flushText();

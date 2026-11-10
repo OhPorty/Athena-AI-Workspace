@@ -6,6 +6,7 @@
 import { SessionMonitor } from "../adapt/monitor.ts";
 import { THRESHOLDS, type ModelProfile } from "../adapt/profile.ts";
 import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
+import type { Hooks } from "../extensions/hooks.ts";
 import { ConversationMemory, POLICIES } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
 import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
@@ -30,6 +31,7 @@ export type AgentEvent =
   | { type: "tool_end"; call: ToolCall; result: ToolResult; ms: number }
   | { type: "plan"; steps: PlanStep[] }
   | { type: "mode"; mode: PermissionMode; reason: string }
+  | { type: "notice"; text: string }
   | { type: "round_end"; usage?: Usage; stopReason: StopReason }
   | { type: "turn_end"; reason: "done" | "aborted" | "error"; error?: string };
 
@@ -62,6 +64,8 @@ export interface AgentOptions {
   readOnly?: boolean;
   /** Small models plan first and wait for approval. Default true; subagents turn it off. */
   planFirst?: boolean;
+  /** The person's hook scripts. */
+  hooks?: Hooks;
 }
 
 const DEFAULT_PROFILE: ModelProfile = { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "default" };
@@ -108,9 +112,22 @@ export class Agent {
   }
 
   async *run(userText: string, signal?: AbortSignal): AsyncGenerator<AgentEvent> {
+    const hooks = this.opts.hooks;
+    const sessionInfo = { session: this.memory.sessionId };
+    let hookContext = "";
+    if (hooks?.has("prompt")) {
+      const h = await hooks.run("prompt", { ...sessionInfo, prompt: userText });
+      for (const p of h.problems) yield { type: "notice", text: p };
+      if (h.act) {
+        yield { type: "notice", text: `A hook blocked this message: ${h.message}` };
+        return yield { type: "turn_end", reason: "error", error: `Blocked by a hook: ${h.message}` };
+      }
+      if (h.output) hookContext = `\n\n[Context from a hook:]\n${h.output}`;
+    }
     await this.memory.summarizeOld(this.opts.summarizer);
     const notes = this.notes.splice(0).map((n) => `[${n}]`);
-    this.memory.beginTurn(notes.length ? `${notes.join("\n")}\n\n${userText}` : userText);
+    this.memory.beginTurn((notes.length ? `${notes.join("\n")}\n\n${userText}` : userText) + hookContext);
+    let hookContinued = false;
     let snapshotTaken = false;
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
@@ -208,6 +225,16 @@ export class Agent {
             });
             continue;
           }
+          if (hooks?.has("turn_end")) {
+            const h = await hooks.run("turn_end", { ...sessionInfo, continued: hookContinued, answer: text });
+            for (const p of h.problems) yield { type: "notice", text: p };
+            if (h.act) {
+              hookContinued = true;
+              yield { type: "notice", text: `A hook asked to continue: ${h.message}` };
+              this.memory.add({ role: "user", content: `[A hook asked you to continue:]\n${h.message}` });
+              continue;
+            }
+          }
           return yield { type: "turn_end", reason: "done" };
         }
 
@@ -224,7 +251,18 @@ export class Agent {
             snapshotTaken = true;
             await this.opts.snapshot(this.memory.currentTurn).catch(() => undefined); // undo is a convenience; never block work on it
           }
-          const raw = await this.runTool(call, ctx, turnMode);
+          let raw: ToolResult | undefined;
+          if (hooks?.has("before_tool")) {
+            const h = await hooks.run("before_tool", { ...sessionInfo, tool: call.name, args: call.args }, call.name);
+            for (const p of h.problems) yield { type: "notice", text: p };
+            if (h.act) raw = { content: `Blocked by a hook: ${h.message}`, isError: true };
+          }
+          raw ??= await this.runTool(call, ctx, turnMode);
+          if (hooks?.has("after_tool") && !raw.content.startsWith("Blocked by a hook")) {
+            const h = await hooks.run("after_tool", { ...sessionInfo, tool: call.name, args: call.args, result: raw.content, is_error: !!raw.isError }, call.name);
+            for (const p of h.problems) yield { type: "notice", text: p };
+            if (h.act) raw = { ...raw, content: `${raw.content}\n\n[A hook says:] ${h.message}` };
+          }
           const note = this.monitor.observe(call, raw, tool, !!tool && !tool.readOnly && !raw.isError);
           const result = note ? { ...raw, content: raw.content + note } : raw;
           yield { type: "tool_end", call, result, ms: Date.now() - started };

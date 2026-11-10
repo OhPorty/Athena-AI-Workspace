@@ -8,6 +8,7 @@ import { buildProfile, type ModelProfile } from "./adapt/profile.ts";
 import { CONFIG_DIR, loadConfig, type AthenaConfig } from "./config.ts";
 import { Agent, type AgentEvent } from "./loop/agent.ts";
 import { makeTaskTool, subScratch, type SubagentRun } from "./extensions/subagents.ts";
+import { Hooks } from "./extensions/hooks.ts";
 import { describeSkills, loadCommands, loadSkills, makeSkillTool, type SlashCommand } from "./extensions/skills.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
 import { Snapshots } from "./memory/snapshots.ts";
@@ -169,6 +170,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     wrapShell: opts.wrapShell,
     systemPrompt,
     ask: opts.ask,
+    hooks: config.hooks ? new Hooks(config.hooks, opts.cwd) : undefined,
     approvePlan: opts.approvePlan,
     mode,
     snapshot: snaps

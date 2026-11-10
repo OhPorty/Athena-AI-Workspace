@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ModelOverride } from "./adapt/profile.ts";
 import type { PermissionMode } from "./permissions/modes.ts";
+import type { HooksConfig } from "./extensions/hooks.ts";
 import { DEFAULT_PROVIDERS, type ProviderConfig } from "./providers/index.ts";
 
 export interface AthenaConfig {
@@ -19,6 +20,8 @@ export interface AthenaConfig {
   summarizer?: string;
   /** Permission mode new sessions start in: ask, auto-edit, full-auto or plan. Default: ask. */
   defaultMode?: PermissionMode;
+  /** Your own scripts run at points in a turn (before_tool, after_tool, prompt, turn_end). */
+  hooks?: HooksConfig;
   /** Conversation database. Default: ~/.athena/athena.db */
   dbPath?: string;
 }
