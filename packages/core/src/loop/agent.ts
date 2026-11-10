@@ -207,6 +207,7 @@ export class Agent {
           emptyInARow++;
           if (emptyInARow > 2) return yield { type: "turn_end", reason: "error", error: "The model kept returning empty replies." };
           this.memory.add({ role: "user", content: "[Your last reply was empty. Continue the task: make your next tool call, or give your final answer.]" });
+          yield { type: "notice", text: "Athena's reply came back empty, so it was asked to continue." };
           continue;
         }
         emptyInARow = 0;
@@ -218,6 +219,7 @@ export class Agent {
               role: "user",
               content: `[You changed ${plan.changedSinceRun.join(", ")} and nothing has run successfully since. Run the tests or the program and check the output before you finish, or say why it can't be run.]`,
             });
+            yield { type: "notice", text: `Athena was reminded to run what it changed (${plan.changedSinceRun.join(", ")}) before finishing.` };
             continue;
           }
           // One reminder when an approved plan still has open steps; after that the model's answer stands.
@@ -228,6 +230,7 @@ export class Agent {
               role: "user",
               content: `[These plan steps are not marked done: ${open.map((s) => `"${s.text}"`).join(", ")}. Continue with them, or if you stopped on purpose, say why in your answer.]`,
             });
+            yield { type: "notice", text: `Athena was reminded that ${open.length === 1 ? "a plan step wasn't" : `${open.length} plan steps weren't`} marked done.` };
             continue;
           }
           if (hooks?.has("turn_end")) {

@@ -17,16 +17,18 @@ export const MODE_LABEL: Record<PermissionMode, string> = {
 };
 
 type Tool = Extract<Block, { k: "tool" }>;
-type Item = { kind: "block"; block: Block } | { kind: "activity"; id: string; tools: Tool[] };
+type Thought = Extract<Block, { k: "thinking" }>;
+type Entry = Tool | Thought;
+type Item = { kind: "block"; block: Block } | { kind: "activity"; id: string; entries: Entry[] };
 
-/** Runs of tool calls become one activity summary; everything else stays as it is. */
+/** Runs of thinking and tool calls become one activity line; everything else stays as it is. */
 function group(blocks: Block[]): Item[] {
   const out: Item[] = [];
   for (const b of blocks) {
     const last = out.at(-1);
-    if (b.k === "tool") {
-      if (last?.kind === "activity") last.tools.push(b);
-      else out.push({ kind: "activity", id: `a-${b.id}`, tools: [b] });
+    if (b.k === "tool" || b.k === "thinking") {
+      if (last?.kind === "activity") last.entries.push(b);
+      else out.push({ kind: "activity", id: `a-${b.id}`, entries: [b] });
     } else out.push({ kind: "block", block: b });
   }
   return out;
@@ -49,7 +51,7 @@ export function Thread({ blocks }: { blocks: Block[] }) {
         if (item.kind === "activity") {
           return (
             <Row key={item.id} avatar={showAvatar}>
-              <Activity tools={item.tools} />
+              <Activity entries={item.entries} />
             </Row>
           );
         }
@@ -72,11 +74,7 @@ export function Thread({ blocks }: { blocks: Block[] }) {
               </Row>
             );
           case "thinking":
-            return (
-              <Row key={b.id} avatar={showAvatar}>
-                <Thinking text={b.text} live={!!b.live} />
-              </Row>
-            );
+            return null; // always part of an activity
           case "note":
             return (
               <div key={b.id} className={`note ${b.tone === "error" ? "error" : ""}`}>
@@ -98,38 +96,42 @@ function Row({ avatar, children }: { avatar: boolean; children: React.ReactNode 
   );
 }
 
-function Thinking({ text, live }: { text: string; live: boolean }) {
+function Activity({ entries }: { entries: Entry[] }) {
   const [open, setOpen] = useState(false);
-  return (
-    <div className="thinking">
-      <button className="disclosure" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <ChevronIcon open={open} />
-        {live ? <span className="shimmer">Thinking</span> : "Thought it through"}
-      </button>
-      {open && <p className="thinking-text">{text}</p>}
-    </div>
-  );
-}
-
-function Activity({ tools }: { tools: Tool[] }) {
-  const [open, setOpen] = useState(false);
+  const tools = entries.filter((e): e is Tool => e.k === "tool");
   const running = tools.find((t) => t.running);
+  const thinkingNow = entries.at(-1)?.k === "thinking" && (entries.at(-1) as Thought).live;
   const failed = tools.filter((t) => t.error).length;
+  let label: React.ReactNode;
+  if (running) label = <span className="shimmer">{describeTool(running.name, running.args).doing}…</span>;
+  else if (thinkingNow) label = <span className="shimmer">Thinking…</span>;
+  else label = <span>{tools.length ? summarizeActivity(tools) : "Thought it through"}</span>;
   return (
     <div className={`activity ${open ? "open" : ""}`}>
       <button className="disclosure" onClick={() => setOpen(!open)} aria-expanded={open}>
         <ChevronIcon open={open} />
-        {running ? <span className="shimmer">{describeTool(running.name, running.args).doing}…</span> : <span>{summarizeActivity(tools)}</span>}
+        {label}
         {failed > 0 && !running && <span className="badge-error">{failed === 1 ? "1 problem" : `${failed} problems`}</span>}
       </button>
       {open && (
         <ol className="steps-detail">
-          {tools.map((t) => (
-            <Step key={t.id} tool={t} />
-          ))}
+          {entries.map((e) => (e.k === "tool" ? <Step key={e.id} tool={e} /> : <ThoughtStep key={e.id} text={e.text} />))}
         </ol>
       )}
     </div>
+  );
+}
+
+function ThoughtStep({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li>
+      <button className="step" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="step-dot thought" />
+        <span className="step-label muted">Thought it through</span>
+      </button>
+      {open && <p className="thinking-text">{text}</p>}
+    </li>
   );
 }
 

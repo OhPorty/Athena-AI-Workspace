@@ -13,7 +13,8 @@ describe("conversation blocks", () => {
       { role: "user", content: "[Your last reply was empty. Continue the task.]" },
       { role: "assistant", content: "Fixed." },
     ]);
-    expect(blocks.map((b) => b.k)).toEqual(["user", "thinking", "assistant", "tool", "assistant"]);
+    expect(blocks.map((b) => b.k)).toEqual(["user", "thinking", "assistant", "tool", "note", "assistant"]);
+    expect(blocks[4]).toMatchObject({ text: "Athena's reply came back empty, so it was asked to continue." });
     expect(blocks[3]).toMatchObject({ k: "tool", name: "read", result: "1\tx = 1", running: false });
   });
 

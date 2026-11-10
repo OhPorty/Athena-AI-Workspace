@@ -13,9 +13,16 @@ export type Block =
 let n = 0;
 const uid = () => `b${++n}`;
 
-/** Messages Athena adds for the model's sake ("[Your last reply was empty…]") show as small notes. */
+/** Messages Athena adds for the model's sake ("[Your last reply was empty…]") show as small notes in plain words. */
 function isInternal(text: string): boolean {
   return /^\[[^\]]*\]$/s.test(text.trim()) || text.startsWith("[A hook asked you to continue");
+}
+export function internalNote(text: string): string | undefined {
+  if (text.startsWith("[Your last reply was empty")) return "Athena's reply came back empty, so it was asked to continue.";
+  if (text.startsWith("[You changed")) return "Athena was reminded to run what it changed before finishing.";
+  if (text.startsWith("[These plan steps are not marked done")) return "Athena was reminded that some plan steps weren't marked done.";
+  if (text.startsWith("[A hook asked you to continue")) return "A hook asked Athena to continue.";
+  return undefined;
 }
 
 export function fromHistory(messages: Message[]): Block[] {
@@ -24,7 +31,11 @@ export function fromHistory(messages: Message[]): Block[] {
   for (const m of messages) {
     if (m.role === "system") continue;
     if (m.role === "user") {
-      if (isInternal(m.content)) continue;
+      if (isInternal(m.content)) {
+        const note = internalNote(m.content);
+        if (note) out.push({ k: "note", id: uid(), text: note, tone: "dim" });
+        continue;
+      }
       out.push({ k: "user", id: uid(), text: m.content.replace(/^(\[[^\]\n]*\]\n)+\n?/, "") });
     } else if (m.role === "assistant") {
       if (m.thinking) out.push({ k: "thinking", id: uid(), text: m.thinking });
