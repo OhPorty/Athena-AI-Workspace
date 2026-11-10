@@ -5,36 +5,35 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { allowWrite } from "../tools/files.ts";
-import { displayPath, resolvePath } from "../tools/paths.ts";
+import { displayPath, isInside, resolvePath } from "../tools/paths.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
 import { toBlocks, toSheets, toSlides } from "./content.ts";
-import { buildDocx } from "./docx.ts";
-import { buildPdf } from "./pdf.ts";
-import { buildPptx } from "./pptx.ts";
-import { buildXlsx } from "./xlsx.ts";
 
 export const FILE_KINDS = { ".docx": "Word document", ".xlsx": "Excel workbook", ".pptx": "PowerPoint deck", ".pdf": "PDF" } as const;
 type Ext = keyof typeof FILE_KINDS;
 
-/** Build a file's bytes from its content; also returns a one-line description. */
+/**
+ * Build a file's bytes from its content; also returns a one-line description.
+ * Each format's library loads on first use, so sessions that never make a file don't pay for them.
+ */
 export async function buildFile(ext: Ext, content: unknown, title?: string): Promise<{ data: Buffer; about: string }> {
   switch (ext) {
     case ".docx":
     case ".pdf": {
       const blocks = toBlocks(content);
       if (!blocks.length) throw new Error("The document has no content.");
-      const data = ext === ".docx" ? await buildDocx(blocks, title) : await buildPdf(blocks, title);
+      const data = ext === ".docx" ? await (await import("./docx.ts")).buildDocx(blocks, title) : await (await import("./pdf.ts")).buildPdf(blocks, title);
       const headings = blocks.filter((b) => b.type === "heading").length;
       const tables = blocks.filter((b) => b.type === "table").length;
       return { data, about: `${blocks.length} blocks${headings ? `, ${headings} headings` : ""}${tables ? `, ${tables} tables` : ""}` };
     }
     case ".xlsx": {
       const sheets = toSheets(content);
-      return { data: await buildXlsx(sheets), about: sheets.map((s) => `${s.name} (${s.rows.length} rows)`).join(", ") };
+      return { data: await (await import("./xlsx.ts")).buildXlsx(sheets), about: sheets.map((s) => `${s.name} (${s.rows.length} rows)`).join(", ") };
     }
     case ".pptx": {
       const slides = toSlides(content);
-      return { data: await buildPptx(slides, title), about: `${slides.length} slides` };
+      return { data: await (await import("./pptx.ts")).buildPptx(slides, title), about: `${slides.length} slides` };
     }
   }
 }
@@ -88,7 +87,13 @@ export const makeFileTool: Tool = {
         /* treated as text below */
       }
     }
-    const abs = resolvePath(ctx.cwd, target);
+    let abs = resolvePath(ctx.cwd, target);
+    // Files made here are for the person, so they go in the workspace, where they can be downloaded, not the scratch folder.
+    let moved = "";
+    if (ctx.scratchDir && isInside(ctx.scratchDir, abs) && !isInside(ctx.cwd, abs)) {
+      abs = path.join(ctx.cwd, path.basename(abs));
+      moved = " (saved in the workspace rather than the scratch folder, so the person can get it)";
+    }
     if (!(await allowWrite(ctx, "make_file", abs, "Make"))) return fail(`The person declined writing ${abs}.`);
     let built;
     try {
@@ -102,7 +107,7 @@ export const makeFileTool: Tool = {
     await fs.writeFile(source, `${JSON.stringify({ title, content }, null, 2)}\n`);
     const kb = Math.max(1, Math.round(built.data.length / 1024));
     return ok(
-      `Made ${displayPath(ctx.cwd, abs)} (${FILE_KINDS[ext]}, ${built.about}, ${kb} KB). It is ready; the person can download it. ` +
+      `Made ${displayPath(ctx.cwd, abs)}${moved} (${FILE_KINDS[ext]}, ${built.about}, ${kb} KB). It is ready; the person can download it. ` +
         `Its content was saved as ${displayPath(ctx.cwd, source)}; to change the file later, edit that and call make_file with source.`,
     );
   },

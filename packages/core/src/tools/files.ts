@@ -85,6 +85,8 @@ export const writeTool: Tool = {
   },
   async run(args, ctx) {
     const abs = resolvePath(ctx.cwd, String(args.path));
+    // Text written to report.docx isn't a Word file; make_file builds real ones.
+    if (/\.(docx|xlsx|pptx|pdf)$/i.test(abs)) return fail(`${path.basename(abs)} is a binary format; write would only save text under that name. Use make_file to make it.`);
     const shown = displayPath(ctx.cwd, abs);
     const current = await mtime(abs);
     if (current !== undefined) {

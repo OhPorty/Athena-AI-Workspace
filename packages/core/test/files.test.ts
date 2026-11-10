@@ -132,3 +132,17 @@ describe("files a turn made", () => {
     expect(await loadSkills(cwd, cwd)).toEqual([]);
   });
 });
+
+describe("deliverables", () => {
+  it("make_file saves into the workspace, not the scratch folder; write refuses binary formats", async () => {
+    const c = ctx();
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "athena-scr-"));
+    const r = await makeFileTool.run({ path: path.join(scratch, "b.pdf"), content: "Hi" }, { ...c, scratchDir: scratch });
+    expect(r.content).toContain("Made b.pdf (saved in the workspace");
+    expect(readFileSync(path.join(c.cwd, "b.pdf")).subarray(0, 4).toString()).toBe("%PDF");
+    const { writeTool } = await import("../src/tools/files.ts");
+    const w = await writeTool.run({ path: "x.xlsx", content: "[]" }, c);
+    expect(w.isError).toBe(true);
+    expect(w.content).toContain("make_file");
+  });
+});
