@@ -116,6 +116,7 @@ export function classifyCommand(command: string, roots: string | string[]): Comm
     if (name === "kill" || name === "killall" || name === "pkill") reasons.add("stops running processes");
     const install = installOutsideProject(name, args, w[0]!, all);
     if (install) reasons.add(install);
+    if (name === "gh" && ghKind(args) === "outward") reasons.add("posts to GitHub or changes something there");
     if (name === "git") {
       const sub = args.find((a) => !a.startsWith("-"));
       const rest = args.join(" ");
@@ -136,6 +137,32 @@ export function classifyCommand(command: string, roots: string | string[]): Comm
     }
   }
   return { ask: reasons.size > 0, reasons: [...reasons] };
+}
+
+// The GitHub CLI. Looking is free; anything that posts, edits, merges, deletes
+// or triggers something on GitHub always asks, whatever the mode, because it
+// reaches other people. Commands that only change this computer (gh repo
+// clone, gh pr checkout) are ordinary commands.
+const GH_READ = new Set(["list", "view", "status", "diff", "checks", "search", "download", "watch", "verify", "ls"]);
+const GH_LOCAL = new Set(["clone", "checkout", "setup-git", "login", "logout", "refresh", "switch", "token", "completion", "help", "version", "--version", "--help", "-h"]);
+
+/** "read" (looks only), "local" (changes only this computer) or "outward" (changes GitHub). */
+export function ghKind(args: string[]): "read" | "local" | "outward" {
+  const words = args.filter((a) => !a.startsWith("-"));
+  const [group, action] = words;
+  if (!group || GH_LOCAL.has(group)) return "local";
+  if (group === "search" || group === "browse" || group === "status") return "read";
+  if (group === "auth") return action === "status" ? "read" : "local";
+  if (group === "api") {
+    // GET unless a method or fields say otherwise (fields make gh send a POST).
+    const i = args.findIndex((a) => a === "-X" || a === "--method" || a.startsWith("--method=") || a.startsWith("-X"));
+    const method = i < 0 ? "GET" : (args[i]!.includes("=") ? args[i]!.split("=")[1]! : args[i]!.length > 2 && args[i]!.startsWith("-X") ? args[i]!.slice(2) : args[i + 1] ?? "").toUpperCase();
+    const fields = args.some((a) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(a));
+    return method === "GET" && !fields ? "read" : "outward";
+  }
+  if (action && GH_READ.has(action)) return "read";
+  if (action && GH_LOCAL.has(action)) return "local";
+  return "outward";
 }
 
 const SYSTEM_PKG = new Set(["apt", "apt-get", "aptitude", "dnf", "yum", "pacman", "yay", "paru", "zypper", "brew", "snap", "flatpak", "port", "apk", "emerge", "nix-env", "dpkg", "rpm"]);

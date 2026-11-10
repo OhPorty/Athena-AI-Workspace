@@ -19,6 +19,7 @@ import { modelSummarizer, type Summarizer } from "./memory/summarize.ts";
 import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
 import { createProvider, OllamaProvider, resolveModel, type ModelInfo, type Provider, type ThinkingLevel } from "./providers/index.ts";
+import { githubRepoTool } from "./tools/github.ts";
 import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
 import { makeWebTools } from "./tools/web.ts";
 
@@ -208,7 +209,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
       return new Agent({
         provider: helperProvider,
         model: helper.model,
-        tools: [...coreTools, ...makeWebTools({ searchUrl: config.search?.url, autoRead: helperProfile.tier === "small" ? 3 : 0 })],
+        tools: [...coreTools, ...makeWebTools({ searchUrl: config.search?.url, autoRead: helperProfile.tier === "small" ? 3 : 0 }), githubRepoTool],
         cwd: opts.cwd,
         profile: helperProfile,
         readOnly: kind === "explore",
@@ -228,7 +229,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools],
+    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,

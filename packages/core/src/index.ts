@@ -20,3 +20,4 @@ export { makeWebTools, fetchPage, htmlToMarkdown, isLocalAddress, type WebOption
 export { codeVersion } from "./version.ts";
 export { BlobStore, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./memory/blobs.ts";
 export { findMadeFiles, SHOWN_TYPES, type MadeFile } from "./files/made.ts";
+export { githubRepoTool, parseRepo } from "./tools/github.ts";

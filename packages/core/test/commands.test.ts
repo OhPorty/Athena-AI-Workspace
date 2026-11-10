@@ -92,3 +92,22 @@ describe("splitCommands", () => {
     expect(splitCommands(`echo "a; b" && ls | wc -l`)).toEqual([`echo "a; b"`, "ls", "wc -l"]);
   });
 });
+
+describe("gh", () => {
+  it("looks freely, asks before anything that changes GitHub", async () => {
+    const { classifyCommand } = await import("../src/permissions/commands.ts");
+    const { isReadOnlyCommand } = await import("../src/permissions/modes.ts");
+    for (const c of ["gh issue list", "gh pr view 12 --comments", "gh pr diff 3", "gh api repos/a/b/issues", "gh search repos athena", "gh run view 5 --log", "gh auth status"]) {
+      expect([c, isReadOnlyCommand(c)]).toEqual([c, true]);
+      expect(classifyCommand(c, "/w").ask).toBe(false);
+    }
+    for (const c of ["gh issue create -t x -b y", "gh pr comment 3 -b hi", "gh pr merge 3", "gh api -X POST repos/a/b/issues", "gh api repos/a/b/issues -f title=x", "gh repo delete a/b --yes", "gh release create v1", "gh workflow run ci.yml"]) {
+      expect([c, classifyCommand(c, "/w").reasons]).toEqual([c, ["posts to GitHub or changes something there"]]);
+      expect(isReadOnlyCommand(c)).toBe(false);
+    }
+    for (const c of ["gh repo clone a/b", "gh pr checkout 3"]) {
+      expect(classifyCommand(c, "/w").ask).toBe(false);
+      expect(isReadOnlyCommand(c)).toBe(false);
+    }
+  });
+});

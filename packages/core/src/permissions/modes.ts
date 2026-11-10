@@ -6,7 +6,7 @@
 // In every mode, deleting, discarding work, system changes and anything
 // outside the workspace still ask (see commands.ts and the file tools).
 
-import { splitCommands, words } from "./commands.ts";
+import { ghKind, splitCommands, words } from "./commands.ts";
 import path from "node:path";
 
 export type PermissionMode = "ask" | "auto-edit" | "full-auto" | "plan";
@@ -42,6 +42,7 @@ export function isReadOnlyCommand(command: string): boolean {
       if ((sub === "tag" || sub === "remote" || sub === "config") && w.length > 2 && !w.some((a) => /^-l$|^--list$|^-v$|^--get/.test(a))) return false;
       return true;
     }
+    if (name === "gh") return ghKind(w.slice(1)) === "read";
     if (name === "find") return !w.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$/.test(a));
     if (name === "sort") return !w.some((a) => /^-o|^--output/.test(a));
     return READ_ONLY.has(name);
