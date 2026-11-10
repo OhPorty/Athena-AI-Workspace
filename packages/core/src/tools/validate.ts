@@ -22,7 +22,7 @@ export function validateArgs(schema: JSONSchema, args: Record<string, unknown>):
   }
   if (problems.length) {
     const expected = Object.entries(props)
-      .map(([k, s]) => `${k} (${s.type}${schema.required?.includes(k) ? ", required" : ""})`)
+      .map(([k, s]) => `${k} (${s.type ?? "any"}${schema.required?.includes(k) ? ", required" : ""})`)
       .join(", ");
     return { args: out, error: `Invalid arguments: ${problems.join("; ")}. Expected: ${expected}.` };
   }

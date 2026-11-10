@@ -171,7 +171,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const mcp = await mcpTools(config.mcpServers);
   // Small models get the top pages read for them along with search results.
   const webTools = makeWebTools({ searchUrl: config.search?.url, autoRead: current.profile.tier === "small" ? 3 : 0 });
-  const skills = await loadSkills(opts.cwd);
+  const skills = await loadSkills(opts.cwd, undefined, { builtin: current.profile.tier !== "small" });
   const commands = await loadCommands(opts.cwd);
   const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: current.spec, scratchDir, extra: [describeSkills(skills)] });
   const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[current.profile.tier], contextWindow, store, sessionId: session.id, blobs });

@@ -2,6 +2,7 @@
 // working, and check on it later. Output is kept per job; each read returns
 // only what's new since the last read.
 
+import { scriptModules } from "./shell.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { fail, ok, type Tool } from "./types.ts";
 
@@ -26,7 +27,7 @@ export class BackgroundJobs {
     const argv = wrap ? wrap(["bash", "-c", command]) : ["bash", "-c", command];
     const child = spawn(argv[0]!, argv.slice(1), {
       cwd,
-      env: { ...process.env, PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb" },
+      env: { ...process.env, PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", NODE_PATH: scriptModules() },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });

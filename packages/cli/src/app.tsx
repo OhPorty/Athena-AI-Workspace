@@ -138,6 +138,10 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         case "notice":
           add({ kind: "info", text: ev.text, tone: "dim" });
           break;
+        case "files":
+          flushText();
+          add({ kind: "info", text: `Files: ${ev.files.map((f) => `${f.path} (${f.bytes < 1024 ? `${f.bytes} B` : `${Math.round(f.bytes / 1024)} KB`})`).join(", ")}`, tone: "ok" });
+          break;
         case "round_end":
           if (ev.usage?.inputTokens) setContextUsed(ev.usage.inputTokens + (ev.usage.outputTokens ?? 0));
           flushText();

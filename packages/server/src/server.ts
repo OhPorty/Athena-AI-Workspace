@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -174,7 +174,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       }
 
       const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : undefined;
-      const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo))?$/);
+      const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo|file))?$/);
       if (!m) return send(404, { error: "Not found." });
       const [, id, action] = m;
 
@@ -188,6 +188,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         const res = await live.agent.undo();
         return send(200, res ? { undone: true, ...res } : { undone: false });
       }
+      if (action === "file" && req.method === "GET") return serveWorkspaceFile(live.agent.session.workspace, url, res, send);
       if (req.method === "GET") return send(200, live.detail());
       if (req.method === "PATCH") {
         const b = body as { mode?: string; model?: string; thinking?: string | null; contextWindow?: number };
@@ -360,4 +361,51 @@ async function readJson(req: http.IncomingMessage): Promise<unknown> {
   } catch {
     throw new HttpError(400, "Body must be JSON.");
   }
+}
+
+const FILE_TYPES: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".csv": "text/csv; charset=utf-8",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+/** Shown in the browser; everything else downloads. */
+const INLINE = new Set([".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+
+/** A document or image from the session's workspace, for download or preview. Nothing outside the workspace, links included. */
+async function serveWorkspaceFile(workspace: string, url: URL, res: http.ServerResponse, send: (status: number, body: unknown) => void) {
+  const rel = url.searchParams.get("path") ?? "";
+  const ext = path.extname(rel).toLowerCase();
+  const type = FILE_TYPES[ext];
+  if (!type || !SHOWN_TYPES.has(ext)) return send(400, { error: "Only documents and images can be downloaded." });
+  let real: string;
+  let root: string;
+  try {
+    root = await fs.realpath(workspace);
+    real = await fs.realpath(path.resolve(workspace, rel));
+  } catch {
+    return send(404, { error: "No such file." });
+  }
+  if (real !== root && !real.startsWith(root + path.sep)) return send(403, { error: "That file is outside the workspace." });
+  const data = await fs.readFile(real);
+  const name = path.basename(real);
+  const inline = INLINE.has(ext) && url.searchParams.get("download") === null;
+  res.writeHead(200, {
+    "content-type": type,
+    "content-length": String(data.length),
+    "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    // A file from the workspace never runs as part of Athena's page. (Not for PDFs:
+    // browsers refuse to show a sandboxed PDF, and their viewers isolate PDFs anyway.)
+    ...(ext === ".pdf" ? {} : { "content-security-policy": "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'" }),
+  });
+  res.end(data);
 }

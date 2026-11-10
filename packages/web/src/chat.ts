@@ -8,7 +8,8 @@ export type Block =
   | { k: "assistant"; id: string; text: string; live?: boolean }
   | { k: "thinking"; id: string; text: string; live?: boolean }
   | { k: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean }
-  | { k: "note"; id: string; text: string; tone?: "error" | "dim" };
+  | { k: "note"; id: string; text: string; tone?: "error" | "dim" }
+  | { k: "files"; id: string; files: { path: string; bytes?: number }[] };
 
 /** An image shown in the conversation: a URL (stored image or local preview) and its name. */
 export interface Shown {
@@ -34,9 +35,17 @@ export function internalNote(text: string): string | undefined {
 export function fromHistory(messages: Message[]): Block[] {
   const out: Block[] = [];
   const tools = new Map<string, Extract<Block, { k: "tool" }>>();
+  // Files made with make_file show as a card at the end of their turn. (Live
+  // turns report every document they made; history only knows these.)
+  let made: string[] = [];
+  const flushFiles = () => {
+    if (made.length) out.push({ k: "files", id: uid(), files: [...new Set(made)].map((p) => ({ path: p })) });
+    made = [];
+  };
   for (const m of messages) {
     if (m.role === "system") continue;
     if (m.role === "user") {
+      if (!isInternal(m.content)) flushFiles();
       if (isInternal(m.content)) {
         const note = internalNote(m.content);
         if (note) out.push({ k: "note", id: uid(), text: note, tone: "dim" });
@@ -57,9 +66,11 @@ export function fromHistory(messages: Message[]): Block[] {
       if (b) {
         b.result = m.content;
         b.error = m.isError;
+        if (b.name === "make_file" && !m.isError && typeof b.args.path === "string") made.push(b.args.path);
       }
     }
   }
+  flushFiles();
   return out;
 }
 
@@ -139,6 +150,8 @@ function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
       return { ...s, blocks: [...closeLive(blocks), { k: "note", id: uid(), text: `Mode: ${ev.mode} (${ev.reason})`, tone: "dim" }] };
     case "plan":
       return { ...s, plan: ev.steps };
+    case "files":
+      return { ...s, blocks: [...closeLive(blocks), { k: "files", id: uid(), files: ev.files }] };
     case "round_end":
       return { ...s, blocks: closeLive(blocks), contextUsed: ev.usage?.inputTokens ? ev.usage.inputTokens + (ev.usage.outputTokens ?? 0) : s.contextUsed };
     case "turn_end": {

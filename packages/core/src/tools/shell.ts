@@ -1,7 +1,27 @@
 import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { classifyCommand } from "../permissions/commands.ts";
 import { writableRoots } from "./access.ts";
 import { fail, ok, type Tool } from "./types.ts";
+
+const require = createRequire(import.meta.url);
+let modules: string | undefined;
+/**
+ * Scripts the model writes can require() the libraries Athena ships (docx,
+ * exceljs, pptxgenjs, pdfkit) without installing anything. The person's own
+ * NODE_PATH is kept, after Athena's.
+ */
+export function scriptModules(): string {
+  if (modules === undefined) {
+    // The node_modules folder that holds docx (its package.json isn't exported, so go by its entry file).
+    const entry = require.resolve("docx");
+    const at = entry.lastIndexOf(`${path.sep}node_modules${path.sep}`);
+    const own = at >= 0 ? entry.slice(0, at + "/node_modules".length) : undefined;
+    modules = [own, process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
+  }
+  return modules;
+}
 
 const DEFAULT_TIMEOUT = 120_000;
 const MAX_TIMEOUT = 600_000;
@@ -47,7 +67,7 @@ export const bashTool: Tool = {
       const argv = ctx.wrapShell ? ctx.wrapShell(["bash", "-c", command]) : ["bash", "-c", command];
       const child = spawn(argv[0]!, argv.slice(1), {
         cwd: ctx.cwd,
-        env: { ...process.env, PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb" },
+        env: { ...process.env, PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb", NODE_PATH: scriptModules() },
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });

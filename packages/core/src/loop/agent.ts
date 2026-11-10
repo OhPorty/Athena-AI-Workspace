@@ -5,6 +5,7 @@
 
 import { SessionMonitor } from "../adapt/monitor.ts";
 import { THRESHOLDS, type ModelProfile } from "../adapt/profile.ts";
+import { findMadeFiles, type MadeFile } from "../files/made.ts";
 import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
 import type { Hooks } from "../extensions/hooks.ts";
 import { ConversationMemory, POLICIES } from "../memory/memory.ts";
@@ -34,6 +35,8 @@ export type AgentEvent =
   | { type: "mode"; mode: PermissionMode; reason: string }
   | { type: "notice"; text: string }
   | { type: "round_end"; usage?: Usage; stopReason: StopReason }
+  /** Documents and images the turn made or changed, for clients to offer as downloads. */
+  | { type: "files"; files: MadeFile[] }
   | { type: "turn_end"; reason: "done" | "aborted" | "error"; error?: string };
 
 export interface AgentOptions {
@@ -159,6 +162,9 @@ export class Agent {
     this.memory.beginTurn((notes.length ? `${notes.join("\n")}\n\n${userText}` : userText) + hookContext, images);
     let hookContinued = false;
     let snapshotTaken = false;
+    let changedSomething = false;
+    // A second of slack: some filesystems keep coarse modification times.
+    const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
@@ -271,6 +277,10 @@ export class Agent {
               continue;
             }
           }
+          if (changedSomething) {
+            const files = await findMadeFiles(this.opts.cwd, turnStarted).catch(() => []);
+            if (files.length) yield { type: "files", files };
+          }
           return yield { type: "turn_end", reason: "done" };
         }
 
@@ -283,6 +293,7 @@ export class Agent {
           const started = Date.now();
           const tool = this.toolsByName.get(call.name);
           const changes = !!tool && !tool.readOnly && !(call.name === "bash" && isReadOnlyCommand(String(call.args.command ?? "")));
+          if (changes) changedSomething = true;
           if (changes && !snapshotTaken && this.opts.snapshot) {
             snapshotTaken = true;
             await this.opts.snapshot(this.memory.currentTurn).catch(() => undefined); // undo is a convenience; never block work on it
@@ -306,7 +317,8 @@ export class Agent {
 
           // Track work for the plan's done-means-checked rule.
           if (!raw.isError && CHANGE_TOOLS.has(call.name)) plan.record("change", String(call.args.path ?? ""));
-          else if (!raw.isError && call.name === "bash" && !isReadOnlyCommand(String(call.args.command ?? ""))) plan.record("run");
+          // A successful make_file built the file from its content: that is the check.
+          else if (!raw.isError && ((call.name === "bash" && !isReadOnlyCommand(String(call.args.command ?? ""))) || call.name === "make_file")) plan.record("run");
           else plan.record("other");
 
           if (call.name === "todo" || call.name === "propose_plan") yield { type: "plan", steps: plan.steps.map((s) => ({ ...s })) };

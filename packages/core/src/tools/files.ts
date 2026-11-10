@@ -23,7 +23,7 @@ function looksBinary(buf: Buffer): boolean {
 }
 
 /** Writing outside the workspace always needs a yes. */
-async function allowWrite(ctx: ToolContext, tool: string, abs: string, verb: string): Promise<boolean> {
+export async function allowWrite(ctx: ToolContext, tool: string, abs: string, verb: string): Promise<boolean> {
   if (writableRoots(ctx).some((root) => isInside(root, abs))) return true;
   return ctx.ask({ tool, summary: `${verb} ${abs}`, reason: "This file is outside the workspace." });
 }

@@ -12,7 +12,11 @@
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { CONFIG_DIR } from "../config.ts";
+
+/** Skills that come with Athena (Word, Excel, PowerPoint, PDF by script). */
+export const BUILTIN_SKILLS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../skills");
 import { fail, ok, type Tool } from "../tools/types.ts";
 
 export interface Skill {
@@ -20,7 +24,7 @@ export interface Skill {
   description: string;
   dir: string;
   file: string;
-  scope: "project" | "user";
+  scope: "project" | "user" | "builtin";
 }
 
 export interface SlashCommand {
@@ -50,9 +54,14 @@ function roots(cwd: string, kind: "skills" | "commands", userDir = CONFIG_DIR): 
   ];
 }
 
-export async function loadSkills(cwd: string, userDir?: string): Promise<Skill[]> {
+/**
+ * Project skills first, then the person's, then Athena's own (which small
+ * models don't get: they use make_file instead of writing scripts).
+ */
+export async function loadSkills(cwd: string, userDir?: string, opts: { builtin?: boolean } = {}): Promise<Skill[]> {
   const found = new Map<string, Skill>();
-  for (const { dir, scope } of roots(cwd, "skills", userDir)) {
+  const dirs: { dir: string; scope: Skill["scope"] }[] = [...roots(cwd, "skills", userDir), ...(opts.builtin ? [{ dir: BUILTIN_SKILLS, scope: "builtin" as const }] : [])];
+  for (const { dir, scope } of dirs) {
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const e of entries) {
       if (!e.isDirectory()) continue;

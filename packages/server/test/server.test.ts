@@ -302,3 +302,23 @@ describe("images", () => {
     stream.close();
   });
 });
+
+describe("workspace files", () => {
+  it("serves documents from the workspace and nothing outside it", async () => {
+    const { server, client, workspace, dir } = await setup([]);
+    const s = await client.openSession({ workspace });
+    await fs.writeFile(path.join(workspace, "r.pdf"), "%PDF-1.4");
+    await fs.writeFile(path.join(dir, "secret.pdf"), "nope");
+    await fs.symlink(path.join(dir, "secret.pdf"), path.join(workspace, "link.pdf"));
+    const get = (p: string, extra = "") => fetch(`${server.url}/api/sessions/${s.id}/file?path=${encodeURIComponent(p)}${extra}`, { headers: { authorization: "Bearer secret" } });
+    const ok = await get("r.pdf");
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toBe("application/pdf");
+    expect(ok.headers.get("content-disposition")).toContain("inline");
+    expect((await get("r.pdf", "&download=1")).headers.get("content-disposition")).toContain("attachment");
+    expect((await get("../secret.pdf")).status).toBe(403);
+    expect((await get("link.pdf")).status).toBe(403);
+    expect((await get("missing.pdf")).status).toBe(404);
+    expect((await get("main.ts")).status).toBe(400);
+  });
+});

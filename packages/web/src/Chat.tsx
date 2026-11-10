@@ -35,7 +35,7 @@ function group(blocks: Block[]): Item[] {
   return out;
 }
 
-export function Thread({ blocks }: { blocks: Block[] }) {
+export function Thread({ blocks, sessionId }: { blocks: Block[]; sessionId: string }) {
   const items = group(blocks);
   // The avatar appears once at the start of each of Athena's replies.
   let previousWasAthena = false;
@@ -58,6 +58,12 @@ export function Thread({ blocks }: { blocks: Block[] }) {
         }
         const b = item.block;
         switch (b.k) {
+          case "files":
+            return (
+              <Row key={b.id} avatar={showAvatar}>
+                <FileCards sessionId={sessionId} files={b.files} />
+              </Row>
+            );
           case "user":
             return (
               <div key={b.id} className="msg-user">
@@ -221,6 +227,55 @@ export function Question({
           {feedback.trim() ? "Send changes" : "Not this"}
         </button>
       </div>
+    </div>
+  );
+}
+
+const FILE_LABEL: Record<string, string> = { docx: "DOC", xlsx: "XLS", pptx: "PPT", pdf: "PDF", csv: "CSV" };
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg)$/i;
+const OPENS_IN_BROWSER = /\.(pdf|png|jpe?g|gif|webp)$/i;
+const size = (n?: number) => (n === undefined ? "" : n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+/** Documents and images a turn made, with open and download links. */
+function FileCards({ sessionId, files }: { sessionId: string; files: { path: string; bytes?: number }[] }) {
+  const url = (p: string, download = false) => `/api/sessions/${sessionId}/file?path=${encodeURIComponent(p)}${download ? "&download=1" : ""}`;
+  return (
+    <div className="file-cards">
+      {files.map((f) => {
+        const name = f.path.split("/").pop() ?? f.path;
+        const ext = name.split(".").pop()?.toLowerCase() ?? "";
+        const image = IMAGE_EXT.test(name) && ext !== "svg";
+        return (
+          <div key={f.path} className="file-card" title={f.path}>
+            {image ? (
+              <a className="file-thumb" href={url(f.path)} target="_blank" rel="noreferrer">
+                <img src={url(f.path)} alt={name} loading="lazy" />
+              </a>
+            ) : (
+              <span className="file-badge" data-kind={ext}>
+                {FILE_LABEL[ext] ?? ext.toUpperCase()}
+              </span>
+            )}
+            <span className="file-info">
+              <span className="file-name">{name}</span>
+              <span className="file-meta">
+                {f.path.includes("/") ? `${f.path.slice(0, f.path.lastIndexOf("/"))} · ` : ""}
+                {size(f.bytes)}
+              </span>
+            </span>
+            <span className="file-actions">
+              {OPENS_IN_BROWSER.test(name) && (
+                <a className="btn small" href={url(f.path)} target="_blank" rel="noreferrer">
+                  Open
+                </a>
+              )}
+              <a className="btn small primary" href={url(f.path, true)} download={name}>
+                Download
+              </a>
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }

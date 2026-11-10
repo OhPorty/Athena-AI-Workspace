@@ -341,3 +341,23 @@ code, pre { font-family: var(--mono); }
 .msg-images img { display: block; max-width: 220px; max-height: 180px; border-radius: 10px; object-fit: cover; border: 1px solid rgb(255 255 255 / 0.25); }
 .msg-images:last-child { margin-bottom: 2px; }
 @media (max-width: 640px) { .msg-images img { max-width: 140px; max-height: 120px; } }
+
+/* Files a turn made */
+.file-cards { display: grid; gap: 8px; max-width: 560px; margin: 4px 0; }
+.file-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); min-width: 0; }
+.file-badge { flex: none; width: 42px; height: 48px; border-radius: 8px; display: grid; place-items: center; font-size: 11px; font-weight: 800; letter-spacing: 0.04em; color: #fff; background: var(--muted); }
+.file-badge[data-kind="docx"] { background: #2b6cb0; }
+.file-badge[data-kind="xlsx"], .file-badge[data-kind="csv"] { background: #2f855a; }
+.file-badge[data-kind="pptx"] { background: #c05621; }
+.file-badge[data-kind="pdf"] { background: #c53030; }
+.file-thumb { flex: none; width: 48px; height: 48px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+.file-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.file-info { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-meta { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-actions { display: flex; gap: 6px; flex: none; }
+.file-actions a { text-decoration: none; color: inherit; }
+@media (max-width: 640px) {
+  .file-card { flex-wrap: wrap; }
+  .file-actions { width: 100%; justify-content: flex-end; }
+}

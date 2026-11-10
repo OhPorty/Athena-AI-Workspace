@@ -383,7 +383,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
               </div>
             </div>
           ) : (
-            <Thread blocks={state.blocks} />
+            <Thread blocks={state.blocks} sessionId={id} />
           )}
         </div>
 

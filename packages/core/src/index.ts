@@ -19,3 +19,4 @@ export { mcpTools, closeMcp, type McpServerConfig, type McpStatus } from "./exte
 export { makeWebTools, fetchPage, htmlToMarkdown, isLocalAddress, type WebOptions } from "./tools/web.ts";
 export { codeVersion } from "./version.ts";
 export { BlobStore, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./memory/blobs.ts";
+export { findMadeFiles, SHOWN_TYPES, type MadeFile } from "./files/made.ts";

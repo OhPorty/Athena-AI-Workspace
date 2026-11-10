@@ -1,4 +1,5 @@
 import type { ToolSchema } from "../providers/types.ts";
+import { makeFileTool } from "../files/tool.ts";
 import { editTool, readTool, writeTool } from "./files.ts";
 import { proposePlanTool, todoTool } from "./plan.ts";
 import { recallTool } from "./recall.ts";
@@ -10,7 +11,8 @@ import type { Tool } from "./types.ts";
 export * from "./types.ts";
 export { validateArgs } from "./validate.ts";
 
-export const coreTools: Tool[] = [readTool, writeTool, editTool, bashTool, bashOutputTool, killShellTool, globTool, grepTool, recallTool, todoTool];
+export const coreTools: Tool[] = [readTool, writeTool, editTool, bashTool, bashOutputTool, killShellTool, globTool, grepTool, recallTool, todoTool, makeFileTool];
+export { makeFileTool, buildFile, FILE_KINDS } from "../files/tool.ts";
 export { BackgroundJobs } from "./background.ts";
 
 /** Offered only in plan mode. */
