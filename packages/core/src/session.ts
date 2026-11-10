@@ -6,14 +6,15 @@ import os from "node:os";
 import path from "node:path";
 import { buildProfile, type ModelProfile } from "./adapt/profile.ts";
 import { CONFIG_DIR, loadConfig, type AthenaConfig } from "./config.ts";
-import { Agent } from "./loop/agent.ts";
+import { Agent, type AgentEvent } from "./loop/agent.ts";
+import { makeTaskTool, subScratch, type SubagentRun } from "./extensions/subagents.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
 import { Snapshots } from "./memory/snapshots.ts";
 import { MemoryStore, workspaceHash, type SessionInfo } from "./memory/store.ts";
 import { modelSummarizer } from "./memory/summarize.ts";
 import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
-import { createProvider, resolveModel, type ModelInfo, type Provider } from "./providers/index.ts";
+import { createProvider, OllamaProvider, resolveModel, type ModelInfo, type Provider } from "./providers/index.ts";
 import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
 
 export interface CreateAgentOptions {
@@ -37,6 +38,10 @@ export interface CreateAgentOptions {
   snapshots?: boolean;
   /** Use this provider instead of one built from config (tests, embedding). */
   provider?: Provider;
+  /** Use this provider for subagents instead of one built from config (tests). */
+  helperProvider?: Provider;
+  /** Progress from inside subagents, for the UI. */
+  onSubagentEvent?: (run: SubagentRun, event: AgentEvent) => void;
 }
 
 export interface AgentSession {
@@ -109,12 +114,46 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     if (cfg) summarizer = modelSummarizer(createProvider(s.providerName, cfg), s.model);
   }
 
+  // Subagents run on the helper model. When it's a different local model, the
+  // main one is unloaded while the helper works, and the helper afterwards.
+  const helper = resolveModel(config.subagentModel ?? spec, config.providers);
+  const helperCfg = config.providers[helper.providerName];
+  const helperProvider = opts.helperProvider ?? (helper.providerName === providerName && helper.model === model ? provider : helperCfg ? createProvider(helper.providerName, helperCfg) : provider);
+  const swap = helper.model !== model && provider instanceof OllamaProvider && helperProvider instanceof OllamaProvider;
+  let helperProfile: ReturnType<typeof buildProfile> | undefined;
+  const taskTool = makeTaskTool({
+    beforeRun: swap ? async () => void (await (provider as OllamaProvider).unloadOthers(helper.model).catch(() => [])) : undefined,
+    afterRun: swap ? async () => void (await (helperProvider as OllamaProvider).unloadOthers(undefined).catch(() => [])) : undefined,
+    onEvent: opts.onSubagentEvent,
+    createAgent: async (kind, ctx) => {
+      if (!helperProfile) {
+        const hinfo: ModelInfo = (await helperProvider.describe?.(helper.model).catch(() => undefined)) ?? { id: helper.model };
+        helperProfile = buildProfile(helper.providerName, hinfo, config.models?.[`${helper.providerName}:${helper.model}`] ?? {});
+      }
+      return new Agent({
+        provider: helperProvider,
+        model: helper.model,
+        tools: coreTools,
+        cwd: opts.cwd,
+        profile: helperProfile,
+        readOnly: kind === "explore",
+        planFirst: false,
+        mode: agent.mode,
+        scratchDir: await subScratch(ctx.scratchDir, kind),
+        wrapShell: opts.wrapShell,
+        contextWindow,
+        systemPrompt: await buildSystemPrompt({ cwd: opts.cwd, model: `${helper.providerName}:${helper.model}`, scratchDir: ctx.scratchDir }),
+        ask: ctx.ask,
+      });
+    },
+  });
+
   const snaps = opts.snapshots === false ? undefined : new Snapshots(path.join(CONFIG_DIR, "snapshots", `${workspaceHash(opts.cwd)}.git`), opts.cwd);
 
   const agent = new Agent({
     provider,
     model,
-    tools: opts.tools ?? coreTools,
+    tools: opts.tools ?? [...coreTools, taskTool],
     cwd: opts.cwd,
     profile,
     scratchDir,

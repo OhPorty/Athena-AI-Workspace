@@ -193,6 +193,12 @@ export class SessionManager {
         model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath,
         ask: (req) => live.ask(req),
         approvePlan: (plan) => live.approvePlan(plan),
+        onSubagentEvent: (run, event) => {
+          // Text and thinking stream in tiny pieces; the UI only needs the helper's tool activity.
+          if (event.type === "tool_start" || event.type === "tool_end" || event.type === "turn_end") {
+            live.broadcast({ type: "subagent", description: run.description, kind: run.kind, event });
+          }
+        },
       });
     } catch (err) {
       throw new HttpError(400, (err as Error).message);

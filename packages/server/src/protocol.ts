@@ -56,4 +56,6 @@ export type ServerMessage =
   | { type: "question_closed"; id: string }
   | { type: "mode"; mode: PermissionMode }
   | { type: "plan"; steps: PlanStep[] }
+  /** Progress from inside a subagent (the task tool). */
+  | { type: "subagent"; description: string; kind: string; event: AgentEvent }
   | { type: "error"; message: string };

@@ -59,6 +59,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
   const [thinking, setThinking] = useState("");
   const [showThinking, setShowThinking] = useState(false);
   const [running, setRunning] = useState<{ id: string; name: string; preview: string }[]>([]);
+  const [helper, setHelper] = useState<{ description: string; kind: string; calls: number; current?: string } | undefined>();
   const [question, setQuestion] = useState<PendingQuestion | undefined>(initial.pending[0]);
   const [contextUsed, setContextUsed] = useState(0);
   const [startedAt, setStartedAt] = useState(0);
@@ -132,6 +133,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         case "turn_end":
           flushText();
           setRunning([]);
+          setHelper(undefined);
           setBusy(false);
           if (ev.reason === "aborted") add({ kind: "info", text: "Stopped.", tone: "dim" });
           if (ev.reason === "error") add({ kind: "info", text: `Error: ${ev.error}`, tone: "error" });
@@ -165,6 +167,18 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         case "mode":
           setMode(msg.mode);
           break;
+        case "subagent": {
+          const ev = msg.event;
+          if (ev.type === "turn_end") setHelper(undefined);
+          else
+            setHelper((h) => ({
+              description: msg.description,
+              kind: msg.kind,
+              calls: (h?.calls ?? 0) + (ev.type === "tool_end" ? 1 : 0),
+              current: ev.type === "tool_start" ? `${ev.call.name}(${preview(ev.call.args)})` : h?.current,
+            }));
+          break;
+        }
         case "error":
           add({ kind: "info", text: msg.message, tone: "error" });
           break;
@@ -374,6 +388,13 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         </Text>
       ))}
 
+      {helper && (
+        <Text>
+          <Text color={theme.dim}>{"  ↳ "}</Text>
+          <Text color={theme.tealBright}>helper</Text>
+          <Text color={theme.dim}>{` ${helper.description} (${helper.kind}) · ${helper.calls} calls${helper.current ? ` · ${helper.current}` : ""}`}</Text>
+        </Text>
+      )}
       {question && <QuestionView q={question} />}
 
       <Box marginTop={1} borderStyle="round" borderColor={busy ? theme.gold : theme.teal} paddingX={1} flexDirection="column">

@@ -13,6 +13,8 @@ export interface AthenaConfig {
   contextWindow?: number;
   /** Per-model overrides keyed by "<provider>:<model>": tier, text tool calls, context window, temperature. */
   models?: Record<string, ModelOverride>;
+  /** Model that runs subagents (the task tool), "<provider>:<model>". Default: the main model. */
+  subagentModel?: string;
   /** Model that writes conversation summaries, "<provider>:<model>". Default: the model in use. */
   summarizer?: string;
   /** Permission mode new sessions start in: ask, auto-edit, full-auto or plan. Default: ask. */

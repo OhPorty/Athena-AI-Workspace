@@ -12,3 +12,4 @@ export { ConversationMemory, POLICIES, estimateTokens, type CompactionPolicy } f
 export { MemoryStore, workspaceHash, type SessionInfo } from "./memory/store.ts";
 export { modelSummarizer, exactDetails, type Summarizer } from "./memory/summarize.ts";
 export { PERMISSION_MODES, MODE_LABELS, isReadOnlyCommand, type PermissionMode } from "./permissions/modes.ts";
+export { makeTaskTool, SUBAGENT_PROMPT, type SubagentKind, type SubagentRun, type SubagentHooks } from "./extensions/subagents.ts";

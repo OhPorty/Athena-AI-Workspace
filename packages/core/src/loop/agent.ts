@@ -58,6 +58,10 @@ export interface AgentOptions {
   summarizer?: Summarizer;
   /** Records the workspace before a turn first changes it (for undo). Returns the snapshot id. */
   snapshot?: (turn: number) => Promise<void>;
+  /** Only tools and commands that look, never change (explore subagents). */
+  readOnly?: boolean;
+  /** Small models plan first and wait for approval. Default true; subagents turn it off. */
+  planFirst?: boolean;
 }
 
 const DEFAULT_PROFILE: ModelProfile = { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "default" };
@@ -111,7 +115,7 @@ export class Agent {
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
-    let turnMode: PermissionMode = small ? "plan" : this.mode;
+    let turnMode: PermissionMode = small && this.opts.planFirst !== false && !this.opts.readOnly ? "plan" : this.mode;
     const ctx: ToolContext = {
       cwd: this.opts.cwd,
       readFiles: this.readFiles,
@@ -246,7 +250,9 @@ export class Agent {
 
   /** Plan mode offers only what can look around, plus propose_plan. Other modes offer everything else. */
   private toolsFor(mode: PermissionMode): Tool[] {
-    if (mode === "plan") return [...this.opts.tools.filter((t) => t.readOnly || t.name === "bash"), proposePlanTool];
+    const looking = this.opts.tools.filter((t) => t.readOnly || t.name === "bash");
+    if (this.opts.readOnly) return looking;
+    if (mode === "plan") return [...looking, proposePlanTool];
     return this.opts.tools;
   }
 
@@ -258,6 +264,9 @@ export class Agent {
     if (call.parseError) return { content: `The arguments for ${call.name} could not be read: ${call.parseError}. Send them again as a JSON object.`, isError: true };
     const checked = validateArgs(tool.parameters, call.args);
     if (checked.error) return { content: checked.error, isError: true };
+    if (this.opts.readOnly && !allowedInPlan(tool.name, tool.readOnly, checked.args)) {
+      return { content: "This agent can only look, not change anything. Report what should be changed instead.", isError: true };
+    }
     if (mode === "plan" && !allowedInPlan(tool.name, tool.readOnly, checked.args)) {
       return { content: "Nothing can be changed in plan mode. Call propose_plan with your steps first; once it's approved you can make changes.", isError: true };
     }
