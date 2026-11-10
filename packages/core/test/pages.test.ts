@@ -53,3 +53,44 @@ describe("pages", () => {
     expect(pageName("../../etc/passwd")).toBe("etc-passwd");
   });
 });
+
+describe("answers that become pages", () => {
+  it("picks the kind from the request, and only long, structured answers", async () => {
+    const { requestedKind, worthAPage } = await import("../src/pages/auto.ts");
+    expect(requestedKind("Review cart.py for bugs and problems.")).toBe("review");
+    expect(requestedKind("Should I use SQLite vs Postgres?")).toBe("comparison");
+    expect(requestedKind("Explain how the memory works")).toBe("explainer");
+    expect(requestedKind("Summarize what you did today")).toBe("report");
+    expect(requestedKind("Add a farewell function")).toBeUndefined();
+    expect(worthAPage("short")).toBe(false);
+    expect(worthAPage(`Findings:\n${"- an item that is long enough to count here\n".repeat(20)}`)).toBe(true);
+  });
+
+  it("turn a long review answered in chat into a review page, recorded in the conversation", async () => {
+    const { createAgent } = await import("../src/session.ts");
+    const dir = ws();
+    const answer = `I found several problems in cart.py:\n\n${["1. **Line 3** skips the last item: use range(len(items)).", "2. **Line 2** shadows the built-in sum.", "3. **Line 12** hard-codes a password."].join("\n")}\n\n${"More detail about why these matter. ".repeat(20)}`;
+    const provider = {
+      id: "fake",
+      async *chat(req: { messages: { content: string }[] }) {
+        const last = req.messages.at(-1)!.content;
+        if (last.includes("Put the answer's content into this JSON shape")) {
+          yield { type: "text" as const, text: '{"summary":"Three problems.","findings":[{"severity":"high","title":"Skips the last item","file":"cart.py","line":"3","fix":"range(len(items))"},{"severity":"high","title":"Hard-coded password","file":"cart.py","line":"12"},{"severity":"low","title":"Shadows sum","file":"cart.py","line":"2"}]}' };
+        } else yield { type: "text" as const, text: answer };
+        yield { type: "done" as const, stopReason: "end" as const };
+      },
+      async listModels() {
+        return [];
+      },
+    };
+    const s = await createAgent({ model: "ollama:mid-12b", provider, cwd: dir, ask: async () => true, snapshots: false, dbPath: path.join(dir, "a.db"), config: { providers: { ollama: { type: "ollama" as const } } } });
+    const pages: unknown[] = [];
+    for await (const e of s.agent.run("Review cart.py for bugs and problems.")) if (e.type === "page") pages.push(e);
+    expect(pages).toEqual([{ type: "page", path: "pages/review-cart-py-for-bugs-and-problems.html", title: "Review cart.py for bugs and problems", fromAnswer: true }]);
+    const html = readFileSync(path.join(dir, "pages/review-cart-py-for-bugs-and-problems.html"), "utf8");
+    expect(html).toContain("2 high");
+    expect(s.agent.messages.some((m) => m.role === "tool" && m.content.startsWith("Made the page pages/review-cart-py"))).toBe(true);
+    const off = await createAgent({ model: "ollama:mid-12b", provider, cwd: dir, ask: async () => true, snapshots: false, autoPages: false, dbPath: path.join(dir, "b.db"), config: { providers: { ollama: { type: "ollama" as const } } } });
+    for await (const e of off.agent.run("Review cart.py")) expect(e.type).not.toBe("page");
+  });
+});

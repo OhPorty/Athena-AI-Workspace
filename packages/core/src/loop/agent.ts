@@ -35,8 +35,8 @@ export type AgentEvent =
   | { type: "mode"; mode: PermissionMode; reason: string }
   | { type: "notice"; text: string }
   | { type: "round_end"; usage?: Usage; stopReason: StopReason }
-  /** A page (an .html file in the workspace) to show in a panel. */
-  | { type: "page"; path: string; title: string }
+  /** A page (an .html file in the workspace) to show in a panel. `fromAnswer`: it was made from the answer just given. */
+  | { type: "page"; path: string; title: string; fromAnswer?: boolean }
   /** A fact Athena saved to long-term memory. */
   | { type: "remembered"; text: string }
   /** Documents and images the turn made or changed, for clients to offer as downloads. */
@@ -56,6 +56,8 @@ export interface RunOptions {
 }
 
 export interface AgentOptions {
+  /** After a turn: turn a long answer to a page-kind request into a page, if the model didn't make one. */
+  autoPage?: (userText: string, answer: string) => Promise<{ path: string; title: string; args: Record<string, unknown> } | undefined>;
   /** Progress from a long-running tool, as it happens (tools can't yield events mid-call). */
   onToolProgress?: (call: ToolCall, text: string) => void;
   /**
@@ -198,6 +200,7 @@ export class Agent {
     let snapshotTaken = false;
     let changedSomething = false;
     let savedMemory = false;
+    let madePage = false;
     // A second of slack: some filesystems keep coarse modification times.
     const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
@@ -314,6 +317,16 @@ export class Agent {
               continue;
             }
           }
+          if (this.opts.autoPage && !madePage && text.trim()) {
+            const page = await this.opts.autoPage(userText, text).catch(() => undefined);
+            if (page) {
+              // Recorded like a page Athena made, so the conversation (and its history) knows about it.
+              const id = `auto-page-${this.memory.currentTurn}`;
+              this.memory.add({ role: "assistant", content: "", toolCalls: [{ id, name: "page", args: { ...page.args, auto: true } }] });
+              this.memory.add({ role: "tool", toolCallId: id, toolName: "page", content: `Made the page ${page.path} ("${page.title}") from the answer above; the person sees it now.` });
+              yield { type: "page", path: page.path, title: page.title, fromAnswer: true };
+            }
+          }
           if (changedSomething) {
             const files = await findMadeFiles(this.opts.cwd, turnStarted).catch(() => []);
             if (files.length) yield { type: "files", files };
@@ -336,6 +349,7 @@ export class Agent {
           const changes = !!tool && !tool.readOnly && !(call.name === "bash" && isReadOnlyCommand(String(call.args.command ?? "")));
           if (changes) changedSomething = true;
           if (call.name === "memory") savedMemory = true;
+          if (call.name === "page" || call.name === "research") madePage = true;
           if (changes && !snapshotTaken && this.opts.snapshot) {
             snapshotTaken = true;
             await this.opts.snapshot(this.memory.currentTurn).catch(() => undefined); // undo is a convenience; never block work on it

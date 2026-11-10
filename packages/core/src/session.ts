@@ -19,6 +19,7 @@ import type { Depth } from "./research/pipeline.ts";
 import { openResearch } from "./research/store.ts";
 import { makeResearchTool } from "./research/tool.ts";
 import { makePageTool } from "./pages/tool.ts";
+import { fieldsFromAnswer, requestedKind, titleFrom, worthAPage } from "./pages/auto.ts";
 import { describeMemories, extractFacts, makeMemoryTool, openMemories, soundsLasting } from "./memory/facts.ts";
 import { Snapshots } from "./memory/snapshots.ts";
 import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } from "./memory/store.ts";
@@ -37,6 +38,8 @@ export interface CreateAgentOptions {
   ask: (req: PermissionRequest) => Promise<boolean>;
   config?: AthenaConfig;
   tools?: Tool[];
+  /** Turn long answers to review/comparison/explainer/report requests into pages. Default on; evals turn it off. */
+  autoPages?: boolean;
   /** Long-term memory (facts kept across conversations). Default on; evals turn it off so runs don't affect each other. */
   longTermMemory?: boolean;
   /** Whose long-term memory this conversation uses, when not its own account's (e.g. the owner's, for conversations started on this computer). */
@@ -198,6 +201,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const memoryTool = makeMemoryTool(memories, { accountId: memoryOwner, workspace: opts.cwd });
   // Notes belong to the same person as the memory.
   const notesTool = makeNotesTool(openNotes(dbFile), { accountId: memoryOwner });
+  const pageTool = makePageTool({ workspace: opts.cwd, large: current.profile.tier !== "small" });
   const researchTool = makeResearchTool({
     store: openResearch(dbFile),
     accountId: memoryOwner,
@@ -266,13 +270,29 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), makePageTool({ workspace: opts.cwd, large: current.profile.tier !== "small" }), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
     memory,
     summarizer,
     onToolProgress: opts.onToolProgress,
+    autoPage: async (userText, answer) => {
+      if (opts.autoPages === false) return undefined;
+      const kind = requestedKind(userText);
+      if (!kind || !worthAPage(answer)) return undefined;
+      const complete = async (prompt: string) => {
+        let out = "";
+        const req = { model: current.model, messages: [{ role: "user" as const, content: prompt }], contextWindow, maxOutputTokens: 2500, temperature: 0.1, thinking: "off" as const };
+        for await (const ev of current.provider.chat(req)) if (ev.type === "text") out += ev.text;
+        return out;
+      };
+      const title = titleFrom(userText, kind);
+      const content = (await fieldsFromAnswer(complete, kind, userText, answer).catch(() => undefined)) ?? { sections: [{ body: answer }] };
+      const args = { title, kind: content.sections && !content.summary ? "explainer" : kind, content };
+      const r = await pageTool.run(args, { cwd: opts.cwd, readFiles: new Map(), allowedRoots: [], ask: async () => false });
+      return r.page && !r.isError ? { ...r.page, args: { title, kind: args.kind } } : undefined;
+    },
     remember: async (userText, modelSaved) => {
       if (!useMemory || modelSaved || !soundsLasting(userText)) return [];
       const complete = async (system: string, user: string) => {

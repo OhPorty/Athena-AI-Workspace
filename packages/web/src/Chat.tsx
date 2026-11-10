@@ -113,11 +113,15 @@ export function Thread({ blocks, sessionId, onOpenPage }: { blocks: Block[]; ses
           case "assistant":
             return (
               <Row key={b.id} avatar={showAvatar}>
-                <div className={`msg-assistant ${narration ? "narration" : "bubble-athena"}`}>
-                  <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}>
-                    {b.text}
-                  </Markdown>
-                </div>
+                {b.collapsed ? (
+                  <Collapsed text={b.text} />
+                ) : (
+                  <div className={`msg-assistant ${narration ? "narration" : "bubble-athena"}`}>
+                    <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}>
+                      {b.text}
+                    </Markdown>
+                  </div>
+                )}
               </Row>
             );
           case "thinking":
@@ -665,5 +669,21 @@ function PlanCard({ steps }: { steps: { text: string; status: "pending" | "in_pr
         ))}
       </ol>
     </section>
+  );
+}
+
+/** An answer that became a page: its opening here, all of it in the page (and here on request). */
+function Collapsed({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const first = text.trim().split(/\n\s*\n/).find((p) => p.trim() && !/^\s*(#|[-*]|\d+[.)]|\|)/.test(p)) ?? text.trim().split("\n")[0]!;
+  return (
+    <div className="msg-assistant bubble-athena collapsed-answer">
+      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}>
+        {open ? text : first}
+      </Markdown>
+      <button className="link-btn" onClick={() => setOpen(!open)}>
+        {open ? "Show less" : "The full answer is in the page below · show it here"}
+      </button>
+    </div>
   );
 }

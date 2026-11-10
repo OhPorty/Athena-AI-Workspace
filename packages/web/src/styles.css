@@ -581,3 +581,5 @@ code, pre { font-family: var(--mono); }
 .plan-card li.in_progress .plan-mark { border-color: var(--gold-bright); border-top-color: transparent; animation: spin 0.9s linear infinite; }
 .plan-card li.in_progress { font-weight: 600; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.link-btn { border: 0; background: none; padding: 0; color: var(--teal); font-size: 13px; cursor: pointer; margin-top: 4px; }
+.link-btn:hover { text-decoration: underline; }

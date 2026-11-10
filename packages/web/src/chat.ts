@@ -5,7 +5,7 @@ import type { AgentEvent, Message, PlanStep } from "@athena/core";
 
 export type Block =
   | { k: "user"; id: string; text: string; images?: Shown[] }
-  | { k: "assistant"; id: string; text: string; live?: boolean }
+  | { k: "assistant"; id: string; text: string; live?: boolean; collapsed?: boolean }
   | { k: "thinking"; id: string; text: string; live?: boolean }
   | { k: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean; progress?: string }
   | { k: "note"; id: string; text: string; tone?: "error" | "dim" }
@@ -77,7 +77,8 @@ export function fromHistory(messages: Message[]): Block[] {
         }
         const b: Extract<Block, { k: "tool" }> = { k: "tool", id: c.id, name: c.name, args: c.args, running: false };
         tools.set(c.id, b);
-        out.push(b);
+        // A page Athena made from its answer shows as the page card alone.
+        if (!(c.name === "page" && c.args.auto)) out.push(b);
       }
     } else if (m.role === "tool") {
       const b = tools.get(m.toolCallId);
@@ -88,7 +89,14 @@ export function fromHistory(messages: Message[]): Block[] {
         const line = b.name === "memory" && !m.isError ? memoryLine(m.content) : undefined;
         if (line) out.push({ k: "memory", id: uid(), text: line });
         const page = m.isError ? undefined : b.name === "research" ? m.content.match(/saved as (research\/[^\s]+\.html)/)?.[1] : b.name === "page" ? m.content.match(/^Made the page (pages\/[^\s]+\.html)/)?.[1] : undefined;
-        if (page) out.push({ k: "page", id: uid(), path: page, title: String(b.args.question ?? b.args.title ?? "Page") });
+        if (page) {
+          if (b.args.auto) {
+            const collapsed = collapseLastAnswer(out);
+            out.length = 0;
+            out.push(...collapsed);
+          }
+          out.push({ k: "page", id: uid(), path: page, title: String(b.args.question ?? b.args.title ?? "Page") });
+        }
       }
     }
   }
@@ -113,6 +121,16 @@ export type Action =
   | { type: "plan"; steps: PlanStep[] }
   | { type: "helper"; description: string; kind: string; event: AgentEvent }
   | { type: "progress"; id: string; text: string };
+
+/** An answer that became a page shows briefly; the page has the whole thing. */
+function collapseLastAnswer(blocks: Block[]): Block[] {
+  const lastUser = blocks.map((b) => b.k).lastIndexOf("user");
+  for (let i = blocks.length - 1; i > lastUser; i--) {
+    const b = blocks[i]!;
+    if (b.k === "assistant") return blocks.map((x, j) => (j === i ? { ...b, collapsed: true, live: false } : x));
+  }
+  return blocks;
+}
 
 /** The turn's plan shows as one card in the conversation that updates as steps are done. */
 function withPlan(blocks: Block[], steps: PlanStep[]): Block[] {
@@ -187,8 +205,10 @@ function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
       return { ...s, plan: ev.steps, blocks: withPlan(blocks, ev.steps) };
     case "files":
       return { ...s, blocks: [...closeLive(blocks), { k: "files", id: uid(), files: ev.files }] };
-    case "page":
-      return { ...s, blocks: [...closeLive(blocks), { k: "page", id: uid(), path: ev.path, title: ev.title }] };
+    case "page": {
+      const base = ev.fromAnswer ? collapseLastAnswer(closeLive(blocks)) : closeLive(blocks);
+      return { ...s, blocks: [...base, { k: "page", id: uid(), path: ev.path, title: ev.title }] };
+    }
     case "remembered":
       return { ...s, blocks: [...closeLive(blocks), { k: "memory", id: uid(), text: `Remembered: ${ev.text}` }] };
     case "round_end":
