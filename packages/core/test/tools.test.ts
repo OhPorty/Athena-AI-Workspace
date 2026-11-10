@@ -56,6 +56,11 @@ describe("read / write / edit", () => {
     expect(res.content).toContain("changed since you read it");
   });
 
+  it("counts lines the way people do: a trailing newline isn't another line", async () => {
+    expect((await writeTool.run({ path: "one.txt", content: "just one line\n" }, ctx)).content).toBe("Created one.txt (1 line).");
+    expect((await writeTool.run({ path: "two.txt", content: "a\nb" }, ctx)).content).toBe("Created two.txt (2 lines).");
+  });
+
   it("creates new files without a read, with parent folders", async () => {
     const res = await writeTool.run({ path: "src/new.py", content: "print(1)\n" }, ctx);
     expect(res.isError).toBeFalsy();

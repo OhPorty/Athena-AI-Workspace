@@ -97,9 +97,10 @@ export const writeTool: Tool = {
     await fs.mkdir(path.dirname(abs), { recursive: true });
     await fs.writeFile(abs, content);
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
-    const lines = content === "" ? 0 : content.split("\n").length;
+    // A trailing newline ends the last line; it doesn't start another one.
+    const lines = content === "" ? 0 : content.replace(/\n$/, "").split("\n").length;
     const check = await syntaxNote(abs, ctx.cwd, ctx.wrapShell);
-    return ok(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} lines).${check}`);
+    return ok(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} line${lines === 1 ? "" : "s"}).${check}`);
   },
 };
 
