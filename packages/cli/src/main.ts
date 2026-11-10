@@ -42,7 +42,7 @@ async function serve(argv: string[]) {
   const { values } = parseArgs({ args: argv, options: { port: { type: "string" }, host: { type: "string" } } });
   const { startServer, TOKEN_PATH, DEFAULT_PORT } = await import("@athena/server");
   const config = await loadConfig();
-  const host = values.host ?? "127.0.0.1";
+  const host = values.host ?? config.server?.host ?? "127.0.0.1";
   if (host !== "127.0.0.1" && host !== "localhost") {
     console.log(chalk.hex(theme.gold)(`Listening on ${host}: anyone who can reach it and has the token can use Athena on this computer.`));
   }
@@ -51,7 +51,7 @@ async function serve(argv: string[]) {
     await close?.();
     process.exit(0);
   };
-  const server = await startServer({ config, host, port: values.port ? Number(values.port) : DEFAULT_PORT, onShutdown: shutdown });
+  const server = await startServer({ config, host, port: values.port ? Number(values.port) : (config.server?.port ?? DEFAULT_PORT), onShutdown: shutdown });
   close = server.close;
   console.log(`${chalk.hex(theme.gold).bold("Athena server")} ${dim(`· ${server.url} · token in ${TOKEN_PATH} · started ${new Date().toISOString()}`)}`);
   process.on("SIGINT", shutdown);

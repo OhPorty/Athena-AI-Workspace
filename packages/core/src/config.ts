@@ -29,6 +29,10 @@ export interface AthenaConfig {
   search?: { url: string };
   /** Server settings for the web app. */
   server?: {
+    /** Address to listen on. Default 127.0.0.1 (this computer only); "0.0.0.0" opens it to your network. */
+    host?: string;
+    /** Port. Default 8417. */
+    port?: number;
     /** Set when a reverse proxy sits in front, so the real client address and https are used. */
     trustProxy?: boolean;
     /** The address people open, e.g. https://athena.example.com (checked on live connections). */
