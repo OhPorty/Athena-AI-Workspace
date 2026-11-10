@@ -1,4 +1,5 @@
 import type { RecallSource } from "../memory/memory.ts";
+import type { BackgroundJobs } from "./background.ts";
 import type { PlanDecision, PlanState } from "./plan.ts";
 import type { JSONSchema } from "../providers/types.ts";
 
@@ -25,6 +26,8 @@ export interface ToolContext {
   plan?: PlanState;
   /** Ask the person to approve a plan. Without it, plans are approved automatically. */
   approvePlan?: (plan: { summary: string; steps: string[] }) => Promise<PlanDecision>;
+  /** Background commands for this session. */
+  background?: BackgroundJobs;
   /** This conversation's memory, for the recall tool. */
   memory?: RecallSource;
   /** Ask the person. Resolves true when they allow it. */

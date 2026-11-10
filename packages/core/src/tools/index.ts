@@ -2,6 +2,7 @@ import type { ToolSchema } from "../providers/types.ts";
 import { editTool, readTool, writeTool } from "./files.ts";
 import { proposePlanTool, todoTool } from "./plan.ts";
 import { recallTool } from "./recall.ts";
+import { bashOutputTool, killShellTool } from "./background.ts";
 import { globTool, grepTool } from "./search.ts";
 import { bashTool } from "./shell.ts";
 import type { Tool } from "./types.ts";
@@ -9,7 +10,8 @@ import type { Tool } from "./types.ts";
 export * from "./types.ts";
 export { validateArgs } from "./validate.ts";
 
-export const coreTools: Tool[] = [readTool, writeTool, editTool, bashTool, globTool, grepTool, recallTool, todoTool];
+export const coreTools: Tool[] = [readTool, writeTool, editTool, bashTool, bashOutputTool, killShellTool, globTool, grepTool, recallTool, todoTool];
+export { BackgroundJobs } from "./background.ts";
 
 /** Offered only in plan mode. */
 export { proposePlanTool, todoTool };

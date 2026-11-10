@@ -12,6 +12,7 @@ import type { Summarizer } from "../memory/summarize.ts";
 import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
 import type { Message, Provider, StopReason, ToolCall, Usage } from "../providers/types.ts";
 import {
+  BackgroundJobs,
   PlanState,
   proposePlanTool,
   toSchemas,
@@ -85,6 +86,8 @@ export class Agent {
   private toolsByName: Map<string, Tool>;
   private monitor: SessionMonitor;
   private notes: string[] = [];
+  /** Background commands live as long as the session, across turns. */
+  readonly background = new BackgroundJobs();
 
   constructor(private opts: AgentOptions) {
     this.profile = opts.profile ?? DEFAULT_PROFILE;
@@ -142,6 +145,7 @@ export class Agent {
       ask: this.opts.ask,
       approvePlan: this.opts.approvePlan,
       memory: this.memory,
+      background: this.background,
       plan,
       signal,
     };

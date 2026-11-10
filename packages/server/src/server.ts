@@ -162,6 +162,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     manager,
     close: () =>
       new Promise((resolve) => {
+        manager.shutdown();
         for (const c of wss.clients) c.terminate();
         server.close(() => resolve());
       }),

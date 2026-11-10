@@ -164,6 +164,14 @@ export class SessionManager {
     return openStore(storePath(this.opts.config, this.opts.dbPath));
   }
 
+  /** Stop every session's running turn and background commands (server shutdown). */
+  shutdown() {
+    for (const l of this.live.values()) {
+      l.stop();
+      l.agent.agent.background.stopAll();
+    }
+  }
+
   list(workspace?: string): SessionSummary[] {
     return this.store.listSessions(workspace).map((s) => this.live.get(s.id)?.summary() ?? summaryOf(s));
   }

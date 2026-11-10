@@ -17,13 +17,14 @@ function clip(text: string): string {
 export const bashTool: Tool = {
   name: "bash",
   description:
-    "Run a shell command in the workspace with bash and return its output and exit code. Use it to run programs, tests, builds, git and package managers. Commands that delete files, discard work or change the system ask the person first. Timeout is 2 minutes by default (up to 10).",
+    "Run a shell command in the workspace with bash and return its output and exit code. Use it to run programs, tests, builds, git and package managers. Commands that delete files, discard work or change the system ask the person first. Timeout is 2 minutes by default (up to 10). For something long-running (a dev server, a watcher), set background: true and check on it with bash_output.",
   readOnly: false,
   parameters: {
     type: "object",
     properties: {
       command: { type: "string", description: "The command line to run" },
       timeout_ms: { type: "integer", description: "Timeout in milliseconds (max 600000)" },
+      background: { type: "boolean", description: "Start it and return at once; read its output later with bash_output" },
     },
     required: ["command"],
   },
@@ -34,6 +35,12 @@ export const bashTool: Tool = {
     if (verdict.ask) {
       const allowed = await ctx.ask({ tool: "bash", summary: command, reason: `This command ${verdict.reasons.join("; ")}.` });
       if (!allowed) return fail("The person declined this command. Ask them how they'd like to proceed, or find another way.");
+    }
+    if (args.background) {
+      if (!ctx.background) return fail("Background commands aren't available in this session.");
+      const job = ctx.background.start(command, ctx.cwd, ctx.wrapShell);
+      await new Promise((r) => setTimeout(r, 300)); // catch an immediate failure or first lines
+      return ok(`Started in the background as ${job.id}. Check it with bash_output (id ${job.id}); stop it with kill_shell.\n${ctx.background.read(job.id)}`);
     }
     const timeout = Math.min(Math.max(1000, Number(args.timeout_ms ?? DEFAULT_TIMEOUT)), MAX_TIMEOUT);
     return new Promise((resolve) => {
