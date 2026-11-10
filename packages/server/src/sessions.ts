@@ -23,6 +23,13 @@ import type { CreateSessionBody, PendingQuestion, ServerMessage, SessionDetail, 
 
 export type AgentFactory = (opts: CreateAgentOptions) => Promise<AgentSession>;
 
+/** Who is asking. Local clients with the server token act as the owner. */
+export interface Viewer {
+  accountId?: string;
+  owner: boolean;
+}
+export const LOCAL_OWNER: Viewer = { owner: true };
+
 interface Waiting {
   question: PendingQuestion;
   resolve: (answer: unknown) => void;
@@ -173,20 +180,35 @@ export class SessionManager {
     }
   }
 
-  list(workspace?: string): SessionSummary[] {
-    return this.store.listSessions(workspace).map((s) => this.live.get(s.id)?.summary() ?? summaryOf(s));
+  list(workspace?: string, viewer: Viewer = LOCAL_OWNER): SessionSummary[] {
+    const scope = viewer.accountId ? { id: viewer.accountId, includeUnowned: viewer.owner } : undefined;
+    return this.store.listSessions(workspace, 100, scope).map((s) => this.live.get(s.id)?.summary() ?? summaryOf(s));
+  }
+
+  /**
+   * Local clients (the server token, i.e. someone on this computer) see everything.
+   * A logged-in account sees its own sessions; the owner also sees sessions from before accounts existed.
+   */
+  private canSee(info: { accountId?: string }, viewer: Viewer): boolean {
+    if (!viewer.accountId) return viewer.owner;
+    if (!info.accountId) return viewer.owner;
+    return info.accountId === viewer.accountId;
   }
 
   /** Start a new session, or continue one ("latest" or an id). */
-  async open(body: CreateSessionBody): Promise<LiveSession> {
+  async open(body: CreateSessionBody, viewer: Viewer = LOCAL_OWNER): Promise<LiveSession> {
     const workspace = path.resolve(body.workspace);
     const st = await fs.stat(workspace).catch(() => undefined);
     if (!st?.isDirectory()) throw new HttpError(400, `Workspace ${workspace} is not a folder.`);
     let resume = body.resume;
     if (resume === "latest") {
-      const latest = this.store.latestSession(workspace);
+      const latest = this.list(workspace, viewer)[0];
       if (!latest) throw new HttpError(404, "No earlier conversation in this workspace.");
       resume = latest.id;
+    }
+    if (resume) {
+      const info = this.store.getSession(resume);
+      if (!info || !this.canSee(info, viewer)) throw new HttpError(404, `No session ${resume}.`);
     }
     if (resume && this.live.has(resume)) {
       const l = this.live.get(resume)!;
@@ -196,23 +218,23 @@ export class SessionManager {
     let model = body.model ?? this.opts.config.defaultModel;
     if (resume) model = body.model ?? this.store.getSession(resume)?.model ?? model;
     if (!model) throw new HttpError(400, 'No model given and no "defaultModel" in ~/.athena/config.json.');
-    return this.start({ model, cwd: workspace, resume, mode: body.mode });
+    return this.start({ model, cwd: workspace, resume, mode: body.mode, accountId: viewer.accountId });
   }
 
   /** A session by id, loading it from the database if it isn't running. */
-  async get(id: string): Promise<LiveSession> {
+  async get(id: string, viewer: Viewer = LOCAL_OWNER): Promise<LiveSession> {
+    const info = this.store.getSession(id);
+    if (!info || !this.canSee(info, viewer)) throw new HttpError(404, `No session ${id}.`);
     const l = this.live.get(id);
     if (l) return l;
-    const info = this.store.getSession(id);
-    if (!info) throw new HttpError(404, `No session ${id}.`);
     return this.start({ model: info.model, cwd: info.workspace, resume: id });
   }
 
-  private async start(o: { model: string; cwd: string; resume?: string; mode?: PermissionMode }): Promise<LiveSession> {
+  private async start(o: { model: string; cwd: string; resume?: string; mode?: PermissionMode; accountId?: string }): Promise<LiveSession> {
     const live = new LiveSession();
     try {
       live.agent = await this.factory({
-        model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath,
+        model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath, accountId: o.accountId,
         ask: (req) => live.ask(req),
         approvePlan: (plan) => live.approvePlan(plan),
         onSubagentEvent: (run, event) => {

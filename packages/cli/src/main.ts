@@ -17,6 +17,7 @@ import { theme } from "./theme.ts";
 const HELP = `Usage: athena [options] [prompt]
        athena serve [--port <n>]   Run the Athena server in this terminal
        athena stop                 Stop the background server
+       athena account setup        Create the account for the web app (password + authenticator)
 
 Options:
   -m, --model <provider:model>  Model to use, e.g. ollama:qwen3.5:4b
@@ -59,6 +60,10 @@ async function serve(argv: string[]) {
 
 async function main() {
   if (process.argv[2] === "serve") return serve(process.argv.slice(3));
+  if (process.argv[2] === "account") {
+    const { accountCommand } = await import("./account.ts");
+    return accountCommand(process.argv.slice(3));
+  }
   if (process.argv[2] === "stop") {
     console.log((await stopServer()) ? "Stopped the Athena server." : "The Athena server isn't running.");
     return;

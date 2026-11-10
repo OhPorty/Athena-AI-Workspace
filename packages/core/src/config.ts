@@ -25,6 +25,13 @@ export interface AthenaConfig {
   hooks?: HooksConfig;
   /** MCP servers: { name: { command, args, env } } or { name: { url, headers } }. */
   mcpServers?: Record<string, McpServerConfig>;
+  /** Server settings for the web app. */
+  server?: {
+    /** Set when a reverse proxy sits in front, so the real client address and https are used. */
+    trustProxy?: boolean;
+    /** The address people open, e.g. https://athena.example.com (checked on live connections). */
+    publicOrigin?: string;
+  };
   /** Conversation database. Default: ~/.athena/athena.db */
   dbPath?: string;
 }

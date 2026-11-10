@@ -48,6 +48,8 @@ export interface SessionInfo {
   title?: string;
   /** The session's permission mode. */
   mode?: string;
+  /** The account that owns it (none for sessions from before accounts existed). */
+  accountId?: string;
 }
 
 export function workspaceHash(workspace: string): string {
@@ -108,6 +110,7 @@ export class MemoryStore {
     `);
     const cols = (this.db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes("mode")) this.db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT");
+    if (!cols.includes("account_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN account_id TEXT");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS snapshots (
         session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -138,12 +141,12 @@ export class MemoryStore {
     this.db.prepare("UPDATE sessions SET mode = ? WHERE id = ?").run(mode, sessionId);
   }
 
-  createSession(workspace: string, model: string): SessionInfo {
+  createSession(workspace: string, model: string, accountId?: string): SessionInfo {
     const now = Date.now();
-    const info: SessionInfo = { id: randomUUID(), workspace, workspaceHash: workspaceHash(workspace), model, createdAt: now, lastActive: now };
+    const info: SessionInfo = { id: randomUUID(), workspace, workspaceHash: workspaceHash(workspace), model, createdAt: now, lastActive: now, accountId };
     this.db
-      .prepare("INSERT INTO sessions (id, workspace, workspace_hash, model, created_at, last_active) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(info.id, info.workspace, info.workspaceHash, info.model, now, now);
+      .prepare("INSERT INTO sessions (id, workspace, workspace_hash, model, created_at, last_active, account_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(info.id, info.workspace, info.workspaceHash, info.model, now, now, accountId ?? null);
     return info;
   }
 
@@ -152,12 +155,24 @@ export class MemoryStore {
     return row ? toSession(row) : undefined;
   }
 
-  /** Sessions, newest first; only one workspace's when given. */
-  listSessions(workspace?: string, limit = 100): SessionInfo[] {
-    const rows = workspace
-      ? this.db.prepare("SELECT * FROM sessions WHERE workspace_hash = ? ORDER BY last_active DESC LIMIT ?").all(workspaceHash(workspace), limit)
-      : this.db.prepare("SELECT * FROM sessions ORDER BY last_active DESC LIMIT ?").all(limit);
-    return (rows as Record<string, any>[]).map(toSession);
+  /**
+   * Sessions, newest first; only one workspace's when given. With an account,
+   * only that account's sessions (sessions from before accounts existed count
+   * as the owner's, so pass includeUnowned for the owner).
+   */
+  listSessions(workspace?: string, limit = 100, account?: { id: string; includeUnowned?: boolean }): SessionInfo[] {
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (workspace) {
+      where.push("workspace_hash = ?");
+      params.push(workspaceHash(workspace));
+    }
+    if (account) {
+      where.push(account.includeUnowned ? "(account_id = ? OR account_id IS NULL)" : "account_id = ?");
+      params.push(account.id);
+    }
+    const sql = `SELECT * FROM sessions ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY last_active DESC LIMIT ?`;
+    return (this.db.prepare(sql).all(...params, limit) as Record<string, any>[]).map(toSession);
   }
 
   /** The most recently used session for a workspace. */
@@ -236,7 +251,7 @@ export class MemoryStore {
 function toSession(r: Record<string, any>): SessionInfo {
   return {
     id: r.id, workspace: r.workspace, workspaceHash: r.workspace_hash, model: r.model,
-    createdAt: r.created_at, lastActive: r.last_active, title: r.title ?? undefined, mode: r.mode ?? undefined,
+    createdAt: r.created_at, lastActive: r.last_active, title: r.title ?? undefined, mode: r.mode ?? undefined, accountId: r.account_id ?? undefined,
   };
 }
 

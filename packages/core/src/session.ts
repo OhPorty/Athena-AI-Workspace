@@ -45,6 +45,8 @@ export interface CreateAgentOptions {
   helperProvider?: Provider;
   /** Progress from inside subagents, for the UI. */
   onSubagentEvent?: (run: SubagentRun, event: AgentEvent) => void;
+  /** The account a new session belongs to. */
+  accountId?: string;
 }
 
 export interface AgentSession {
@@ -104,7 +106,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     if (!session) throw new Error(opts.resume === "latest" ? "No earlier conversation in this workspace." : `No session ${opts.resume}.`);
   }
   const resumed = !!session;
-  session ??= store.createSession(opts.cwd, spec);
+  session ??= store.createSession(opts.cwd, spec, opts.accountId);
   const mode: PermissionMode =
     opts.mode ?? (PERMISSION_MODES.includes(session.mode as PermissionMode) ? (session.mode as PermissionMode) : undefined) ?? config.defaultMode ?? "ask";
   store.setMode(session.id, mode);

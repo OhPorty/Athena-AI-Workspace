@@ -1,18 +1,31 @@
 // The Athena server: one engine that the terminal app and the web app both
-// talk to. Listens on loopback only by default, and every request needs the
-// token in ~/.athena/server-token (readable only by its owner).
+// talk to. Listens on loopback by default; a reverse proxy with HTTPS puts it
+// on the internet.
+//
+// Two ways in:
+//  - the server token (~/.athena/server-token, readable only by its owner):
+//    local clients like the terminal app, acting as the owner
+//  - a browser login (account + password + authenticator code): an HttpOnly,
+//    SameSite=Strict cookie. Changes from a browser must also carry the
+//    x-athena-csrf header, which other sites can't send, and live connections
+//    must come from Athena's own address.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { promises as fs } from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
-import { closeMcp, CONFIG_DIR, PERMISSION_MODES, type AthenaConfig, type PermissionMode } from "@athena/core";
+import { fileURLToPath } from "node:url";
+import { closeMcp, CONFIG_DIR, OllamaProvider, PERMISSION_MODES, storePath, type AthenaConfig, type PermissionMode } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
+import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
-import { HttpError, SessionManager, type AgentFactory } from "./sessions.ts";
+import { HttpError, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
 
 export const TOKEN_PATH = path.join(CONFIG_DIR, "server-token");
 export const DEFAULT_PORT = 8417;
+const COOKIE = "athena_login";
+const DEFAULT_WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
 
 export interface ServerOptions {
   config: AthenaConfig;
@@ -23,6 +36,8 @@ export interface ServerOptions {
   dbPath?: string;
   /** Called on POST /api/shutdown; without it the route is unavailable. */
   onShutdown?: () => void;
+  /** Folder with the built web app. Default: packages/web/dist. */
+  webDir?: string;
 }
 
 /** The server's access token, created on first use. */
@@ -46,37 +61,111 @@ function sameToken(a: string | undefined, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-export async function startServer(opts: ServerOptions): Promise<{ url: string; port: number; close: () => Promise<void>; manager: SessionManager }> {
+function cookies(req: http.IncomingMessage): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+  ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".json": "application/json", ".webmanifest": "application/manifest+json",
+};
+
+export async function startServer(opts: ServerOptions): Promise<{ url: string; port: number; close: () => Promise<void>; manager: SessionManager; accounts: Accounts }> {
   const token = opts.token ?? (await loadOrCreateToken());
   const manager = new SessionManager({ config: opts.config, factory: opts.factory, dbPath: opts.dbPath });
+  const accounts = new Accounts(storePath(opts.config, opts.dbPath));
+  const trustProxy = !!opts.config.server?.trustProxy;
+  const webDir = opts.webDir ?? DEFAULT_WEB_DIR;
 
-  const authed = (req: http.IncomingMessage, url: URL) =>
-    sameToken(req.headers.authorization?.replace(/^Bearer /, ""), token) || sameToken(url.searchParams.get("token") ?? undefined, token);
+  const clientIp = (req: http.IncomingMessage) =>
+    (trustProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim() : "") || req.socket.remoteAddress || "?";
+  const isHttps = (req: http.IncomingMessage) => trustProxy && req.headers["x-forwarded-proto"] === "https";
+
+  /** Who is making this request, if anyone. */
+  const identify = (req: http.IncomingMessage, url: URL): { viewer: Viewer; account?: Account; via: "token" | "cookie" } | undefined => {
+    if (sameToken(req.headers.authorization?.replace(/^Bearer /, ""), token) || sameToken(url.searchParams.get("token") ?? undefined, token)) {
+      return { viewer: LOCAL_OWNER, via: "token" };
+    }
+    const account = accounts.check(cookies(req)[COOKIE]);
+    if (account) return { viewer: { accountId: account.id, owner: account.role === "owner" }, account, via: "cookie" };
+    return undefined;
+  };
+
+  /** Browser connections must come from Athena's own address. */
+  const sameOrigin = (req: http.IncomingMessage) => {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    const allowed = opts.config.server?.publicOrigin;
+    if (allowed && origin === allowed.replace(/\/$/, "")) return true;
+    try {
+      return new URL(origin).host === req.headers.host;
+    } catch {
+      return false;
+    }
+  };
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
-    const send = (status: number, body: unknown) => {
-      res.writeHead(status, { "content-type": "application/json" });
+    const send = (status: number, body: unknown, headers: Record<string, string | string[]> = {}) => {
+      res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
       res.end(JSON.stringify(body));
     };
     try {
+      if (!url.pathname.startsWith("/api/")) return serveStatic(webDir, url.pathname, res);
       if (url.pathname === "/api/health") return send(200, { ok: true, name: "athena" });
-      if (!authed(req, url)) return send(401, { error: "Missing or wrong token. It is in ~/.athena/server-token." });
-      if (url.pathname === "/api/shutdown" && req.method === "POST" && opts.onShutdown) {
+
+      // Logging in and out.
+      if (url.pathname === "/api/login" && req.method === "POST") {
+        if (!sameOrigin(req)) return send(403, { error: "Not allowed from another site." });
+        const body = (await readJson(req)) as { username?: string; password?: string; code?: string };
+        if (!accounts.owner()) return send(409, { error: "No account yet. Create one on the server computer with: athena account setup" });
+        const r = await accounts.login(String(body.username ?? ""), String(body.password ?? ""), String(body.code ?? ""), clientIp(req), req.headers["user-agent"]);
+        if ("error" in r) return send(r.retryAfter ? 429 : 401, { error: r.error }, r.retryAfter ? { "retry-after": String(r.retryAfter) } : {});
+        const cookie = `${COOKIE}=${r.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${LOGIN_DAYS * 86400}${isHttps(req) ? "; Secure" : ""}`;
+        return send(200, { account: r.account }, { "set-cookie": cookie });
+      }
+      if (url.pathname === "/api/logout" && req.method === "POST") {
+        const t = cookies(req)[COOKIE];
+        if (t) accounts.logout(t);
+        return send(200, { ok: true }, { "set-cookie": `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+      }
+
+      const who = identify(req, url);
+      if (url.pathname === "/api/me") {
+        if (!who) return send(401, { error: "Not logged in.", setupNeeded: !accounts.owner() });
+        return send(200, { account: who.account ?? { username: os.userInfo().username, role: "owner" }, via: who.via });
+      }
+      if (!who) return send(401, { error: "Log in first (or use the token in ~/.athena/server-token)." });
+      if (who.via === "cookie" && req.method !== "GET" && req.headers["x-athena-csrf"] !== "1") {
+        return send(403, { error: "Missing the x-athena-csrf header." });
+      }
+
+      if (url.pathname === "/api/shutdown" && req.method === "POST" && opts.onShutdown && who.via === "token") {
         send(200, { ok: true });
         setImmediate(opts.onShutdown);
         return;
       }
+      if (url.pathname === "/api/models" && req.method === "GET") return send(200, await listModels(opts.config));
+      if (url.pathname === "/api/fs" && req.method === "GET") {
+        if (!who.viewer.owner) return send(403, { error: "Only the owner can browse this computer's folders." });
+        return send(200, await listFolders(url.searchParams.get("path") || os.homedir()));
+      }
+
       const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : undefined;
       const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo))?$/);
       if (!m) return send(404, { error: "Not found." });
       const [, id, action] = m;
 
-      if (!id && req.method === "GET") return send(200, { sessions: manager.list(url.searchParams.get("workspace") ?? undefined) });
-      if (!id && req.method === "POST") return send(200, (await manager.open(body as CreateSessionBody)).detail());
+      if (!id && req.method === "GET") return send(200, { sessions: manager.list(url.searchParams.get("workspace") ?? undefined, who.viewer) });
+      if (!id && req.method === "POST") return send(200, (await manager.open(body as CreateSessionBody, who.viewer)).detail());
       if (!id) return send(405, { error: "Method not allowed." });
 
-      const live = await manager.get(id);
+      const live = await manager.get(id, who.viewer);
       if (action === "undo" && req.method === "POST") {
         if (live.busy) return send(409, { error: "A turn is running; stop it before undoing." });
         const res = await live.agent.undo();
@@ -100,13 +189,14 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   server.on("upgrade", async (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const m = url.pathname.match(/^\/api\/sessions\/([\w-]+)\/stream$/);
-    if (!m || !authed(req, url)) {
+    const who = identify(req, url);
+    if (!m || !who || (who.via === "cookie" && !sameOrigin(req))) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       return socket.destroy();
     }
     let live;
     try {
-      live = await manager.get(m[1]!);
+      live = await manager.get(m[1]!, who.viewer);
     } catch {
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       return socket.destroy();
@@ -160,6 +250,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     url: `http://${host}:${port}`,
     port,
     manager,
+    accounts,
     close: () =>
       new Promise((resolve) => {
         manager.shutdown();
@@ -168,6 +259,64 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         server.close(() => resolve());
       }),
   };
+}
+
+async function serveStatic(root: string, pathname: string, res: http.ServerResponse) {
+  const rel = decodeURIComponent(pathname).replace(/^\/+/, "");
+  let file = path.resolve(root, rel || "index.html");
+  if (!file.startsWith(path.resolve(root) + path.sep) && file !== path.resolve(root)) {
+    res.writeHead(400).end();
+    return;
+  }
+  let st = await fs.stat(file).catch(() => undefined);
+  if (!st?.isFile()) {
+    // Unknown paths are app routes: serve the app.
+    file = path.join(root, "index.html");
+    st = await fs.stat(file).catch(() => undefined);
+    if (!st) {
+      res.writeHead(404, { "content-type": "text/plain" }).end("The web app hasn't been built. Run: npm run build -w @athena/web");
+      return;
+    }
+  }
+  const ext = path.extname(file);
+  res.writeHead(200, {
+    "content-type": MIME[ext] ?? "application/octet-stream",
+    // Built assets have content hashes in their names; the page itself must always be fresh.
+    "cache-control": ext === ".html" ? "no-cache" : "public, max-age=31536000, immutable",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    ...(ext === ".html"
+      ? { "content-security-policy": "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'", "x-frame-options": "DENY" }
+      : {}),
+  });
+  res.end(await fs.readFile(file));
+}
+
+async function listFolders(dir: string) {
+  const abs = path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir()));
+  const entries = await fs.readdir(abs, { withFileTypes: true }).catch(() => {
+    throw new HttpError(404, `Can't open ${abs}.`);
+  });
+  const dirs = entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules")
+    .map((e) => ({ name: e.name, path: path.join(abs, e.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return { path: abs, parent: path.dirname(abs) === abs ? null : path.dirname(abs), home: os.homedir(), dirs };
+}
+
+async function listModels(config: AthenaConfig) {
+  const models = new Set<string>();
+  if (config.defaultModel) models.add(config.defaultModel);
+  const ollamaCfg = config.providers.ollama;
+  if (ollamaCfg?.type === "ollama") {
+    try {
+      const tags = await new OllamaProvider({ baseUrl: ollamaCfg.baseUrl }).listModels();
+      for (const m of tags) if (!/embed|minilm/i.test(m.id)) models.add(`ollama:${m.id}`);
+    } catch {
+      /* Ollama not running */
+    }
+  }
+  return { defaultModel: config.defaultModel, subagentModel: config.subagentModel, models: [...models] };
 }
 
 async function readJson(req: http.IncomingMessage): Promise<unknown> {
