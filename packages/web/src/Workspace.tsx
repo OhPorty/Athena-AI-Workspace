@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState
 import type { PermissionMode, ThinkingLevel } from "@athena/core";
 import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
 import { api, ApiError, connect, type Folder, type Me } from "./api.ts";
-import { Composer, MODES, MODE_LABEL, Question, Thread, type ComposerSettings } from "./Chat.tsx";
+import { Composer, MODES, MODE_LABEL, Question, Thread, type Attachment, type ComposerSettings } from "./Chat.tsx";
 import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
 import { AthenaMark, ChatsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
@@ -236,7 +236,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
       .then((d) => {
         if (!alive) return;
         setDetail(d);
-        setSettings({ model: d.model, thinking: d.thinking, contextWindow: d.contextWindow, maxContextWindow: d.maxContextWindow, supportsThinking: d.supportsThinking });
+        setSettings({ model: d.model, thinking: d.thinking, contextWindow: d.contextWindow, maxContextWindow: d.maxContextWindow, supportsThinking: d.supportsThinking, supportsVision: d.supportsVision });
         setPendingSettings(!!d.pendingSettings);
         setMode(d.mode);
         setQuestion(d.pending[0]);
@@ -301,10 +301,10 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
     return () => clearInterval(t);
   }, [state.busy]);
 
-  const send = (text: string) => {
+  const send = (text: string, images: Attachment[] = []) => {
     stick.current = true;
-    dispatch({ type: "user", text });
-    stream.current?.send({ type: "prompt", text });
+    dispatch({ type: "user", text, images: images.map((a) => ({ src: a.preview, name: a.name })) });
+    stream.current?.send({ type: "prompt", text, ...(images.length ? { images: images.map(({ preview: _p, ...im }) => im) } : {}) });
   };
   const changeMode = (m: PermissionMode) => {
     setMode(m);

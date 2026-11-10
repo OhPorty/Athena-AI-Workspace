@@ -167,6 +167,10 @@ function toOllamaMessage(m: Message): Record<string, unknown> {
       };
     case "tool":
       return { role: "tool", content: m.content, tool_name: m.toolName };
+    case "user": {
+      const images = m.images?.filter((i) => i.data).map((i) => i.data);
+      return { role: "user", content: m.content, ...(images?.length ? { images } : {}) };
+    }
     default:
       return { role: m.role, content: m.content };
   }

@@ -2,7 +2,7 @@
 // app). HTTP for sessions and history; one WebSocket per session for the live
 // stream, since permission and plan questions go both ways mid-turn.
 
-import type { AgentEvent, ConversationSettings, Message, PermissionMode, PermissionRequest, PlanStep, ThinkingLevel } from "@athena/core";
+import type { AgentEvent, ConversationSettings, ImagePart, Message, PermissionMode, PermissionRequest, PlanStep, ThinkingLevel } from "@athena/core";
 
 export interface SessionSummary {
   id: string;
@@ -16,6 +16,13 @@ export interface SessionSummary {
   busy: boolean;
 }
 
+/** An image sent with a prompt: base64 bytes. */
+export interface PromptImage {
+  mediaType: string;
+  data: string;
+  name?: string;
+}
+
 export interface SessionDetail extends SessionSummary {
   tier: string;
   tierWhy: string;
@@ -25,6 +32,8 @@ export interface SessionDetail extends SessionSummary {
   maxContextWindow?: number;
   /** False when the model doesn't think. */
   supportsThinking?: boolean;
+  /** False when the model can't see images. */
+  supportsVision?: boolean;
   /** A settings change waiting for the running turn to end. */
   pendingSettings?: SettingsUpdate;
   /** The full conversation, nothing shortened. */
@@ -59,7 +68,7 @@ export type PendingQuestion =
 
 /** Client -> server over the session's WebSocket. */
 export type ClientMessage =
-  | { type: "prompt"; text: string }
+  | { type: "prompt"; text: string; images?: PromptImage[] }
   | { type: "answer"; id: string; allow: boolean }
   | { type: "plan_answer"; id: string; approved: boolean; feedback?: string }
   | { type: "stop" }
@@ -68,7 +77,7 @@ export type ClientMessage =
 /** Server -> client over the session's WebSocket. */
 export type ServerMessage =
   | { type: "hello"; session: SessionSummary; pending: PendingQuestion[] }
-  | { type: "turn_start"; text: string }
+  | { type: "turn_start"; text: string; images?: ImagePart[] }
   | { type: "event"; event: AgentEvent }
   | { type: "question"; question: PendingQuestion }
   | { type: "question_closed"; id: string }

@@ -4,11 +4,17 @@
 import type { AgentEvent, Message, PlanStep } from "@athena/core";
 
 export type Block =
-  | { k: "user"; id: string; text: string }
+  | { k: "user"; id: string; text: string; images?: Shown[] }
   | { k: "assistant"; id: string; text: string; live?: boolean }
   | { k: "thinking"; id: string; text: string; live?: boolean }
   | { k: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean }
   | { k: "note"; id: string; text: string; tone?: "error" | "dim" };
+
+/** An image shown in the conversation: a URL (stored image or local preview) and its name. */
+export interface Shown {
+  src: string;
+  name?: string;
+}
 
 let n = 0;
 const uid = () => `b${++n}`;
@@ -36,7 +42,8 @@ export function fromHistory(messages: Message[]): Block[] {
         if (note) out.push({ k: "note", id: uid(), text: note, tone: "dim" });
         continue;
       }
-      out.push({ k: "user", id: uid(), text: m.content.replace(/^(\[[^\]\n]*\]\n)+\n?/, "") });
+      const images = m.images?.filter((im) => im.ref).map((im) => ({ src: `/api/blobs/${im.ref}`, name: im.name }));
+      out.push({ k: "user", id: uid(), text: m.content.replace(/^(\[[^\]\n]*\]\n)+\n?/, ""), ...(images?.length ? { images } : {}) });
     } else if (m.role === "assistant") {
       if (m.thinking) out.push({ k: "thinking", id: uid(), text: m.thinking });
       if (m.content.trim()) out.push({ k: "assistant", id: uid(), text: m.content });
@@ -66,7 +73,7 @@ export interface LiveState {
 
 export type Action =
   | { type: "reset"; blocks: Block[]; busy: boolean }
-  | { type: "user"; text: string }
+  | { type: "user"; text: string; images?: Shown[] }
   | { type: "event"; event: AgentEvent }
   | { type: "turn_start" }
   | { type: "note"; text: string; tone?: "error" | "dim" }
@@ -84,7 +91,7 @@ export function reduce(s: LiveState, a: Action): LiveState {
     case "reset":
       return { ...s, blocks: a.blocks, busy: a.busy, plan: [], helper: undefined };
     case "user":
-      return { ...s, blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text }] };
+      return { ...s, blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text, ...(a.images?.length ? { images: a.images } : {}) }] };
     case "turn_start":
       return { ...s, busy: true, plan: [] };
     case "note":

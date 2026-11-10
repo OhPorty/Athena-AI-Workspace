@@ -10,7 +10,7 @@ import type { Hooks } from "../extensions/hooks.ts";
 import { ConversationMemory, POLICIES } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
 import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
-import type { Message, Provider, StopReason, ThinkingLevel, ToolCall, Usage } from "../providers/types.ts";
+import type { ImagePart, Message, Provider, StopReason, ThinkingLevel, ToolCall, Usage } from "../providers/types.ts";
 import {
   BackgroundJobs,
   PlanState,
@@ -141,7 +141,7 @@ export class Agent {
     this.notes.push(note);
   }
 
-  async *run(userText: string, signal?: AbortSignal): AsyncGenerator<AgentEvent> {
+  async *run(userText: string, signal?: AbortSignal, images?: ImagePart[]): AsyncGenerator<AgentEvent> {
     const hooks = this.opts.hooks;
     const sessionInfo = { session: this.memory.sessionId };
     let hookContext = "";
@@ -156,7 +156,7 @@ export class Agent {
     }
     await this.memory.summarizeOld(this.opts.summarizer);
     const notes = this.notes.splice(0).map((n) => `[${n}]`);
-    this.memory.beginTurn((notes.length ? `${notes.join("\n")}\n\n${userText}` : userText) + hookContext);
+    this.memory.beginTurn((notes.length ? `${notes.join("\n")}\n\n${userText}` : userText) + hookContext, images);
     let hookContinued = false;
     let snapshotTaken = false;
     const small = this.profile.tier === "small";

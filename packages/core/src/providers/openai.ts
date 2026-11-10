@@ -138,6 +138,17 @@ function toOpenAIMessage(m: Message): Record<string, unknown> {
       };
     case "tool":
       return { role: "tool", tool_call_id: m.toolCallId, content: m.content };
+    case "user": {
+      const images = m.images?.filter((im) => im.data) ?? [];
+      if (!images.length) return { role: "user", content: m.content };
+      return {
+        role: "user",
+        content: [
+          { type: "text", text: m.content },
+          ...images.map((im) => ({ type: "image_url", image_url: { url: `data:${im.mediaType};base64,${im.data}` } })),
+        ],
+      };
+    }
     default:
       return { role: m.role, content: m.content };
   }

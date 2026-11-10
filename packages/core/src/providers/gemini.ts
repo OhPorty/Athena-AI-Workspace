@@ -11,6 +11,7 @@ export interface GeminiOptions {
 
 interface Part {
   text?: string;
+  inlineData?: { mimeType: string; data: string };
   thought?: boolean;
   functionCall?: { name: string; args?: Record<string, unknown> };
   functionResponse?: { name: string; response: Record<string, unknown> };
@@ -79,7 +80,10 @@ function toGeminiContents(messages: Message[]): { role: "user" | "model"; parts:
   };
   for (const m of messages) {
     if (m.role === "system") continue;
-    if (m.role === "user") push("user", { text: m.content });
+    if (m.role === "user") {
+      for (const im of m.images ?? []) if (im.data) push("user", { inlineData: { mimeType: im.mediaType, data: im.data } });
+      push("user", { text: m.content });
+    }
     else if (m.role === "tool") push("user", { functionResponse: { name: m.toolName, response: { content: m.content, isError: !!m.isError } } });
     else {
       if (m.content) push("model", { text: m.content });

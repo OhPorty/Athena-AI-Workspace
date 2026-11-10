@@ -237,3 +237,68 @@ describe("settings during a reply", () => {
     stream.close();
   });
 });
+
+describe("images", () => {
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+  const visionServer = async (vision: boolean) => {
+    const seen: any[] = [];
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-img-"));
+    const workspace = path.join(dir, "ws");
+    await fs.mkdir(workspace);
+    const provider: Provider = {
+      id: "fake",
+      async *chat(req) {
+        seen.push(req.messages.at(-1));
+        yield { type: "text", text: "A header." };
+        yield { type: "done", stopReason: "end" };
+      },
+      async listModels() {
+        return [];
+      },
+      async describe(model) {
+        return { id: model, supportsVision: vision };
+      },
+    };
+    const server = await startServer({
+      config: { providers: { ollama: { type: "ollama" } }, defaultModel: "ollama:fake" },
+      port: 0, token: "secret", dbPath: path.join(dir, "a.db"),
+      factory: (o) => createAgent({ ...o, provider, snapshots: false }),
+    });
+    closers.push(server.close);
+    const client = new AthenaClient(server.url, "secret");
+    return { server, client, workspace, seen };
+  };
+
+  it("are sent to the model, stored by reference, and served back", async () => {
+    const { server, client, workspace, seen } = await visionServer(true);
+    const s = await client.openSession({ workspace });
+    expect(s.supportsVision).toBe(true);
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "what is this?", images: [{ mediaType: "image/png", data: png, name: "a.png" }] });
+    const start = (await box.wait((m) => m.type === "turn_start")) as Extract<ServerMessage, { type: "turn_start" }>;
+    await box.wait(turnEnd);
+    expect(seen[0].images[0].data).toBe(png);
+    const ref = start.images![0]!.ref!;
+    expect(start.images![0]).toEqual({ mediaType: "image/png", ref, name: "a.png" });
+    // History carries the reference only.
+    const detail = await client.getSession(s.id);
+    expect(detail.messages.find((m) => m.role === "user")).toMatchObject({ images: [{ ref }] });
+    const res = await fetch(`${server.url}/api/blobs/${ref}`, { headers: { authorization: "Bearer secret" } });
+    expect(res.headers.get("content-type")).toBe("image/png");
+    expect(Buffer.from(await res.arrayBuffer()).toString("base64")).toBe(png);
+    expect((await fetch(`${server.url}/api/blobs/${ref}`)).status).toBe(401);
+    stream.close();
+  });
+
+  it("are refused for a model that can't see", async () => {
+    const { client, workspace, seen } = await visionServer(false);
+    const s = await client.openSession({ workspace });
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "look", images: [{ mediaType: "image/png", data: png }] });
+    expect(await box.wait((m) => m.type === "error")).toMatchObject({ message: expect.stringContaining("can't see images") });
+    expect(seen).toEqual([]);
+    stream.close();
+  });
+});

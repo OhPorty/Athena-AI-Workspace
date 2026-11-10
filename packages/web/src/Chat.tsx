@@ -7,7 +7,7 @@ import { Menu } from "./Menu.tsx";
 import type { PendingQuestion } from "@athena/server";
 import type { Block } from "./chat.ts";
 import { describeTool, summarizeActivity } from "./describe.ts";
-import { AthenaMark, ChevronIcon, SendIcon, StopIcon } from "./icons.tsx";
+import { AthenaMark, AttachIcon, ChevronIcon, CloseIcon, SendIcon, StopIcon } from "./icons.tsx";
 
 export const MODES: PermissionMode[] = ["ask", "auto-edit", "full-auto", "plan"];
 export const MODE_LABEL: Record<PermissionMode, string> = {
@@ -61,6 +61,15 @@ export function Thread({ blocks }: { blocks: Block[] }) {
           case "user":
             return (
               <div key={b.id} className="msg-user">
+                {b.images && (
+                  <div className="msg-images">
+                    {b.images.map((im, i) => (
+                      <a key={i} href={im.src} target="_blank" rel="noreferrer" title={im.name}>
+                        <img src={im.src} alt={im.name ?? "Attached image"} loading="lazy" />
+                      </a>
+                    ))}
+                  </div>
+                )}
                 {b.text}
               </div>
             );
@@ -222,6 +231,51 @@ export interface ComposerSettings {
   contextWindow: number;
   maxContextWindow?: number;
   supportsThinking?: boolean;
+  /** False when the model can't see images. */
+  supportsVision?: boolean;
+}
+
+/** An image picked for the next message: what is sent, plus a preview. */
+export interface Attachment {
+  mediaType: string;
+  data: string;
+  name: string;
+  preview: string;
+}
+
+const MAX_SIDE = 1568;
+const MAX_ATTACH = 6;
+
+/** Shrink big images before sending: models see at most ~1.5k pixels a side anyway. */
+async function prepare(file: File): Promise<Attachment> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const scale = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    const keep = scale === 1 && file.size <= 2 * 1024 * 1024 && (file.type === "image/png" || file.type === "image/jpeg");
+    let blob: Blob = file;
+    if (!keep) {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const type = file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+      blob = await new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error("Couldn't read that image."))), type, 0.88));
+      if (blob.size > 3 * 1024 * 1024) {
+        blob = await new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error("Couldn't read that image."))), "image/jpeg", 0.85));
+      }
+    }
+    const data = await new Promise<string>((res) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result).replace(/^data:[^,]*,/, ""));
+      r.readAsDataURL(blob);
+    });
+    return { mediaType: blob.type, data, name: file.name || "pasted image", preview: `data:${blob.type};base64,${data}` };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 const THINK_LABEL: Record<ThinkingLevel | "default", string> = { default: "Model default", off: "Off", low: "Low", medium: "Medium", high: "High" };
@@ -243,7 +297,7 @@ export function Composer({
 }: {
   busy: boolean;
   mode: PermissionMode;
-  onSend: (text: string) => void;
+  onSend: (text: string, images: Attachment[]) => void;
   onStop: () => void;
   onMode: (m: PermissionMode) => void;
   settings?: ComposerSettings;
@@ -256,7 +310,26 @@ export function Composer({
 }) {
   const [text, setText] = useState("");
   const [customCtx, setCustomCtx] = useState("");
+  const [attached, setAttached] = useState<Attachment[]>([]);
+  const [attachError, setAttachError] = useState("");
+  const [dragging, setDragging] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const noVision = settings?.supportsVision === false;
+  const addFiles = async (files: File[]) => {
+    const images = files.filter((f) => f.type.startsWith("image/"));
+    if (!images.length) return;
+    if (noVision) return setAttachError(`${shortModel(settings!.model)} can't see images. Pick a model that can.`);
+    setAttachError("");
+    const room = MAX_ATTACH - attached.length;
+    if (images.length > room) setAttachError(`At most ${MAX_ATTACH} images per message.`);
+    try {
+      const ready = await Promise.all(images.slice(0, Math.max(0, room)).map(prepare));
+      setAttached((a) => [...a, ...ready].slice(0, MAX_ATTACH));
+    } catch (e) {
+      setAttachError((e as Error).message || "Couldn't read that image.");
+    }
+  };
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -265,9 +338,11 @@ export function Composer({
   }, [text]);
   const send = () => {
     const t = text.trim();
-    if (!t || busy) return;
-    onSend(t);
+    if ((!t && !attached.length) || busy) return;
+    onSend(t, attached);
     setText("");
+    setAttached([]);
+    setAttachError("");
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -290,7 +365,34 @@ export function Composer({
   const thinkValue = settings?.thinking ?? "default";
 
   return (
-    <div className={`composer ${busy ? "busy" : ""}`}>
+    <div
+      className={`composer ${busy ? "busy" : ""} ${dragging ? "dragging" : ""}`}
+      onDragOver={(e) => {
+        if ([...e.dataTransfer.items].some((i) => i.kind === "file")) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        void addFiles([...e.dataTransfer.files]);
+      }}
+    >
+      {attached.length > 0 && (
+        <div className="attachments">
+          {attached.map((a, i) => (
+            <div key={i} className="attachment" title={a.name}>
+              <img src={a.preview} alt={a.name} />
+              <button type="button" aria-label={`Remove ${a.name}`} onClick={() => setAttached((x) => x.filter((_, j) => j !== i))}>
+                <CloseIcon />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {attachError && <div className="attach-error">{attachError}</div>}
       <textarea
         id="composer"
         ref={ref}
@@ -301,10 +403,38 @@ export function Composer({
         placeholder={busy ? "Athena is working…" : "Ask Athena anything"}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKey}
+        onPaste={(e) => {
+          const files = [...e.clipboardData.files];
+          if (files.some((f) => f.type.startsWith("image/"))) {
+            e.preventDefault();
+            void addFiles(files);
+          }
+        }}
         aria-label="Message"
       />
       <div className="composer-row">
         <div className="controls">
+          <button
+            type="button"
+            className="icon-chip"
+            aria-label="Attach images"
+            title={noVision ? "This model can't see images" : "Attach images (or paste / drop them)"}
+            disabled={disabled || noVision}
+            onClick={() => picker.current?.click()}
+          >
+            <AttachIcon />
+          </button>
+          <input
+            ref={picker}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            hidden
+            onChange={(e) => {
+              void addFiles([...(e.target.files ?? [])]);
+              e.target.value = "";
+            }}
+          />
           <Menu
             id="mode-menu"
             label="Permission mode"
@@ -385,7 +515,7 @@ export function Composer({
             <StopIcon />
           </button>
         ) : (
-          <button className="round-btn" onClick={send} disabled={!text.trim()} aria-label="Send" title="Send (Enter)">
+          <button className="round-btn" onClick={send} disabled={!text.trim() && !attached.length} aria-label="Send" title="Send (Enter)">
             <SendIcon />
           </button>
         )}

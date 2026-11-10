@@ -12,6 +12,7 @@ import { Hooks } from "./extensions/hooks.ts";
 import { mcpTools, type McpStatus } from "./extensions/mcp.ts";
 import { describeSkills, loadCommands, loadSkills, makeSkillTool, type SlashCommand } from "./extensions/skills.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
+import { BlobStore } from "./memory/blobs.ts";
 import { Snapshots } from "./memory/snapshots.ts";
 import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } from "./memory/store.ts";
 import { modelSummarizer, type Summarizer } from "./memory/summarize.ts";
@@ -59,6 +60,8 @@ export interface AgentSession {
   readonly contextWindow: number;
   scratchDir: string;
   session: SessionInfo;
+  /** Where this conversation's attached images are kept. */
+  blobs: BlobStore;
   resumed: boolean;
   setMode: (mode: PermissionMode) => void;
   /** The conversation's model, thinking level and context window, plus what the model allows. */
@@ -82,6 +85,8 @@ export interface ConversationSettings {
   maxContextWindow?: number;
   /** False when the model doesn't think, so a thinking level does nothing. */
   supportsThinking?: boolean;
+  /** False when the model can't see images; undefined when unknown. */
+  supportsVision?: boolean;
   tier: string;
   tierWhy: string;
 }
@@ -95,6 +100,18 @@ export function openStore(file: string): MemoryStore {
     stores.set(file, store);
   }
   return store;
+}
+
+const blobStores = new Map<string, BlobStore>();
+/** Attached files live next to the database they belong to. */
+export function openBlobs(dbFile: string): BlobStore {
+  const dir = path.join(path.dirname(dbFile), "blobs");
+  let b = blobStores.get(dir);
+  if (!b) {
+    b = new BlobStore(dir);
+    blobStores.set(dir, b);
+  }
+  return b;
 }
 
 export function storePath(config: AthenaConfig, override?: string): string {
@@ -131,7 +148,9 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const scratchDir = opts.scratchDir ?? (await fs.mkdtemp(path.join(os.tmpdir(), "athena-scratch-")));
   await fs.mkdir(scratchDir, { recursive: true });
 
-  const store = openStore(storePath(config, opts.dbPath));
+  const dbFile = storePath(config, opts.dbPath);
+  const store = openStore(dbFile);
+  const blobs = openBlobs(dbFile);
   let session: SessionInfo | undefined;
   if (opts.resume) {
     session = opts.resume === "latest" ? store.latestSession(opts.cwd) : store.getSession(opts.resume);
@@ -155,7 +174,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const skills = await loadSkills(opts.cwd);
   const commands = await loadCommands(opts.cwd);
   const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: current.spec, scratchDir, extra: [describeSkills(skills)] });
-  const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[current.profile.tier], contextWindow, store, sessionId: session.id });
+  const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[current.profile.tier], contextWindow, store, sessionId: session.id, blobs });
 
   // Summaries come from the model in use unless config names another.
   let summarizer: Summarizer = (t) => modelSummarizer(current.provider, current.model, contextWindow)(t);
@@ -237,12 +256,13 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     contextWindow,
     maxContextWindow: current.info.contextWindow,
     supportsThinking: current.info.supportsThinking,
+    supportsVision: current.info.supportsVision,
     tier: current.profile.tier,
     tierWhy: current.profile.why,
   });
 
   return {
-    agent, scratchDir, session, resumed, commands, mcp: mcp.status, settings,
+    agent, scratchDir, session, resumed, blobs, commands, mcp: mcp.status, settings,
     get profile() {
       return current.profile;
     },

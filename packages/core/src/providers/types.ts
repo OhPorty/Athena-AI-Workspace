@@ -14,6 +14,17 @@ export type JSONSchema = {
   additionalProperties?: boolean | JSONSchema;
 };
 
+/**
+ * An image in a message. Stored conversations keep only `ref` (a content hash
+ * in the blob store); `data` (base64) is filled in when a request is built.
+ */
+export interface ImagePart {
+  mediaType: string;
+  data?: string;
+  ref?: string;
+  name?: string;
+}
+
 export interface ToolSchema {
   name: string;
   description: string;
@@ -30,7 +41,7 @@ export interface ToolCall {
 
 export type Message =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: ImagePart[] }
   | { role: "assistant"; content: string; toolCalls?: ToolCall[]; thinking?: string }
   | { role: "tool"; toolCallId: string; toolName: string; content: string; isError?: boolean };
 

@@ -9,7 +9,7 @@ export interface AnthropicOptions {
   baseUrl?: string;
 }
 
-type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: unknown } | {
+type Block = { type: "text"; text: string } | { type: "image"; source: { type: "base64"; media_type: string; data: string } } | { type: "tool_use"; id: string; name: string; input: unknown } | {
   type: "tool_result";
   tool_use_id: string;
   content: string;
@@ -105,7 +105,10 @@ function toAnthropicMessages(messages: Message[]): { role: "user" | "assistant";
   };
   for (const m of messages) {
     if (m.role === "system") continue;
-    if (m.role === "user") push("user", { type: "text", text: m.content });
+    if (m.role === "user") {
+      for (const im of m.images ?? []) if (im.data) push("user", { type: "image", source: { type: "base64", media_type: im.mediaType, data: im.data } });
+      push("user", { type: "text", text: m.content });
+    }
     else if (m.role === "tool") push("user", { type: "tool_result", tool_use_id: m.toolCallId, content: m.content, is_error: m.isError });
     else {
       if (m.content) push("assistant", { type: "text", text: m.content });

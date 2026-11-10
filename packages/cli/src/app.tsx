@@ -7,7 +7,12 @@ import { Box, Static, Text, useApp, useInput, useStdout } from "ink";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { MODE_LABELS, PERMISSION_MODES, type AgentEvent, type PermissionMode, type PlanStep } from "@athena/core";
 import type { AthenaClient, ClientMessage, PendingQuestion, ServerMessage, SessionDetail, SessionStream } from "@athena/server";
+import { readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { renderMarkdown } from "./markdown.ts";
+
+const IMAGE_TYPE: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 import { modeColor, theme } from "./theme.ts";
 
 type Item =
@@ -32,6 +37,7 @@ const HELP = [
   "Enter sends · end a line with \\ for a new line · ↑/↓ history",
   "Shift+Tab cycles the permission mode · Esc stops a turn · Ctrl+O shows thinking · Ctrl+C twice quits",
   "/model [name]  /think [off|low|medium|high|default]  /ctx [size, e.g. 64k]",
+  "/image <file> [message] attaches a picture (paste a path or drag the file in)",
   "/mode [name]  /undo  /clear  /help  /exit",
 ];
 
@@ -56,7 +62,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
     },
   ]);
   const [mode, setMode] = useState<PermissionMode>(initial.mode);
-  const [conv, setConv] = useState({ model: initial.model, thinking: initial.thinking as string | undefined, contextWindow: initial.contextWindow, max: initial.maxContextWindow, thinks: initial.supportsThinking });
+  const [conv, setConv] = useState({ model: initial.model, thinking: initial.thinking as string | undefined, contextWindow: initial.contextWindow, max: initial.maxContextWindow, thinks: initial.supportsThinking, sees: initial.supportsVision });
   const [busy, setBusy] = useState(initial.busy);
   const [liveText, setLiveText] = useState("");
   const [thinking, setThinking] = useState("");
@@ -185,6 +191,16 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
             }));
           break;
         }
+        case "settings": {
+          const st = msg.settings;
+          setConv({ model: st.model, thinking: st.thinking, contextWindow: st.contextWindow, max: st.maxContextWindow, thinks: st.supportsThinking, sees: st.supportsVision });
+          add({
+            kind: "info",
+            text: `${msg.pending ? "After this reply: " : ""}${st.model} · thinking ${st.thinking ?? "default"} · ${Math.round(st.contextWindow / 1024)}k context${st.tier ? ` · ${st.tier} model` : ""}`,
+            tone: "dim",
+          });
+          break;
+        }
         case "error":
           add({ kind: "info", text: msg.message, tone: "error" });
           break;
@@ -220,9 +236,13 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
     return () => clearInterval(t);
   }, [busy]);
 
+  // Images attached with /image wait here for the next message.
+  const attached = useRef<{ mediaType: string; data: string; name: string }[]>([]);
   const send = (text: string) => {
-    add({ kind: "user", text });
-    post({ type: "prompt", text });
+    const images = attached.current.splice(0);
+    const names = images.map((im) => `[image: ${im.name}]`).join(" ");
+    add({ kind: "user", text: names ? `${names}${text ? `\n${text}` : ""}` : text });
+    post({ type: "prompt", text, ...(images.length ? { images } : {}) });
   };
 
   const changeMode = (m: PermissionMode) => {
@@ -300,6 +320,42 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
           if (res.removed?.length) parts.push(`removed: ${res.removed.join(", ")}`);
           add({ kind: "info", text: parts.join("\n"), tone: "ok" });
         }
+        return true;
+      }
+      case "/image": {
+        const arg = rest.join(" ").trim();
+        // A path may be quoted (terminals quote dragged-in files with spaces).
+        const m = arg.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))\s*([\s\S]*)$/);
+        if (!m) {
+          add({ kind: "info", text: "Usage: /image <file> [message]. Without a message, the image goes with your next one.", tone: "dim" });
+          return true;
+        }
+        if (conv.sees === false) {
+          add({ kind: "info", text: `${conv.model} can't see images. Switch with /model to one that can.`, tone: "error" });
+          return true;
+        }
+        const file = path.resolve(session.workspace, (m[1] ?? m[2] ?? m[3]!).replace(/^~(?=\/)/, os.homedir()));
+        const type = IMAGE_TYPE[path.extname(file).toLowerCase()];
+        if (!type) {
+          add({ kind: "info", text: "Images must be PNG, JPEG, WebP or GIF.", tone: "error" });
+          return true;
+        }
+        try {
+          const bytes = await readFile(file);
+          if (bytes.length > 10 * 1024 * 1024) throw new Error("Images must be under 10 MB.");
+          attached.current.push({ mediaType: type, data: bytes.toString("base64"), name: path.basename(file) });
+        } catch (e) {
+          add({ kind: "info", text: `Couldn't attach that: ${(e as NodeJS.ErrnoException).code === "ENOENT" ? `no file at ${file}` : (e as Error).message}`, tone: "error" });
+          return true;
+        }
+        const message = m[4]!.trim();
+        if (message) {
+          if (busy) {
+            add({ kind: "info", text: "Attached. A turn is running, so it goes with your next message.", tone: "dim" });
+            return true;
+          }
+          send(message);
+        } else add({ kind: "info", text: `Attached ${path.basename(file)} (${attached.current.length} waiting). It goes with your next message.`, tone: "dim" });
         return true;
       }
       case "/clear": {

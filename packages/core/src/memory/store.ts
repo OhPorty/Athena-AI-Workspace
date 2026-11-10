@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as DB } from "node:sqlite";
-import type { Message, ToolCall } from "../providers/types.ts";
+import type { ImagePart, Message, ToolCall } from "../providers/types.ts";
 
 // node:sqlite prints an "experimental" warning on first use; it's stable enough for this and the warning is noise.
 const originalEmit = process.emitWarning;
@@ -118,6 +118,8 @@ export class MemoryStore {
     if (!cols.includes("mode")) this.db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT");
     if (!cols.includes("account_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN account_id TEXT");
     if (!cols.includes("settings")) this.db.exec("ALTER TABLE sessions ADD COLUMN settings TEXT");
+    const msgCols = (this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name);
+    if (!msgCols.includes("images")) this.db.exec("ALTER TABLE messages ADD COLUMN images TEXT");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS snapshots (
         session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -200,18 +202,20 @@ export class MemoryStore {
   }
 
   addMessage(sessionId: string, m: StoredMessage) {
-    const msg = m.message as Message & { toolCalls?: ToolCall[]; toolCallId?: string; toolName?: string; isError?: boolean; thinking?: string };
+    const msg = m.message as Message & { toolCalls?: ToolCall[]; toolCallId?: string; toolName?: string; isError?: boolean; thinking?: string; images?: ImagePart[] };
+    // Images are stored by reference only; their bytes live in the blob store.
+    const images = msg.images?.length ? JSON.stringify(msg.images.map(({ data: _d, ...ref }) => ref)) : null;
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO messages (session_id, seq, turn, role, content, tool_calls, tool_call_id, tool_name, is_error, thinking, compacted, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (session_id, seq, turn, role, content, tool_calls, tool_call_id, tool_name, is_error, thinking, compacted, created_at, images)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         sessionId, m.seq, m.turn, msg.role, msg.content,
         msg.toolCalls?.length ? JSON.stringify(msg.toolCalls) : null,
         msg.toolCallId ?? null, msg.toolName ?? null, msg.isError ? 1 : 0, msg.thinking ?? null,
-        m.compacted ? 1 : 0, now,
+        m.compacted ? 1 : 0, now, images,
       );
     this.db.prepare("UPDATE sessions SET last_active = ? WHERE id = ?").run(now, sessionId);
   }
@@ -279,6 +283,8 @@ function toMessage(r: Record<string, any>): Message {
       };
     case "tool":
       return { role: "tool", toolCallId: r.tool_call_id, toolName: r.tool_name, content: r.content, ...(r.is_error ? { isError: true } : {}) };
+    case "user":
+      return { role: "user", content: r.content, ...(r.images ? { images: JSON.parse(r.images) as ImagePart[] } : {}) };
     default:
       return { role: r.role, content: r.content };
   }

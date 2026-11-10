@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -80,6 +80,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   const token = opts.token ?? (await loadOrCreateToken());
   const manager = new SessionManager({ config: opts.config, factory: opts.factory, dbPath: opts.dbPath });
   const accounts = new Accounts(storePath(opts.config, opts.dbPath));
+  const blobs = openBlobs(storePath(opts.config, opts.dbPath));
   const trustProxy = !!opts.config.server?.trustProxy;
   const webDir = opts.webDir ?? DEFAULT_WEB_DIR;
   const version = codeVersion();
@@ -153,6 +154,20 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         return;
       }
       if (url.pathname === "/api/models" && req.method === "GET") return send(200, await listModels(opts.config));
+      // Attached images, by content hash (unguessable; still only for logged-in viewers).
+      const blob = url.pathname.match(/^\/api\/blobs\/([\w.]+)$/);
+      if (blob && req.method === "GET") {
+        const file = blobs.file(blob[1]!);
+        if (!file) return send(404, { error: "Not found." });
+        const ext = path.extname(file).slice(1);
+        res.writeHead(200, {
+          "content-type": { png: "image/png", jpg: "image/jpeg", webp: "image/webp", gif: "image/gif" }[ext] ?? "application/octet-stream",
+          "cache-control": "private, max-age=31536000, immutable",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(await fs.readFile(file));
+        return;
+      }
       if (url.pathname === "/api/fs" && req.method === "GET") {
         if (!who.viewer.owner) return send(403, { error: "Only the owner can browse this computer's folders." });
         return send(200, await listFolders(url.searchParams.get("path") || os.homedir()));
@@ -200,7 +215,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     }
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   server.on("upgrade", async (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const m = url.pathname.match(/^\/api\/sessions\/([\w-]+)\/stream$/);
@@ -234,7 +249,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       switch (msg.type) {
         case "prompt":
           if (live.busy) return listener.send({ type: "error", message: "A turn is already running in this session." });
-          void live.prompt(String(msg.text ?? ""));
+          void live.prompt(String(msg.text ?? ""), Array.isArray(msg.images) ? msg.images : []);
           return;
         case "answer":
           if (!live.answer(msg.id, !!msg.allow)) listener.send({ type: "error", message: "That question was already answered." });

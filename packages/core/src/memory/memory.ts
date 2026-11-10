@@ -11,7 +11,8 @@
 // - Nothing is deleted. The recall tool brings any message or summary back.
 
 import type { Tier } from "../adapt/profile.ts";
-import type { Message, ToolCall } from "../providers/types.ts";
+import type { ImagePart, Message, ToolCall } from "../providers/types.ts";
+import type { BlobStore } from "./blobs.ts";
 import type { MemoryStore, StoredMessage, SummaryNode } from "./store.ts";
 import { exactDetails, fallbackSummary, type Summarizer } from "./summarize.ts";
 
@@ -52,7 +53,12 @@ export interface MemoryOptions {
   contextWindow: number;
   store?: MemoryStore;
   sessionId?: string;
+  /** Where attached images are kept. Without one, images stay inline (tests). */
+  blobs?: BlobStore;
 }
+
+/** Images from this many most recent turns are sent to the model; older ones become a short note. */
+const IMAGE_TURNS = 2;
 
 export class ConversationMemory implements RecallSource {
   private entries: StoredMessage[] = [];
@@ -93,10 +99,30 @@ export class ConversationMemory implements RecallSource {
     this.opts.contextWindow = contextWindow;
   }
 
-  beginTurn(userText: string) {
+  beginTurn(userText: string, images?: ImagePart[]) {
     this.turn++;
-    if (this.turn === 1 && this.opts.store && this.opts.sessionId) this.opts.store.setTitle(this.opts.sessionId, userText.slice(0, 80));
-    this.add({ role: "user", content: userText });
+    if (this.turn === 1 && this.opts.store && this.opts.sessionId) this.opts.store.setTitle(this.opts.sessionId, (userText || "Image").slice(0, 80));
+    const stored = images?.length ? images.map((im) => this.keep(im)) : undefined;
+    this.add({ role: "user", content: userText, ...(stored ? { images: stored } : {}) });
+  }
+
+  /** Save an image's bytes in the blob store and keep just the reference. */
+  private keep(im: ImagePart): ImagePart {
+    if (!this.opts.blobs || !im.data) return im;
+    const ref = this.opts.blobs.put(Buffer.from(im.data, "base64"), im.mediaType);
+    return { mediaType: im.mediaType, ref, ...(im.name ? { name: im.name } : {}) };
+  }
+
+  /** Images of recent turns get their bytes; older ones turn into a note (they stay recallable). */
+  private withImages(e: StoredMessage): Message {
+    const m = e.message;
+    if (m.role !== "user" || !m.images?.length) return m;
+    if (e.turn > this.turn - IMAGE_TURNS) {
+      const images = m.images.map((im) => (im.data ? im : { ...im, data: im.ref ? this.opts.blobs?.base64(im.ref) : undefined })).filter((im) => im.data);
+      return { ...m, images };
+    }
+    const names = m.images.map((im) => im.name ?? "image").join(", ");
+    return { role: "user", content: `${m.content}\n\n[${m.images.length === 1 ? "An image was" : `${m.images.length} images were`} attached here (${names}); not shown again to save space.]` };
   }
 
   add(message: Message) {
@@ -207,7 +233,7 @@ export class ConversationMemory implements RecallSource {
     for (const t of finishedTurns) {
       const es = this.entries.filter((e) => e.turn === t && e.coveredBy === undefined);
       const ask = es.find((e) => e.message.role === "user");
-      if (ask) out.push({ role: "user", content: ask.message.content });
+      if (ask) out.push(this.withImages(ask));
       const answer = [...es].reverse().find((e) => e.message.role === "assistant" && e.message.content.trim());
       const tools = toolsUsed(es);
       const first = es[0]!.seq;
@@ -227,7 +253,7 @@ export class ConversationMemory implements RecallSource {
         out.push({ ...m, content });
       } else if (m.role === "assistant" && m.toolCalls?.some((c) => compactedCalls.has(c.id))) {
         out.push({ ...m, toolCalls: m.toolCalls.map((c) => (compactedCalls.has(c.id) ? shrinkArgs(c, e.seq) : c)) });
-      } else out.push(m);
+      } else out.push(this.withImages(e));
     }
     return out;
   }

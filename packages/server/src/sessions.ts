@@ -9,6 +9,8 @@ import path from "node:path";
 import {
   createAgent,
   expandCommand,
+  IMAGE_TYPES,
+  type ImagePart,
   openStore,
   storePath,
   type AgentSession,
@@ -19,7 +21,7 @@ import {
   type PlanDecision,
   type SessionInfo,
 } from "@athena/core";
-import type { CreateSessionBody, PendingQuestion, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate } from "./protocol.ts";
+import type { CreateSessionBody, PendingQuestion, PromptImage, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate } from "./protocol.ts";
 
 export type AgentFactory = (opts: CreateAgentOptions) => Promise<AgentSession>;
 
@@ -38,6 +40,8 @@ interface Waiting {
 export interface Listener {
   send(msg: ServerMessage): void;
 }
+
+const MAX_IMAGES = 6;
 
 export class LiveSession {
   readonly listeners = new Set<Listener>();
@@ -102,6 +106,7 @@ export class LiveSession {
       thinking: set.thinking,
       maxContextWindow: set.maxContextWindow,
       supportsThinking: set.supportsThinking,
+      supportsVision: set.supportsVision,
       pendingSettings: this.pendingSettings,
       messages: this.agent.agent.messages,
       pending: this.pending(),
@@ -130,9 +135,32 @@ export class LiveSession {
     return { applied: true };
   }
 
+  /** Check attached images and store them, so every client can show them by reference. */
+  private keepImages(attached: PromptImage[]): ImagePart[] {
+    if (attached.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} images per message.`);
+    if (this.agent.settings().supportsVision === false) {
+      throw new Error(`${this.agent.settings().model} can't see images. Switch to a model that can, or describe the image in words.`);
+    }
+    return attached.map((im) => {
+      if (!IMAGE_TYPES.includes(im.mediaType)) throw new Error("Images must be PNG, JPEG, WebP or GIF.");
+      if (typeof im.data !== "string" || !im.data) throw new Error("An attached image was empty.");
+      const ref = this.agent.blobs.put(Buffer.from(im.data, "base64"), im.mediaType);
+      return { mediaType: im.mediaType, ref, data: im.data, ...(im.name ? { name: String(im.name).slice(0, 120) } : {}) };
+    });
+  }
+
   /** Run one turn. Resolves when it ends; events go to every connected client. */
-  async prompt(text: string): Promise<void> {
+  async prompt(text: string, attached: PromptImage[] = []): Promise<void> {
     if (this.busy) throw new Error("A turn is already running in this session.");
+    let images: ImagePart[] | undefined;
+    if (attached.length) {
+      try {
+        images = this.keepImages(attached);
+      } catch (err) {
+        this.broadcast({ type: "error", message: (err as Error).message });
+        return;
+      }
+    }
     // Custom slash commands expand into their prompt; unknown ones are an error, not a message to the model.
     const slash = text.match(/^\/([\w.-]+)(?:\s+([\s\S]*))?$/);
     if (slash) {
@@ -149,9 +177,9 @@ export class LiveSession {
     // Mirror what the store records, so summaries are current without re-reading it.
     this.agent.session.title ??= text.slice(0, 80);
     this.agent.session.lastActive = Date.now();
-    this.broadcast({ type: "turn_start", text });
+    this.broadcast({ type: "turn_start", text, ...(images ? { images: images.map(({ data: _d, ...ref }) => ref) } : {}) });
     try {
-      for await (const event of this.agent.agent.run(text, this.controller.signal)) {
+      for await (const event of this.agent.agent.run(text, this.controller.signal, images)) {
         this.broadcast({ type: "event", event });
         if (event.type === "plan") this.broadcast({ type: "plan", steps: event.steps });
       }
