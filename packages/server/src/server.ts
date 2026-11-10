@@ -16,13 +16,14 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, OllamaProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
 import { makeScheduleTool, Scheduler, TaskStore, type TaskInput } from "./tasks.ts";
 import { NoteFiles, notesRoute } from "./notes.ts";
 import { ResearchRunner, researchResult, researchRoute } from "./research.ts";
+import { SettingsService } from "./settings.ts";
 import { HttpError, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
 
 export const TOKEN_PATH = path.join(CONFIG_DIR, "server-token");
@@ -38,6 +39,10 @@ export interface ServerOptions {
   token?: string;
   factory?: AgentFactory;
   dbPath?: string;
+  /** The config file the settings page edits. Default ~/.athena/config.json. */
+  configPath?: string;
+  /** Where the person's skills and commands live. Default ~/.athena. */
+  userDir?: string;
   /** How often the scheduler looks for due tasks (tests use a short one). */
   schedulerIntervalMs?: number;
   /** Called on POST /api/shutdown; without it the route is unavailable. */
@@ -91,6 +96,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     dbPath: opts.dbPath,
     extraTools: (who) => [makeScheduleTool(scheduler, who)],
     ownerAccountId: () => accounts.owner()?.id,
+    personal: (accountId) => settings.personalFor(accountId),
     startResearch: (input, done) =>
       research.start({ question: input.question, depth: input.depth, workspace: input.workspace, sessionId: input.sessionId, model: input.model }, input.owner, (run) => done(researchResult(run, run.reportFile))).id,
   });
@@ -101,6 +107,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   scheduler = new Scheduler(new TaskStore(storePath(opts.config, opts.dbPath)), manager, opts.config.defaultModel, opts.schedulerIntervalMs);
   scheduler.start();
   const accounts = new Accounts(storePath(opts.config, opts.dbPath));
+  const settings = new SettingsService(accounts, opts.config, opts.configPath ?? CONFIG_PATH, opts.userDir);
   const blobs = openBlobs(storePath(opts.config, opts.dbPath));
   const trustProxy = !!opts.config.server?.trustProxy;
   const webDir = opts.webDir ?? DEFAULT_WEB_DIR;
@@ -205,6 +212,19 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       if (url.pathname === "/api/accounts" && req.method === "GET") {
         const self = who.viewer.accountId ?? accounts.owner()?.id;
         return send(200, { accounts: accounts.list().filter((a) => a.id !== self).map((a) => ({ id: a.id, username: a.username })) });
+      }
+
+      // Settings.
+      const sm = url.pathname.match(/^\/api\/settings((?:\/[\w.-]+)*)$/);
+      if (sm) {
+        const loopback = /^(::1|127\.\d+\.\d+\.\d+|::ffff:127\.\d+\.\d+\.\d+)$/.test(clientIp(req)) && !req.headers["x-forwarded-for"];
+        return settings.handle(
+          { viewer: who.viewer, accountId: who.viewer.accountId, via: who.via, loginToken: who.via === "cookie" ? cookies(req)[COOKIE] : undefined, secure: who.via === "token" || isHttps(req) || loopback },
+          req.method ?? "GET",
+          sm[1]!.split("/").filter(Boolean),
+          body,
+          send,
+        );
       }
 
       // Research.

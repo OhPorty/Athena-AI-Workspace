@@ -228,6 +228,8 @@ export interface SessionManagerOptions {
   dbPath?: string;
   /** Start research in the background for a conversation (research.inBackground); calls back when it's done. */
   startResearch?: (input: { question: string; depth: string; workspace: string; sessionId: string; owner?: string; model?: string }, done: (summary: { content: string; page?: { path: string; title: string } }) => void) => string;
+  /** Each person's own settings (default model and mode, memory, pages, research in background). */
+  personal?: (accountId: string | undefined) => { defaultModel?: string; defaultMode?: PermissionMode; longTermMemory?: boolean; autoPages?: boolean; researchInBackground?: boolean };
   /** The owner's account, if there is one: conversations started on this computer share its memory. */
   ownerAccountId?: () => string | undefined;
 }
@@ -287,10 +289,11 @@ export class SessionManager {
       if (body.mode) l.setMode(body.mode);
       return l;
     }
-    let model = body.model ?? this.opts.config.defaultModel;
+    const mine = this.opts.personal?.(viewer.accountId) ?? {};
+    let model = body.model ?? mine.defaultModel ?? this.opts.config.defaultModel;
     if (resume) model = body.model ?? this.store.getSession(resume)?.model ?? model;
     if (!model) throw new HttpError(400, 'No model given and no "defaultModel" in ~/.athena/config.json.');
-    return this.start({ model, cwd: workspace, resume, mode: body.mode, accountId: viewer.accountId });
+    return this.start({ model, cwd: workspace, resume, mode: body.mode ?? (resume ? undefined : mine.defaultMode), accountId: viewer.accountId });
   }
 
   setTitle(id: string, title: string) {
@@ -312,6 +315,10 @@ export class SessionManager {
       live.agent = await this.factory({
         model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath, accountId: o.accountId,
         memoryAccountId: o.accountId ? undefined : this.opts.ownerAccountId?.(),
+        ...(() => {
+          const p = this.opts.personal?.(o.accountId) ?? {};
+          return { longTermMemory: p.longTermMemory, autoPages: p.autoPages, researchInBackground: p.researchInBackground };
+        })(),
         onToolProgress: (call, text) => live.broadcast({ type: "tool_progress", id: call.id, text }),
         startResearch: this.opts.startResearch
           ? async (question, depth) =>

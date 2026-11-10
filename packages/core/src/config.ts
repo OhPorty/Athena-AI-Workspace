@@ -38,6 +38,14 @@ export interface AthenaConfig {
     /** The address people open, e.g. https://athena.example.com (checked on live connections). */
     publicOrigin?: string;
   };
+  /** Research: embedding and decision models, and whether conversations run it in the background. */
+  research?: { embedModel?: string; system1Model?: string; inBackground?: boolean };
+  /** Server-wide defaults (each person can change their own in settings). */
+  longTermMemory?: boolean;
+  autoPages?: boolean;
+  /** Skills and custom commands (by name) switched off. */
+  disabledSkills?: string[];
+  disabledCommands?: string[];
   /** Conversation database. Default: ~/.athena/athena.db */
   dbPath?: string;
 }

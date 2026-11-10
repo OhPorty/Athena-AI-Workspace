@@ -42,6 +42,8 @@ export interface CreateAgentOptions {
   autoPages?: boolean;
   /** Long-term memory (facts kept across conversations). Default on; evals turn it off so runs don't affect each other. */
   longTermMemory?: boolean;
+  /** This person's research-in-background choice (else config research.inBackground). */
+  researchInBackground?: boolean;
   /** Whose long-term memory this conversation uses, when not its own account's (e.g. the owner's, for conversations started on this computer). */
   memoryAccountId?: string;
   /** Progress from long-running tools (research), as it happens. */
@@ -192,12 +194,12 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const mcp = await mcpTools(config.mcpServers);
   // Small models get the top pages read for them along with search results.
   const webTools = makeWebTools({ searchUrl: config.search?.url, autoRead: current.profile.tier === "small" ? 3 : 0 });
-  const skills = await loadSkills(opts.cwd, undefined, { builtin: current.profile.tier !== "small" });
-  const commands = await loadCommands(opts.cwd);
+  const skills = (await loadSkills(opts.cwd, undefined, { builtin: current.profile.tier !== "small" })).filter((s) => !config.disabledSkills?.includes(s.name));
+  const commands = (await loadCommands(opts.cwd)).filter((c) => !config.disabledCommands?.includes(c.name));
   // Long-term memory belongs to the conversation's account (a resumed one keeps its own).
   const memories = openMemories(dbFile);
   const memoryOwner = session.accountId ?? opts.accountId ?? opts.memoryAccountId;
-  const useMemory = opts.longTermMemory !== false;
+  const useMemory = (opts.longTermMemory ?? config.longTermMemory) !== false;
   const memoryTool = makeMemoryTool(memories, { accountId: memoryOwner, workspace: opts.cwd });
   // Notes belong to the same person as the memory.
   const notesTool = makeNotesTool(openNotes(dbFile), { accountId: memoryOwner });
@@ -209,6 +211,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     config,
     current: () => ({ provider: current.provider, model: current.model, spec: current.spec, contextWindow }),
     startInBackground: opts.startResearch,
+    inBackground: opts.researchInBackground,
   });
   const systemPrompt = await buildSystemPrompt({
     cwd: opts.cwd,
@@ -278,7 +281,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     summarizer,
     onToolProgress: opts.onToolProgress,
     autoPage: async (userText, answer) => {
-      if (opts.autoPages === false) return undefined;
+      if ((opts.autoPages ?? config.autoPages) === false) return undefined;
       const kind = requestedKind(userText);
       if (!kind || !worthAPage(answer)) return undefined;
       const complete = async (prompt: string) => {

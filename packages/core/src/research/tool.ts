@@ -78,6 +78,8 @@ export function makeResearchTool(opts: {
   current: () => { provider: Provider; model: string; spec: string; contextWindow: number };
   /** Set by the server: start a run in the background instead. */
   startInBackground?: (question: string, depth: Depth) => Promise<string>;
+  /** This person's choice; else config research.inBackground. */
+  inBackground?: boolean;
 }): Tool {
   const settings: ResearchSettings = (opts.config as AthenaConfig & { research?: ResearchSettings }).research ?? {};
   return {
@@ -98,7 +100,7 @@ export function makeResearchTool(opts: {
       const question = String(args.question ?? "").trim();
       if (!question) return { content: "Give the question to research.", isError: true };
       const depth = (Object.keys(DEPTHS).includes(String(args.depth)) ? args.depth : "standard") as Depth;
-      if (settings.inBackground && opts.startInBackground) {
+      if ((opts.inBackground ?? settings.inBackground) && opts.startInBackground) {
         const id = await opts.startInBackground(question, depth);
         return { content: `Research started in the background (id ${id}). The person can follow it on the Research page; the result will come back to this conversation when it's done. Tell them it's underway.` };
       }

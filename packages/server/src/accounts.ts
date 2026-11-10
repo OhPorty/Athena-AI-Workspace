@@ -78,6 +78,7 @@ export class Accounts {
         role TEXT NOT NULL,
         created_at REAL NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS personal_settings (account_id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS logins (
         token_hash TEXT PRIMARY KEY,
         account_id TEXT NOT NULL REFERENCES accounts(id),
@@ -177,6 +178,39 @@ export class Accounts {
 
   logoutAll(accountId: string) {
     this.db.prepare("DELETE FROM logins WHERE account_id = ?").run(accountId);
+  }
+
+  /** Sign out every other device of this account, keeping this login. */
+  logoutOthers(accountId: string, keepToken: string) {
+    this.db.prepare("DELETE FROM logins WHERE account_id = ? AND token_hash != ?").run(accountId, sha256(keepToken));
+  }
+
+  async passwordOk(id: string, password: string): Promise<boolean> {
+    const r = this.db.prepare("SELECT password FROM accounts WHERE id = ?").get(id) as { password: string } | undefined;
+    return !!r && (await passwordMatches(password, r.password));
+  }
+
+  totpOk(id: string, code: string): boolean {
+    const r = this.db.prepare("SELECT totp_secret FROM accounts WHERE id = ?").get(id) as { totp_secret: string } | undefined;
+    return !!r && verifyTotp(r.totp_secret, code) >= 0;
+  }
+
+  delete(id: string) {
+    this.logoutAll(id);
+    this.db.prepare("DELETE FROM personal_settings WHERE account_id = ?").run(id);
+    this.db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
+  }
+
+  /** Each person's own settings ("local" for this computer when there is no owner account). */
+  personal(id: string | undefined): Record<string, unknown> {
+    const r = this.db.prepare("SELECT data FROM personal_settings WHERE account_id = ?").get(id ?? "local") as { data: string } | undefined;
+    return r ? (JSON.parse(r.data) as Record<string, unknown>) : {};
+  }
+
+  setPersonal(id: string | undefined, data: Record<string, unknown>) {
+    this.db
+      .prepare("INSERT INTO personal_settings (account_id, data) VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET data = excluded.data")
+      .run(id ?? "local", JSON.stringify(data));
   }
 }
 

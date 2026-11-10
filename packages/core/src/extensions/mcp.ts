@@ -13,9 +13,10 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { JSONSchema } from "../providers/types.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
 
-export type McpServerConfig =
+export type McpServerConfig = (
   | { command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
-  | { url: string; headers?: Record<string, string> };
+  | { url: string; headers?: Record<string, string> }
+) & { /** Switched off in settings: not started. */ disabled?: boolean };
 
 export interface McpStatus {
   name: string;
@@ -87,6 +88,7 @@ export async function mcpTools(servers: Record<string, McpServerConfig> | undefi
   const tools: Tool[] = [];
   const status: McpStatus[] = [];
   for (const [name, cfg] of Object.entries(servers ?? {})) {
+    if (cfg.disabled) continue;
     const key = `${name}:${JSON.stringify(cfg)}`;
     let conn = connections.get(key);
     if (!conn) {

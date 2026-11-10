@@ -465,3 +465,73 @@ describe("notes", () => {
     expect((await ann("DELETE", `/api/notes/${note.id}`)).status).toBe(200);
   });
 });
+
+describe("settings", () => {
+  it("keep server settings to the owner behind a password check, never show keys, and apply personal choices", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-settings-"));
+    const workspace = path.join(dir, "ws");
+    await fs.mkdir(workspace);
+    const configPath = path.join(dir, "config.json");
+    await fs.writeFile(configPath, JSON.stringify({ defaultModel: "ollama:fake", providers: { anthropic: { type: "anthropic", apiKey: "sk-old-1111" } } }));
+    const { loadConfig } = await import("@athena/core");
+    const config = await loadConfig(configPath);
+    const models: string[] = [];
+    const server = await startServer({
+      config, configPath, userDir: dir, port: 0, token: "secret", dbPath: path.join(dir, "a.db"),
+      factory: (o) => (models.push(o.model), createAgent({ ...o, provider: fakeProvider([]), snapshots: false })),
+    });
+    closers.push(server.close);
+    const { Accounts, newTotpSecret, totpCode } = await import("../src/index.ts");
+    const acc = new Accounts(path.join(dir, "a.db"));
+    const login = async (name: string, role: "owner" | "member") => {
+      const secret = newTotpSecret();
+      await acc.create(name, "violet harbor lanterns drift", secret, role);
+      const r = await fetch(`${server.url}/api/login`, { method: "POST", headers: { "content-type": "application/json", "x-athena-csrf": "1" }, body: JSON.stringify({ username: name, password: "violet harbor lanterns drift", code: totpCode(secret) }) });
+      const cookie = r.headers.get("set-cookie")!.split(";")[0]!;
+      return (method: string, url: string, body?: unknown, extra: Record<string, string> = {}) =>
+        fetch(`${server.url}${url}`, { method, headers: { cookie, "x-athena-csrf": "1", "content-type": "application/json", ...extra }, body: body === undefined ? undefined : JSON.stringify(body) });
+    };
+    const ann = await login("ann", "owner");
+    const ben = await login("ben", "member");
+
+    const view = (await (await ann("GET", "/api/settings")).json()) as any;
+    expect(view.server.providers.anthropic.apiKey).toEqual({ set: true, last4: "1111" });
+    expect(JSON.stringify(view)).not.toContain("sk-old");
+    expect(((await (await ben("GET", "/api/settings")).json()) as any).server).toBeUndefined();
+    expect((await ben("PATCH", "/api/settings/server", { defaultModel: "ollama:x" })).status).toBe(403);
+
+    // Needs the password first.
+    expect((await ann("PATCH", "/api/settings/server", { defaultModel: "ollama:other" })).status).toBe(401);
+    expect((await ann("POST", "/api/settings/confirm", { password: "wrong" })).status).toBe(403);
+    expect((await ann("POST", "/api/settings/confirm", { password: "violet harbor lanterns drift" })).status).toBe(200);
+    expect((await ann("PATCH", "/api/settings/server", { defaultModel: "ollama:other" })).status).toBe(200);
+    // Keys only over HTTPS or from this computer: a request relayed from elsewhere is refused.
+    const relayed = await ann("PATCH", "/api/settings/server", { providers: { anthropic: { apiKey: "sk-new-2222" } } }, { "x-forwarded-for": "203.0.113.9" });
+    expect(relayed.status).toBe(400);
+    expect((await ann("PATCH", "/api/settings/server", { providers: { anthropic: { apiKey: "sk-new-2222" } } })).status).toBe(200);
+    const file = JSON.parse(await fs.readFile(configPath, "utf8"));
+    expect(file.providers.anthropic.apiKey).toBe("sk-new-2222");
+    expect(file.providers.ollama).toBeUndefined(); // built-in defaults aren't written into the file
+    expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
+    expect(config.defaultModel).toBe("ollama:other"); // the live config follows
+
+    // Personal: Ben's own default model and mode for new conversations.
+    expect((await ben("PATCH", "/api/settings/personal", { defaultModel: "ollama:bens", defaultMode: "plan" })).status).toBe(200);
+    const s = (await (await ben("POST", "/api/sessions", { workspace })).json()) as any;
+    expect(s.mode).toBe("plan");
+    expect(models.at(-1)).toBe("ollama:bens");
+    expect((await ben("PATCH", "/api/settings/personal", { theme: "x" })).status).toBe(400);
+
+    // Accounts: the owner adds one (with a 2FA QR) and removes it.
+    const made = (await (await ann("POST", "/api/settings/accounts", { username: "cara", password: "quiet amber orchard bells" })).json()) as any;
+    expect(made.qr).toContain("<svg");
+    expect(made.uri).toMatch(/^otpauth:\/\/totp\//);
+    expect((await ann("DELETE", `/api/settings/accounts/${made.account.id}`)).status).toBe(200);
+
+    // A skill written from settings, then switched off.
+    expect((await ann("PUT", "/api/settings/skills/release", { text: "---\nname: release\ndescription: How we release\n---\nSteps." })).status).toBe(200);
+    expect(await fs.readFile(path.join(dir, "skills/release/SKILL.md"), "utf8")).toContain("How we release");
+    const listed = (await (await ann("GET", "/api/settings")).json()) as any;
+    expect(listed.skills.find((x: any) => x.name === "release")).toMatchObject({ scope: "user", enabled: true });
+  });
+});
