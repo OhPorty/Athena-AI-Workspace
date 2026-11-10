@@ -1,4 +1,5 @@
 import type { RecallSource } from "../memory/memory.ts";
+import type { PlanDecision, PlanState } from "./plan.ts";
 import type { JSONSchema } from "../providers/types.ts";
 
 export interface PermissionRequest {
@@ -20,6 +21,10 @@ export interface ToolContext {
   scratchDir?: string;
   /** Optional wrapper for shell commands, e.g. a sandbox for eval runs. Gets and returns argv. */
   wrapShell?: (argv: string[]) => string[];
+  /** The turn's plan and todo list. */
+  plan?: PlanState;
+  /** Ask the person to approve a plan. Without it, plans are approved automatically. */
+  approvePlan?: (plan: { summary: string; steps: string[] }) => Promise<PlanDecision>;
   /** This conversation's memory, for the recall tool. */
   memory?: RecallSource;
   /** Ask the person. Resolves true when they allow it. */

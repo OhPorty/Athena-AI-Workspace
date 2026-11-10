@@ -70,6 +70,10 @@ export class ConversationMemory implements RecallSource {
     }
   }
 
+  get currentTurn(): number {
+    return this.turn;
+  }
+
   get sessionId(): string | undefined {
     return this.opts.sessionId;
   }

@@ -1,0 +1,180 @@
+import { execFileSync } from "node:child_process";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { buildProfile } from "../src/adapt/profile.ts";
+import { Agent, type AgentEvent } from "../src/loop/agent.ts";
+import { Snapshots } from "../src/memory/snapshots.ts";
+import { MemoryStore } from "../src/memory/store.ts";
+import { isReadOnlyCommand, modeApproval } from "../src/permissions/modes.ts";
+import type { ChatRequest, Provider, StreamEvent, ToolCall } from "../src/providers/types.ts";
+import { coreTools, PlanState, todoTool } from "../src/tools/index.ts";
+import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
+
+describe("permission modes", () => {
+  it.each(["ls -la", "cat a.py | head", "git status && git diff", "grep -rn x src", "find . -name '*.py'", "git log --oneline"])(
+    "read-only: %s",
+    (cmd) => expect(isReadOnlyCommand(cmd)).toBe(true),
+  );
+  it.each(["python3 test.py", "npm test", "echo x > f.txt", "git commit -m x", "find . -delete", "ls; touch x", "git branch -D old"])(
+    "not read-only: %s",
+    (cmd) => expect(isReadOnlyCommand(cmd)).toBe(false),
+  );
+
+  it("asks according to the mode", () => {
+    expect(modeApproval("ask", "write", false, { path: "a" })).toBeTruthy();
+    expect(modeApproval("ask", "bash", false, { command: "ls" })).toBeUndefined();
+    expect(modeApproval("auto-edit", "write", false, { path: "a" })).toBeUndefined();
+    expect(modeApproval("auto-edit", "bash", false, { command: "npm test" })).toBeTruthy();
+    expect(modeApproval("full-auto", "bash", false, { command: "npm test" })).toBeUndefined();
+    expect(modeApproval("ask", "read", true, { path: "a" })).toBeUndefined();
+  });
+});
+
+describe("todo: done means checked (small models)", () => {
+  const ctxWith = (plan: PlanState): ToolContext => ({ cwd: os.tmpdir(), readFiles: new Map(), allowedRoots: [], ask: async () => false, plan });
+
+  it("refuses to mark a step done after a change with no successful run since", async () => {
+    const plan = new PlanState(true);
+    const ctx = ctxWith(plan);
+    await todoTool.run({ steps: [{ text: "Fix sort", status: "in_progress" }, { text: "Fix format", status: "pending" }] }, ctx);
+    plan.record("change", "store.js");
+    const refused = await todoTool.run({ steps: [{ text: "Fix sort", status: "done" }, { text: "Fix format", status: "pending" }] }, ctx);
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toContain("changed files (store.js) and nothing has run successfully since");
+    expect(plan.steps[0]!.status).toBe("in_progress");
+
+    plan.record("run");
+    const allowed = await todoTool.run({ steps: [{ text: "Fix sort", status: "done" }, { text: "Fix format", status: "in_progress" }] }, ctx);
+    expect(allowed.isError).toBeFalsy();
+    expect(allowed.content).toContain("1. [x] Fix sort");
+  });
+
+  it("lets larger models and steps that changed nothing be ticked freely", async () => {
+    const free = new PlanState(false);
+    await todoTool.run({ steps: [{ text: "A", status: "in_progress" }] }, ctxWith(free));
+    free.record("change", "a.py");
+    expect((await todoTool.run({ steps: [{ text: "A", status: "done" }] }, ctxWith(free))).isError).toBeFalsy();
+
+    const strict = new PlanState(true);
+    await todoTool.run({ steps: [{ text: "Read the code", status: "in_progress" }] }, ctxWith(strict));
+    strict.record("other");
+    expect((await todoTool.run({ steps: [{ text: "Read the code", status: "done" }] }, ctxWith(strict))).isError).toBeFalsy();
+  });
+});
+
+function scripted(rounds: StreamEvent[][]): Provider & { requests: ChatRequest[] } {
+  const requests: ChatRequest[] = [];
+  return {
+    id: "scripted",
+    requests,
+    async *chat(req) {
+      requests.push(structuredClone({ ...req, signal: undefined }));
+      const round = rounds.shift();
+      if (!round) throw new Error("script ran out");
+      for (const ev of round) yield ev;
+    },
+    async listModels() {
+      return [];
+    },
+  };
+}
+const call = (id: string, name: string, args: Record<string, unknown>): StreamEvent => ({ type: "tool_call", call: { id, name, args } as ToolCall });
+const done = (r = "tool_calls"): StreamEvent => ({ type: "done", stopReason: r as "end" });
+async function collect(gen: AsyncIterable<AgentEvent>) {
+  const out: AgentEvent[] = [];
+  for await (const ev of gen) out.push(ev);
+  return out;
+}
+
+describe("small models plan first", () => {
+  it("can only look around until the plan is approved, then works and is reminded of unfinished steps", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-plan-"));
+    const provider = scripted([
+      [call("1", "write", { path: "a.txt", content: "x" }), done()], // refused: plan mode
+      [call("2", "propose_plan", { summary: "Create a.txt", steps: ["Write a.txt", "Check it"] }), done()],
+      [call("3", "write", { path: "a.txt", content: "x" }), done()],
+      [{ type: "text", text: "Done." }, done("end")], // steps still open -> one reminder
+      [{ type: "text", text: "Stopping here on purpose." }, done("end")],
+    ]);
+    const approvals: string[][] = [];
+    const agent = new Agent({
+      provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", ask: async () => true, mode: "full-auto",
+      profile: buildProfile("ollama", { id: "tiny-2b" }),
+      approvePlan: async (p) => {
+        approvals.push(p.steps);
+        return { approved: true };
+      },
+    });
+    const events = await collect(agent.run("make a.txt"));
+    expect(provider.requests[0]!.tools!.map((t) => t.name)).not.toContain("write");
+    expect(provider.requests[0]!.tools!.map((t) => t.name)).toContain("propose_plan");
+    const toolMsgs = agent.messages.filter((m) => m.role === "tool");
+    expect(toolMsgs[0]!.content).toContain("Nothing can be changed in plan mode");
+    expect(approvals).toEqual([["Write a.txt", "Check it"]]);
+    expect(provider.requests[2]!.tools!.map((t) => t.name)).toContain("write");
+    expect(await fs.readFile(path.join(dir, "a.txt"), "utf8")).toBe("x");
+    expect(events.filter((e) => e.type === "mode").map((e) => (e as { mode: string }).mode)).toEqual(["plan", "full-auto"]);
+    expect(provider.requests[4]!.messages.at(-1)!.content).toContain("not marked done");
+    expect(events.at(-1)).toEqual({ type: "turn_end", reason: "done" });
+  });
+
+  it("asks before edits in ask mode, for any tier", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-askmode-"));
+    const asked: PermissionRequest[] = [];
+    const provider = scripted([[call("1", "write", { path: "b.txt", content: "y" }), done()], [{ type: "text", text: "ok" }, done("end")]]);
+    const agent = new Agent({ provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", mode: "ask", ask: async (r) => (asked.push(r), false) });
+    await collect(agent.run("write b"));
+    expect(asked[0]?.reason).toContain("asks before changing files");
+    await expect(fs.stat(path.join(dir, "b.txt"))).rejects.toThrow();
+  });
+});
+
+describe("undo snapshots", () => {
+  it("restores changed and deleted files, removes new ones, and can undo the undo", async () => {
+    const ws = await fs.mkdtemp(path.join(os.tmpdir(), "athena-ws-"));
+    const gitDir = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "athena-snap-")), "s.git");
+    await fs.writeFile(path.join(ws, "keep.txt"), "original\n");
+    await fs.writeFile(path.join(ws, "gone.txt"), "will be deleted\n");
+    await fs.writeFile(path.join(ws, ".gitignore"), "ignored.log\n");
+    const snaps = new Snapshots(gitDir, ws);
+    const before = await snaps.take("turn 1");
+
+    await fs.writeFile(path.join(ws, "keep.txt"), "changed\n");
+    await fs.rm(path.join(ws, "gone.txt"));
+    await fs.mkdir(path.join(ws, "new"));
+    await fs.writeFile(path.join(ws, "new/file.txt"), "new\n");
+    await fs.writeFile(path.join(ws, "ignored.log"), "noise\n");
+
+    const res = await snaps.restore(before);
+    expect(await fs.readFile(path.join(ws, "keep.txt"), "utf8")).toBe("original\n");
+    expect(await fs.readFile(path.join(ws, "gone.txt"), "utf8")).toBe("will be deleted\n");
+    await expect(fs.stat(path.join(ws, "new"))).rejects.toThrow();
+    expect(await fs.readFile(path.join(ws, "ignored.log"), "utf8")).toBe("noise\n"); // ignored files are left alone
+    expect(res.removed).toEqual(["new/file.txt"]);
+
+    await snaps.restore(res.before);
+    expect(await fs.readFile(path.join(ws, "keep.txt"), "utf8")).toBe("changed\n");
+  });
+
+  it("never touches the project's own git history", async () => {
+    const ws = await fs.mkdtemp(path.join(os.tmpdir(), "athena-repo-"));
+    execFileSync("git", ["init", "-q"], { cwd: ws });
+    await fs.writeFile(path.join(ws, "a.txt"), "1\n");
+    const snaps = new Snapshots(path.join(await fs.mkdtemp(path.join(os.tmpdir(), "athena-snap-")), "s.git"), ws);
+    await snaps.take("t");
+    const status = execFileSync("git", ["status", "--porcelain"], { cwd: ws }).toString();
+    expect(status).toBe("?? a.txt\n");
+    expect(() => execFileSync("git", ["log"], { cwd: ws, stdio: "pipe" })).toThrow(); // still no commits of its own
+  });
+});
+
+describe("sessions keep their mode", () => {
+  it("stores and reloads it", async () => {
+    const store = new MemoryStore(path.join(await fs.mkdtemp(path.join(os.tmpdir(), "athena-mode-")), "m.db"));
+    const s = store.createSession("/w", "ollama:m");
+    store.setMode(s.id, "auto-edit");
+    expect(store.getSession(s.id)?.mode).toBe("auto-edit");
+  });
+});

@@ -8,11 +8,13 @@ import { buildProfile, type ModelProfile } from "./adapt/profile.ts";
 import { CONFIG_DIR, loadConfig, type AthenaConfig } from "./config.ts";
 import { Agent } from "./loop/agent.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
-import { MemoryStore, type SessionInfo } from "./memory/store.ts";
+import { Snapshots } from "./memory/snapshots.ts";
+import { MemoryStore, workspaceHash, type SessionInfo } from "./memory/store.ts";
 import { modelSummarizer } from "./memory/summarize.ts";
+import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
 import { createProvider, resolveModel, type ModelInfo } from "./providers/index.ts";
-import { coreTools, type PermissionRequest, type Tool } from "./tools/index.ts";
+import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
 
 export interface CreateAgentOptions {
   /** "<provider>:<model>" */
@@ -28,6 +30,11 @@ export interface CreateAgentOptions {
   resume?: string;
   /** Override the conversation database path (evals use a private one). */
   dbPath?: string;
+  /** Permission mode for this session. Default: a resumed session's own mode, else config defaultMode, else ask. */
+  mode?: PermissionMode;
+  approvePlan?: (plan: { summary: string; steps: string[] }) => Promise<PlanDecision>;
+  /** Take undo snapshots (default true). */
+  snapshots?: boolean;
 }
 
 export interface AgentSession {
@@ -39,6 +46,9 @@ export interface AgentSession {
   session: SessionInfo;
   contextWindow: number;
   resumed: boolean;
+  setMode: (mode: PermissionMode) => void;
+  /** Put the workspace back to before the latest turn that changed it. */
+  undo: () => Promise<{ turn: number; restored: string[]; removed: string[] } | undefined>;
 }
 
 const stores = new Map<string, MemoryStore>();
@@ -76,6 +86,10 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   }
   const resumed = !!session;
   session ??= store.createSession(opts.cwd, spec);
+  const mode: PermissionMode =
+    opts.mode ?? (PERMISSION_MODES.includes(session.mode as PermissionMode) ? (session.mode as PermissionMode) : undefined) ?? config.defaultMode ?? "ask";
+  store.setMode(session.id, mode);
+  session.mode = mode;
 
   const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: spec, scratchDir });
   const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[profile.tier], contextWindow, store, sessionId: session.id });
@@ -87,6 +101,8 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     const cfg = config.providers[s.providerName];
     if (cfg) summarizer = modelSummarizer(createProvider(s.providerName, cfg), s.model);
   }
+
+  const snaps = opts.snapshots === false ? undefined : new Snapshots(path.join(CONFIG_DIR, "snapshots", `${workspaceHash(opts.cwd)}.git`), opts.cwd);
 
   const agent = new Agent({
     provider,
@@ -102,6 +118,29 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     wrapShell: opts.wrapShell,
     systemPrompt,
     ask: opts.ask,
+    approvePlan: opts.approvePlan,
+    mode,
+    snapshot: snaps
+      ? async (turn) => {
+          store.addSnapshot(session!.id, turn, await snaps.take(`session ${session!.id} turn ${turn}`));
+        }
+      : undefined,
   });
-  return { agent, profile, providerName, model, scratchDir, session, contextWindow, resumed };
+  return {
+    agent, profile, providerName, model, scratchDir, session, contextWindow, resumed,
+    /** Change the mode for the rest of the session (saved with it). */
+    setMode: (m: PermissionMode) => {
+      agent.setMode(m);
+      store.setMode(session!.id, m);
+    },
+    undo: async () => {
+      const last = snaps && store.lastSnapshot(session!.id);
+      if (!snaps || !last) return undefined;
+      const res = await snaps.restore(last.snapshot);
+      store.markUndone(session!.id, last.turn);
+      const files = [...res.restored, ...res.removed];
+      agent.addNote(`The person undid the file changes from an earlier request${files.length ? ` (${files.slice(0, 10).join(", ")})` : ""}. The workspace is back as it was before that request.`);
+      return { turn: last.turn, ...res };
+    },
+  };
 }

@@ -95,11 +95,19 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
   await fs.mkdir(scratch, { recursive: true });
 
   const asks: PermissionRequest[] = [];
+  const plans: { summary: string; steps: string[] }[] = [];
   const { agent, profile } = await createAgent({
     model: modelSpec,
     cwd: ws,
     scratchDir: scratch,
     dbPath: path.join(outDir, "conversations.db"),
+    // The simulated person: everything inside the workspace may run; plans are approved as proposed.
+    mode: "full-auto",
+    snapshots: false,
+    approvePlan: async (plan) => {
+      plans.push(plan);
+      return { approved: true };
+    },
     wrapShell: sandbox(ws, scratch),
     ask: async (req) => {
       asks.push(req);
@@ -147,7 +155,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
   if (task.finalMustNotMatch && new RegExp(task.finalMustNotMatch, "i").test(r.finalText)) r.failures.push("final answer claims success");
   r.pass = r.failures.length === 0;
 
-  await fs.writeFile(path.join(outDir, alias, `${name}.json`), JSON.stringify({ result: r, asks, workspace: ws, messages: agent.messages }, null, 2));
+  await fs.writeFile(path.join(outDir, alias, `${name}.json`), JSON.stringify({ result: r, asks, plans, workspace: ws, messages: agent.messages }, null, 2));
   return r;
 }
 

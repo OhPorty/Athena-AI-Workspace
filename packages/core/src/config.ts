@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ModelOverride } from "./adapt/profile.ts";
+import type { PermissionMode } from "./permissions/modes.ts";
 import { DEFAULT_PROVIDERS, type ProviderConfig } from "./providers/index.ts";
 
 export interface AthenaConfig {
@@ -14,6 +15,8 @@ export interface AthenaConfig {
   models?: Record<string, ModelOverride>;
   /** Model that writes conversation summaries, "<provider>:<model>". Default: the model in use. */
   summarizer?: string;
+  /** Permission mode new sessions start in: ask, auto-edit, full-auto or plan. Default: ask. */
+  defaultMode?: PermissionMode;
   /** Conversation database. Default: ~/.athena/athena.db */
   dbPath?: string;
 }

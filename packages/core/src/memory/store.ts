@@ -46,6 +46,8 @@ export interface SessionInfo {
   createdAt: number;
   lastActive: number;
   title?: string;
+  /** The session's permission mode. */
+  mode?: string;
 }
 
 export function workspaceHash(workspace: string): string {
@@ -104,6 +106,36 @@ export class MemoryStore {
       );
       CREATE INDEX IF NOT EXISTS nodes_by_session ON nodes (session_id);
     `);
+    const cols = (this.db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes("mode")) this.db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS snapshots (
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        turn INTEGER NOT NULL,
+        snapshot TEXT NOT NULL,
+        undone INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL
+      );
+    `);
+  }
+
+  addSnapshot(sessionId: string, turn: number, snapshot: string) {
+    this.db.prepare("INSERT INTO snapshots (session_id, turn, snapshot, created_at) VALUES (?, ?, ?, ?)").run(sessionId, turn, snapshot, Date.now());
+  }
+
+  /** The newest snapshot not yet undone: the state before the latest turn that changed files. */
+  lastSnapshot(sessionId: string): { turn: number; snapshot: string } | undefined {
+    return this.db
+      .prepare("SELECT turn, snapshot FROM snapshots WHERE session_id = ? AND undone = 0 ORDER BY turn DESC, created_at DESC LIMIT 1")
+      .get(sessionId) as { turn: number; snapshot: string } | undefined;
+  }
+
+  markUndone(sessionId: string, turn: number) {
+    this.db.prepare("UPDATE snapshots SET undone = 1 WHERE session_id = ? AND turn = ?").run(sessionId, turn);
+  }
+
+  setMode(sessionId: string, mode: string) {
+    this.db.prepare("UPDATE sessions SET mode = ? WHERE id = ?").run(mode, sessionId);
   }
 
   createSession(workspace: string, model: string): SessionInfo {
@@ -196,7 +228,7 @@ export class MemoryStore {
 function toSession(r: Record<string, any>): SessionInfo {
   return {
     id: r.id, workspace: r.workspace, workspaceHash: r.workspace_hash, model: r.model,
-    createdAt: r.created_at, lastActive: r.last_active, title: r.title ?? undefined,
+    createdAt: r.created_at, lastActive: r.last_active, title: r.title ?? undefined, mode: r.mode ?? undefined,
   };
 }
 

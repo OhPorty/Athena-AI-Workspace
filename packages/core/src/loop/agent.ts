@@ -8,14 +8,28 @@ import { THRESHOLDS, type ModelProfile } from "../adapt/profile.ts";
 import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
 import { ConversationMemory, POLICIES } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
+import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
 import type { Message, Provider, StopReason, ToolCall, Usage } from "../providers/types.ts";
-import { toSchemas, validateArgs, type PermissionRequest, type Tool, type ToolContext, type ToolResult } from "../tools/index.ts";
+import {
+  PlanState,
+  proposePlanTool,
+  toSchemas,
+  validateArgs,
+  type PermissionRequest,
+  type PlanDecision,
+  type PlanStep,
+  type Tool,
+  type ToolContext,
+  type ToolResult,
+} from "../tools/index.ts";
 
 export type AgentEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "tool_start"; call: ToolCall }
   | { type: "tool_end"; call: ToolCall; result: ToolResult; ms: number }
+  | { type: "plan"; steps: PlanStep[] }
+  | { type: "mode"; mode: PermissionMode; reason: string }
   | { type: "round_end"; usage?: Usage; stopReason: StopReason }
   | { type: "turn_end"; reason: "done" | "aborted" | "error"; error?: string };
 
@@ -26,6 +40,10 @@ export interface AgentOptions {
   cwd: string;
   systemPrompt: string;
   ask: (req: PermissionRequest) => Promise<boolean>;
+  /** Ask the person to approve a plan. Without it, plans are approved automatically. */
+  approvePlan?: (plan: { summary: string; steps: string[] }) => Promise<PlanDecision>;
+  /** The session's permission mode. Default: ask. */
+  mode?: PermissionMode;
   /** Tier and help level; defaults to a standard model with native tools. */
   profile?: ModelProfile;
   /** Per-session folder for throwaway scripts; writable without asking. */
@@ -38,25 +56,36 @@ export interface AgentOptions {
   memory?: ConversationMemory;
   /** Writes summaries of old turns. Without one, code writes short fallback summaries. */
   summarizer?: Summarizer;
+  /** Records the workspace before a turn first changes it (for undo). Returns the snapshot id. */
+  snapshot?: (turn: number) => Promise<void>;
 }
 
 const DEFAULT_PROFILE: ModelProfile = { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "default" };
 
+const PLAN_NOTE =
+  "[Plan mode: you can look around with read-only tools, but you cannot change anything yet. If the request needs changes, look at what you need to, then call propose_plan with the steps and wait for approval. If it needs no changes, just answer.]";
+
+const CHANGE_TOOLS = new Set(["write", "edit"]);
+
 export class Agent {
   readonly memory: ConversationMemory;
   readonly profile: ModelProfile;
+  /** The session's permission mode; change it any time with setMode. */
+  mode: PermissionMode;
   private readFiles = new Map<string, number>();
   private allowedRoots: string[] = [];
   private toolsByName: Map<string, Tool>;
   private monitor: SessionMonitor;
+  private notes: string[] = [];
 
   constructor(private opts: AgentOptions) {
     this.profile = opts.profile ?? DEFAULT_PROFILE;
+    this.mode = opts.mode ?? "ask";
     const system = this.profile.textTools ? `${opts.systemPrompt}\n\n${describeToolsForText(opts.tools)}` : opts.systemPrompt;
     this.memory =
       opts.memory ?? new ConversationMemory({ systemPrompt: system, policy: POLICIES[this.profile.tier], contextWindow: opts.contextWindow ?? 32768 });
     this.memory.setSystemPrompt(system);
-    this.toolsByName = new Map(opts.tools.map((t) => [t.name, t]));
+    this.toolsByName = new Map([...opts.tools, proposePlanTool].map((t) => [t.name, t]));
     this.monitor = new SessionMonitor(this.profile.thresholds);
   }
 
@@ -65,9 +94,24 @@ export class Agent {
     return this.memory.messages;
   }
 
+  setMode(mode: PermissionMode) {
+    this.mode = mode;
+  }
+
+  /** Something the model should know at the start of the next turn (e.g. the person undid its changes). */
+  addNote(note: string) {
+    this.notes.push(note);
+  }
+
   async *run(userText: string, signal?: AbortSignal): AsyncGenerator<AgentEvent> {
     await this.memory.summarizeOld(this.opts.summarizer);
-    this.memory.beginTurn(userText);
+    const notes = this.notes.splice(0).map((n) => `[${n}]`);
+    this.memory.beginTurn(notes.length ? `${notes.join("\n")}\n\n${userText}` : userText);
+    let snapshotTaken = false;
+    const small = this.profile.tier === "small";
+    const plan = new PlanState(small);
+    // Small models always plan first and wait for approval; others plan when the session is in plan mode.
+    let turnMode: PermissionMode = small ? "plan" : this.mode;
     const ctx: ToolContext = {
       cwd: this.opts.cwd,
       readFiles: this.readFiles,
@@ -75,24 +119,31 @@ export class Agent {
       scratchDir: this.opts.scratchDir,
       wrapShell: this.opts.wrapShell,
       ask: this.opts.ask,
+      approvePlan: this.opts.approvePlan,
       memory: this.memory,
+      plan,
       signal,
     };
+    if (turnMode === "plan") yield { type: "mode", mode: "plan", reason: small ? "small models plan first" : "session is in plan mode" };
+
     const textMode = this.profile.textTools;
     let emptyInARow = 0;
+    let remindedUnfinished = false;
     try {
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
+        const tools = this.toolsFor(turnMode);
+        const context = this.memory.context();
+        if (turnMode === "plan") context.push({ role: "system", content: PLAN_NOTE });
         let text = "";
         let thinking = "";
         let calls: ToolCall[] = [];
         let stopReason: StopReason = "end";
         let usage: Usage | undefined;
-        const context = this.memory.context();
         for await (const ev of this.opts.provider.chat({
           model: this.opts.model,
           messages: textMode ? toTextTranscript(context) : context,
-          tools: textMode ? undefined : toSchemas(this.opts.tools),
+          tools: textMode ? undefined : toSchemas(tools),
           contextWindow: this.opts.contextWindow,
           temperature: this.opts.temperature,
           signal,
@@ -132,7 +183,19 @@ export class Agent {
           continue;
         }
         emptyInARow = 0;
-        if (!calls.length) return yield { type: "turn_end", reason: "done" };
+        if (!calls.length) {
+          // One reminder when an approved plan still has open steps; after that the model's answer stands.
+          const open = plan.unfinished();
+          if (open.length && !remindedUnfinished) {
+            remindedUnfinished = true;
+            this.memory.add({
+              role: "user",
+              content: `[These plan steps are not marked done: ${open.map((s) => `"${s.text}"`).join(", ")}. Continue with them, or if you stopped on purpose, say why in your answer.]`,
+            });
+            continue;
+          }
+          return yield { type: "turn_end", reason: "done" };
+        }
 
         for (const call of calls) {
           if (signal?.aborted) {
@@ -141,12 +204,28 @@ export class Agent {
           }
           yield { type: "tool_start", call };
           const started = Date.now();
-          const raw = await this.runTool(call, ctx);
           const tool = this.toolsByName.get(call.name);
+          const changes = !!tool && !tool.readOnly && !(call.name === "bash" && isReadOnlyCommand(String(call.args.command ?? "")));
+          if (changes && !snapshotTaken && this.opts.snapshot) {
+            snapshotTaken = true;
+            await this.opts.snapshot(this.memory.currentTurn).catch(() => undefined); // undo is a convenience; never block work on it
+          }
+          const raw = await this.runTool(call, ctx, turnMode);
           const note = this.monitor.observe(call, raw, tool, !!tool && !tool.readOnly && !raw.isError);
           const result = note ? { ...raw, content: raw.content + note } : raw;
           yield { type: "tool_end", call, result, ms: Date.now() - started };
           this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
+
+          // Track work for the plan's done-means-checked rule.
+          if (!raw.isError && CHANGE_TOOLS.has(call.name)) plan.record("change", String(call.args.path ?? ""));
+          else if (!raw.isError && call.name === "bash" && !isReadOnlyCommand(String(call.args.command ?? ""))) plan.record("run");
+          else plan.record("other");
+
+          if (call.name === "todo" || call.name === "propose_plan") yield { type: "plan", steps: plan.steps.map((s) => ({ ...s })) };
+          if (call.name === "propose_plan" && !raw.isError && turnMode === "plan") {
+            turnMode = this.mode === "plan" ? "ask" : this.mode;
+            yield { type: "mode", mode: turnMode, reason: "plan approved" };
+          }
         }
       }
     } catch (err) {
@@ -155,14 +234,33 @@ export class Agent {
     }
   }
 
-  private async runTool(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
+  /** Plan mode offers only what can look around, plus propose_plan. Other modes offer everything else. */
+  private toolsFor(mode: PermissionMode): Tool[] {
+    if (mode === "plan") return [...this.opts.tools.filter((t) => t.readOnly || t.name === "bash"), proposePlanTool];
+    return this.opts.tools;
+  }
+
+  private async runTool(call: ToolCall, ctx: ToolContext, mode: PermissionMode): Promise<ToolResult> {
     const tool = this.toolsByName.get(call.name);
     if (!tool) {
-      return { content: `There is no tool named "${call.name}". Available tools: ${[...this.toolsByName.keys()].join(", ")}.`, isError: true };
+      return { content: `There is no tool named "${call.name}". Available tools: ${this.toolsFor(mode).map((t) => t.name).join(", ")}.`, isError: true };
     }
     if (call.parseError) return { content: `The arguments for ${call.name} could not be read: ${call.parseError}. Send them again as a JSON object.`, isError: true };
     const checked = validateArgs(tool.parameters, call.args);
     if (checked.error) return { content: checked.error, isError: true };
+    if (mode === "plan" && !allowedInPlan(tool.name, tool.readOnly, checked.args)) {
+      return { content: "Nothing can be changed in plan mode. Call propose_plan with your steps first; once it's approved you can make changes.", isError: true };
+    }
+    if (mode !== "plan" && call.name === "propose_plan") {
+      return { content: "You can already make changes; use todo to track your steps.", isError: true };
+    }
+    const reason = modeApproval(mode, tool.name, tool.readOnly, checked.args);
+    if (reason) {
+      const summary = tool.name === "bash" ? String(checked.args.command) : `${tool.name} ${String(checked.args.path ?? "")}`;
+      if (!(await ctx.ask({ tool: tool.name, summary, reason }))) {
+        return { content: "The person declined this. Ask them how they'd like to proceed, or find another way.", isError: true };
+      }
+    }
     try {
       return await tool.run(checked.args, ctx);
     } catch (err) {
