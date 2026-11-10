@@ -121,9 +121,9 @@ code, pre { font-family: var(--mono); }
 .rail-user { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: #1d4553; color: #dff2f0; font-weight: 700; font-size: 14px; margin-top: 6px; }
 
 .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 16px 16px; }
-.appbar { display: flex; align-items: center; gap: 28px; padding: 14px 4px 14px; min-height: 72px; }
+.appbar { display: flex; align-items: center; gap: 28px; min-width: 0; padding: 14px 4px 14px; min-height: 72px; }
 .appbar h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: 0.01em; }
-.stats { display: flex; gap: 26px; margin: 0; }
+.stats { display: flex; gap: 26px; margin: 0; min-width: 0; overflow: hidden; }
 .stats div { display: grid; gap: 0; }
 .stats dt { font-size: 12px; color: var(--muted); }
 .stats dd { margin: 0; font-size: 20px; font-weight: 650; line-height: 1.2; }
@@ -280,7 +280,7 @@ code, pre { font-family: var(--mono); }
   .cards, .cards.no-details { grid-template-columns: 280px minmax(0, 1fr); }
   .details { position: fixed; right: 12px; top: 12px; bottom: 12px; width: min(320px, calc(100vw - 24px)); z-index: 15; }
   .narrow-only { display: block; }
-  .wide-only { display: none; }
+  .stats .wide-only, .wide-only { display: none; }
 }
 @media (max-width: 860px) {
   .app { grid-template-columns: minmax(0, 1fr); }
