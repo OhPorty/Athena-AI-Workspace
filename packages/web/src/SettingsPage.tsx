@@ -11,10 +11,10 @@ import { ago, modelName } from "./util.ts";
 type Settings = any;
 type Section = "you" | "account" | "models" | "behaviour" | "accounts" | "extensions";
 const SECTIONS: { id: Section; label: string; hint: string; owner?: boolean }[] = [
-  { id: "you", label: "You", hint: "Your defaults" },
+  { id: "you", label: "You", hint: "Model, mode, memory, pages, research" },
   { id: "account", label: "Account & security", hint: "Password, 2FA, devices" },
-  { id: "models", label: "Models & providers", hint: "Models, engines, API keys", owner: true },
-  { id: "behaviour", label: "Behaviour", hint: "Server-wide defaults, search", owner: true },
+  { id: "models", label: "Models & providers", hint: "Helpers, engines, API keys, overrides", owner: true },
+  { id: "behaviour", label: "Server", hint: "Search, research models, start at login", owner: true },
   { id: "accounts", label: "Accounts", hint: "People on this server", owner: true },
   { id: "extensions", label: "Extensions", hint: "MCP, hooks, skills, commands", owner: true },
 ];
@@ -99,7 +99,7 @@ export default function SettingsPage({ models }: { models: string[] }) {
             <div className="settings-body">
               {error && <p className="note error">{error}</p>}
               {note && <p className="note ok">{note}</p>}
-              {section === "you" && <You s={s} models={models} onSaved={load} onError={setError} />}
+              {section === "you" && <You s={s} models={models} onSaved={load} onError={setError} save={server} />}
               {section === "account" && <Account s={s} onError={setError} onNote={setNote} />}
               {section === "models" && <Models s={s} models={models} save={server} />}
               {section === "behaviour" && <Behaviour s={s} models={models} save={server} />}
@@ -166,7 +166,7 @@ function ConfirmPassword({ onCancel, onConfirmed }: { onCancel: () => void; onCo
 
 // ---------- small building blocks ----------
 
-function Row({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+function Row({ label, hint, children, everyone }: { label: string; hint?: ReactNode; children: ReactNode; everyone?: ReactNode }) {
   return (
     <div className="set-row">
       <div className="set-label">
@@ -174,6 +174,12 @@ function Row({ label, hint, children }: { label: string; hint?: ReactNode; child
         {hint && <span className="muted">{hint}</span>}
       </div>
       <div className="set-control">{children}</div>
+      {everyone && (
+        <div className="set-everyone">
+          <span className="muted">Default for everyone</span>
+          {everyone}
+        </div>
+      )}
     </div>
   );
 }
@@ -204,7 +210,7 @@ function ModelPick({ id, value, models, onChange, emptyLabel }: { id: string; va
 /** A choice that may follow the server's default. */
 function TriState({ id, value, fallback, onChange }: { id: string; value: boolean | undefined; fallback: boolean; onChange: (v: boolean | null) => void }) {
   const v = value === undefined ? "default" : value ? "on" : "off";
-  const label = { default: `Server default (${fallback ? "on" : "off"})`, on: "On", off: "Off" };
+  const label = { default: `Default (${fallback ? "on" : "off"})`, on: "On", off: "Off" };
   return (
     <Menu
       id={id}
@@ -220,34 +226,69 @@ function TriState({ id, value, fallback, onChange }: { id: string; value: boolea
 
 // ---------- sections ----------
 
-function You({ s, models, onSaved, onError }: { s: Settings; models: string[]; onSaved: () => void; onError: (m: string) => void }) {
+function You({ s, models, onSaved, onError, save }: { s: Settings; models: string[]; onSaved: () => void; onError: (m: string) => void; save: (p: Record<string, unknown>, done?: string) => Promise<void> }) {
   const p = s.personal ?? {};
   const d = s.defaults;
+  const owner = s.isOwner;
   const set = (patch: Record<string, unknown>) => api.setPersonal(patch).then(onSaved, (e: Error) => onError(e.message));
+  const modeLabel = (m: string) => MODE_LABEL[m as keyof typeof MODE_LABEL] ?? m;
   return (
     <>
-      <p className="muted">Your own choices for new conversations. Anything left on the server default follows the owner's settings.</p>
-      <Row label="Default model" hint={`Server default: ${d.defaultModel ? modelName(d.defaultModel) : "none"}`}>
-        <ModelPick id="p-model" value={p.defaultModel} models={models} emptyLabel="Server default" onChange={(v) => set({ defaultModel: v })} />
+      <p className="muted">
+        Your choices for new conversations. "Default" follows {owner ? "the default for everyone, which you set below each one" : "the server's setting"}.
+      </p>
+      <Row
+        label="Model"
+        hint="New conversations start with it"
+        everyone={owner && <ModelPick id="e-model" value={d.defaultModel} models={models} emptyLabel="None" onChange={(v) => save({ defaultModel: v })} />}
+      >
+        <ModelPick id="p-model" value={p.defaultModel} models={models} emptyLabel={`Default (${d.defaultModel ? modelName(d.defaultModel) : "none"})`} onChange={(v) => set({ defaultModel: v })} />
       </Row>
-      <Row label="Starting permission mode" hint={`Server default: ${MODE_LABEL[d.defaultMode as keyof typeof MODE_LABEL] ?? d.defaultMode}`}>
+      <Row
+        label="Starting permission mode"
+        everyone={
+          owner && (
+            <Menu
+              id="e-mode"
+              label="Default mode for everyone"
+              className="field-menu set-menu"
+              value={d.defaultMode}
+              onChange={(v) => save({ defaultMode: v })}
+              options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m] }))}
+              trigger={<span className="field-value">{modeLabel(d.defaultMode)}</span>}
+            />
+          )
+        }
+      >
         <Menu
           id="p-mode"
           label="Mode"
           className="field-menu set-menu"
           value={p.defaultMode ?? ""}
           onChange={(v) => set({ defaultMode: v || null })}
-          options={[{ value: "", label: "Server default" }, ...MODES.map((m) => ({ value: m, label: MODE_LABEL[m] }))]}
-          trigger={<span className="field-value">{p.defaultMode ? MODE_LABEL[p.defaultMode as keyof typeof MODE_LABEL] : "Server default"}</span>}
+          options={[{ value: "", label: `Default (${modeLabel(d.defaultMode)})` }, ...MODES.map((m) => ({ value: m, label: MODE_LABEL[m] }))]}
+          trigger={<span className="field-value">{p.defaultMode ? modeLabel(p.defaultMode) : `Default (${modeLabel(d.defaultMode)})`}</span>}
         />
       </Row>
-      <Row label="Long-term memory" hint="Athena keeps facts about you and your projects across conversations">
+      <Row
+        label="Long-term memory"
+        hint="Athena keeps facts about you and your projects across conversations"
+        everyone={owner && <Toggle label="Memory for everyone" on={d.longTermMemory} onChange={(v) => save({ longTermMemory: v })} />}
+      >
         <TriState id="p-mem" value={p.longTermMemory} fallback={d.longTermMemory} onChange={(v) => set({ longTermMemory: v })} />
       </Row>
-      <Row label="Pages for long answers" hint="Reviews, comparisons, explanations and reports open as a page">
+      <Row
+        label="Pages for long answers"
+        hint="Reviews, comparisons, explanations and reports open as a page"
+        everyone={owner && <Toggle label="Pages for everyone" on={d.autoPages} onChange={(v) => save({ autoPages: v })} />}
+      >
         <TriState id="p-pages" value={p.autoPages} fallback={d.autoPages} onChange={(v) => set({ autoPages: v })} />
       </Row>
-      <Row label="Research in the background" hint="Off: research is part of the reply. On: the conversation stays free and hears back when it's done">
+      <Row
+        label="Research in the background"
+        hint="Off: research is part of the reply. On: the conversation stays free and hears back when it's done"
+        everyone={owner && <Toggle label="Background research for everyone" on={d.researchInBackground} onChange={(v) => save({ research: { inBackground: v } })} />}
+      >
         <TriState id="p-research" value={p.researchInBackground} fallback={d.researchInBackground} onChange={(v) => set({ researchInBackground: v })} />
       </Row>
     </>
@@ -345,9 +386,6 @@ function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: 
   const [overrides, setOverrides] = useState<[string, any][]>(Object.entries(c.models ?? {}));
   return (
     <>
-      <Row label="Default model" hint="New conversations start with it">
-        <ModelPick id="s-model" value={c.defaultModel} models={models} emptyLabel="None" onChange={(v) => save({ defaultModel: v })} />
-      </Row>
       <Row label="Helper model" hint="Runs subagents; a smaller one is faster">
         <ModelPick id="s-helper" value={c.subagentModel} models={models} emptyLabel="Same as the conversation" onChange={(v) => save({ subagentModel: v })} />
       </Row>
@@ -500,27 +538,7 @@ function Behaviour({ s, models, save }: { s: Settings; models: string[]; save: (
   const [search, setSearch] = useState(c.search?.url ?? "");
   return (
     <>
-      <p className="muted">Defaults for everyone; each person can change their own under You.</p>
-      <Row label="Starting permission mode">
-        <Menu
-          id="s-mode"
-          label="Mode"
-          className="field-menu set-menu"
-          value={c.defaultMode ?? "ask"}
-          onChange={(v) => save({ defaultMode: v })}
-          options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m] }))}
-          trigger={<span className="field-value">{MODE_LABEL[(c.defaultMode ?? "ask") as keyof typeof MODE_LABEL]}</span>}
-        />
-      </Row>
-      <Row label="Long-term memory">
-        <Toggle label="Long-term memory" on={c.longTermMemory !== false} onChange={(v) => save({ longTermMemory: v })} />
-      </Row>
-      <Row label="Pages for long answers">
-        <Toggle label="Pages" on={c.autoPages !== false} onChange={(v) => save({ autoPages: v })} />
-      </Row>
-      <Row label="Research in the background">
-        <Toggle label="Research in background" on={!!c.research?.inBackground} onChange={(v) => save({ research: { inBackground: v } })} />
-      </Row>
+      <p className="muted">Settings for the server itself. Model, mode, memory, pages and research defaults are under You.</p>
       <Row label="Start at login" hint="The server runs as a service: starts at boot, keeps running when you log out. Takes effect the next time `athena serve` runs.">
         <Toggle label="Start at login" on={c.server?.startAtLogin !== false} onChange={(v) => save({ server: { startAtLogin: v } })} />
       </Row>

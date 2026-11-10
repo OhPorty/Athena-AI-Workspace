@@ -654,3 +654,7 @@ code, pre { font-family: var(--mono); }
   .list { bottom: calc(76px + env(safe-area-inset-bottom, 0px)) !important; }
   .composer-wrap { padding-bottom: 10px !important; }
 }
+.set-everyone { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: -4px; }
+.set-everyone > .muted { font-size: 12.5px; }
+.set-everyone > .menu { width: min(320px, 60%); }
+@media (max-width: 700px) { .set-everyone { justify-content: space-between; } .set-everyone > .menu { width: 60%; } }

@@ -123,6 +123,12 @@ async function serve(argv: string[]) {
   process.on("SIGTERM", shutdown);
 }
 
+// Output piped into something that stops reading (athena status | head) isn't an error.
+process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+  if (e.code === "EPIPE") process.exit(0);
+  throw e;
+});
+
 async function main() {
   if (process.argv[2] === "serve") return serve(process.argv.slice(3));
   if (process.argv[2] === "account") {
