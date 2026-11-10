@@ -23,7 +23,8 @@ import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol
 import { HttpError, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
 
 export const TOKEN_PATH = path.join(CONFIG_DIR, "server-token");
-export const DEFAULT_PORT = 8417;
+/** The same port the old Athena used, so bookmarks and proxies keep working. */
+export const DEFAULT_PORT = 9500;
 const COOKIE = "athena_login";
 const DEFAULT_WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
 

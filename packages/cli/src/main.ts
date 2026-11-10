@@ -65,7 +65,8 @@ async function main() {
     return accountCommand(process.argv.slice(3));
   }
   if (process.argv[2] === "stop") {
-    console.log((await stopServer()) ? "Stopped the Athena server." : "The Athena server isn't running.");
+    const cfg = await loadConfig();
+    console.log((await stopServer(cfg.server?.port)) ? "Stopped the Athena server." : "The Athena server isn't running.");
     return;
   }
 
@@ -97,7 +98,7 @@ async function main() {
   const workspace = path.resolve(values.cwd ?? process.cwd());
   const interactive = !values.print && process.stdin.isTTY && process.stdout.isTTY;
 
-  const client = await ensureServer(undefined, () => {
+  const client = await ensureServer(config.server?.port, () => {
     if (interactive) console.log(dim("Starting the Athena server…"));
   });
   let session: SessionDetail;

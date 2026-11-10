@@ -31,7 +31,7 @@ export interface AthenaConfig {
   server?: {
     /** Address to listen on. Default 127.0.0.1 (this computer only); "0.0.0.0" opens it to your network. */
     host?: string;
-    /** Port. Default 8417. */
+    /** Port. Default 9500 (the old Athena's). */
     port?: number;
     /** Set when a reverse proxy sits in front, so the real client address and https are used. */
     trustProxy?: boolean;

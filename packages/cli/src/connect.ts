@@ -23,7 +23,8 @@ async function healthy(port: number): Promise<boolean> {
 
 const PORT = Number(process.env.ATHENA_PORT) || DEFAULT_PORT;
 
-export async function ensureServer(port = PORT, onStarting?: () => void): Promise<AthenaClient> {
+export async function ensureServer(port: number = PORT, onStarting?: () => void): Promise<AthenaClient> {
+  port = Number(process.env.ATHENA_PORT) || port || DEFAULT_PORT;
   if (!(await healthy(port))) {
     onStarting?.();
     await fs.mkdir(CONFIG_DIR, { recursive: true });
@@ -44,7 +45,8 @@ export async function ensureServer(port = PORT, onStarting?: () => void): Promis
   return new AthenaClient(`http://127.0.0.1:${port}`, token);
 }
 
-export async function stopServer(port = PORT): Promise<boolean> {
+export async function stopServer(port: number = PORT): Promise<boolean> {
+  port = Number(process.env.ATHENA_PORT) || port || DEFAULT_PORT;
   if (!(await healthy(port))) return false;
   const token = (await fs.readFile(TOKEN_PATH, "utf8")).trim();
   await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
