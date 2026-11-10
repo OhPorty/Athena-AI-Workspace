@@ -583,3 +583,64 @@ code, pre { font-family: var(--mono); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .link-btn { border: 0; background: none; padding: 0; color: var(--teal); font-size: 13px; cursor: pointer; margin-top: 4px; }
 .link-btn:hover { text-decoration: underline; }
+
+/* Settings */
+.settings-body { flex: 1; overflow-y: auto; padding: 18px clamp(16px, 4vw, 40px) 48px; display: grid; gap: 12px; align-content: start; max-width: 860px; width: 100%; }
+.settings-body h3 { margin: 18px 0 2px; font-size: 15px; }
+.settings-body > p.muted { margin: 0; font-size: 14px; }
+.settings-file { font-size: 12px; overflow-wrap: anywhere; }
+.set-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 16px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.set-label { display: grid; gap: 2px; min-width: 0; }
+.set-label > span:first-child { font-weight: 600; font-size: 14px; }
+.set-label .muted { font-size: 12.5px; }
+.set-control { display: flex; justify-content: flex-end; min-width: 0; }
+.set-control > * { width: 100%; }
+.set-control > .switch { width: auto; }
+.switch { width: 42px; height: 24px; border-radius: 999px; border: 0; background: var(--line); position: relative; padding: 0; cursor: pointer; transition: background 0.15s; flex: none; }
+.switch span { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); transition: transform 0.15s; }
+.switch.on { background: var(--teal); }
+.switch.on span { transform: translateX(18px); }
+.set-card { border: 1px solid var(--line); border-radius: 14px; background: var(--card-2); padding: 12px 14px; display: grid; gap: 8px; min-width: 0; }
+.set-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.set-card-head .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; font-size: 13px; }
+.set-list { display: grid; gap: 8px; }
+.set-form { display: grid; gap: 8px; max-width: 460px; }
+.set-form .btn { justify-self: start; }
+.inline-form { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.inline-form.wrap { flex-wrap: wrap; }
+.inline-form.wrap > .text-input { flex: 1 1 200px; }
+.inline-form .text-input { padding: 7px 12px; min-width: 0; }
+.set-menu { min-width: 0; }
+.override { grid-template-columns: minmax(180px, 2fr) repeat(3, minmax(120px, 1fr)) auto; align-items: center; }
+.key-row { display: grid; gap: 6px; }
+.key-state { font-size: 13px; color: var(--muted); }
+.key-state.set { color: var(--teal); font-weight: 600; }
+.note.ok { color: var(--teal); text-align: left; }
+.note.warn { color: var(--fg); background: var(--gold-soft); border: 1px solid var(--gold); border-radius: 10px; padding: 8px 12px; text-align: left; }
+.settings-body .note.error { text-align: left; }
+.qr { width: 190px; height: 190px; background: #fff; border-radius: 10px; padding: 6px; }
+.qr svg { width: 100%; height: 100%; }
+.secret { font-size: 13px; overflow-wrap: anywhere; }
+.wide-dialog { width: min(820px, 100%); }
+.dialog .actions .spacer { flex: 1; }
+@media (max-width: 700px) {
+  .set-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .set-control { justify-content: flex-start; }
+  .override { grid-template-columns: minmax(0, 1fr); }
+  .inline-form:not(.wrap) { flex-wrap: wrap; }
+}
+.set-control > .switch, .switch { width: 42px; min-width: 42px; }
+.settings-body .btn { white-space: nowrap; }
+.set-card > .btn, .settings-body > .btn, .settings-body > div > .btn { justify-self: start; }
+.settings-body textarea.text-input { min-height: 9em; }
+.set-card textarea.text-input { min-height: 4em; }
+
+/* Phone navigation: the rail's places, at the top of the menu */
+.narrow-nav { display: none; }
+@media (max-width: 860px) {
+  .narrow-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 10px 10px 8px; border-bottom: 1px solid var(--line); }
+  .narrow-nav button { display: grid; justify-items: center; gap: 3px; border: 0; background: transparent; border-radius: 12px; padding: 8px 2px; color: var(--fg); font-size: 11.5px; }
+  .narrow-nav button svg { width: 20px; height: 20px; }
+  .narrow-nav button.on { background: var(--teal-soft); color: var(--teal); font-weight: 600; }
+  .narrow-nav button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+}

@@ -54,6 +54,18 @@ export class AthenaClient {
   setSettings(id: string, update: SettingsUpdate) {
     return this.call<SessionDetail & { applied: boolean }>("PATCH", `/api/sessions/${id}`, update);
   }
+  settings() {
+    return this.call<any>("GET", "/api/settings");
+  }
+  setServerSettings(patch: Record<string, unknown>) {
+    return this.call<{ note?: string }>("PATCH", "/api/settings/server", patch);
+  }
+  setPersonalSettings(patch: Record<string, unknown>) {
+    return this.call<{ personal: Record<string, unknown> }>("PATCH", "/api/settings/personal", patch);
+  }
+  get baseUrl() {
+    return this.url;
+  }
   models() {
     return this.call<{ defaultModel?: string; models: string[] }>("GET", "/api/models");
   }

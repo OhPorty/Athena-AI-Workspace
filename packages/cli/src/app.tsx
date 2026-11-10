@@ -10,6 +10,7 @@ import type { AthenaClient, ClientMessage, PendingQuestion, ServerMessage, Sessi
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { configCommand } from "./config-command.ts";
 import { renderMarkdown } from "./markdown.ts";
 
 const IMAGE_TYPE: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
@@ -38,6 +39,7 @@ const HELP = [
   "Shift+Tab cycles the permission mode · Esc stops a turn · Ctrl+O shows thinking · Ctrl+C twice quits",
   "/model [name]  /think [off|low|medium|high|default]  /ctx [size, e.g. 64k]",
   "/image <file> [message] attaches a picture (paste a path or drag the file in)",
+  "/config [key] [value] changes settings · /settings shows the settings page link",
   "/mode [name]  /undo  /clear  /help  /exit",
 ];
 
@@ -278,6 +280,17 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
       case "/quit":
         exit();
         return true;
+      case "/config": {
+        const r = await configCommand(client, rest.join(" "));
+        add({ kind: "info", text: r.text, tone: r.tone });
+        return true;
+      }
+      case "/settings": {
+        const s = await client.settings().catch(() => undefined);
+        const origin = (s?.server?.server?.publicOrigin as string | undefined)?.replace(/\/$/, "") ?? client.baseUrl;
+        add({ kind: "info", text: `Settings: ${origin}/settings\n(or change them here with /config)`, tone: "dim" });
+        return true;
+      }
       case "/help": {
         const custom = session.commands.length ? `\nCustom commands: ${session.commands.map((c) => `/${c.name} (${c.description})`).join(" · ")}` : "";
         add({ kind: "info", text: HELP.join("\n") + custom, tone: "dim" });

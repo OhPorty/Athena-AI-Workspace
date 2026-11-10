@@ -41,7 +41,12 @@ const fake: Provider = {
   },
 };
 
+// A demo config file, so the settings page never shows (or changes) the real one.
+const configPath = path.join(dir, "config.json");
+writeFileSync(configPath, JSON.stringify({ defaultModel: "ollama:qwen3.5:4b", subagentModel: "ollama:hf.co/XHToken/Spark-X2.6-1.7B-GGUF:Q4_K_M", search: { url: "http://192.168.1.125:4444/api" }, providers: { anthropic: { type: "anthropic", apiKey: "sk-ant-demo-7f3a" }, strata: { type: "openai-compat", baseUrl: "http://192.168.1.20:8080/v1" } }, mcpServers: { github: { command: "npx", args: ["-y", "github-mcp"], env: { GITHUB_TOKEN: "ghp_demo" } } }, hooks: { after_tool: [{ match: "write|edit", command: "npx prettier --write ." }] } }));
 const server = await startServer({
+  configPath,
+  userDir: dir,
   config: { providers: { ollama: { type: "ollama" } }, defaultModel: "ollama:qwen3.5:4b" },
   port: 0,
   token: "dev",

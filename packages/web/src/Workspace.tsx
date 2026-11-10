@@ -9,7 +9,7 @@ import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
 import { MemoryPage } from "./MemoryPage.tsx";
 import { Tasks } from "./Tasks.tsx";
-import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, NotesIcon, ResearchIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, NotesIcon, ResearchIcon, SettingsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
 
 type Theme = "system" | "light" | "dark";
 
@@ -31,7 +31,7 @@ export function applyTheme(t: Theme) {
 }
 
 const sessionFromPath = () => location.pathname.match(/^\/s\/([\w-]+)/)?.[1];
-type Page = "tasks" | "memory" | "notes" | "research";
+type Page = "tasks" | "memory" | "notes" | "research" | "settings";
 const pageFromPath = (): Page | undefined =>
   location.pathname === "/tasks"
     ? "tasks"
@@ -41,10 +41,13 @@ const pageFromPath = (): Page | undefined =>
         ? "notes"
         : location.pathname.startsWith("/research")
           ? "research"
-          : undefined;
+          : location.pathname.startsWith("/settings")
+            ? "settings"
+            : undefined;
 // The notes editor is big; it loads when the Notes page opens.
 const NotesPage = lazy(() => import("./NotesPage.tsx"));
 const ResearchPage = lazy(() => import("./ResearchPage.tsx"));
+const SettingsPage = lazy(() => import("./SettingsPage.tsx"));
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [models, setModels] = useState<{ defaultModel?: string; models?: string[] }>({});
@@ -128,6 +131,9 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
           <PanelIcon />
         </button>
         <span className="rail-spacer" />
+        <button className={`rail-btn ${page === "settings" ? "active" : ""}`} aria-label="Settings" title="Settings" onClick={() => goPage("settings")}>
+          <SettingsIcon />
+        </button>
         <button className="rail-btn" onClick={cycleTheme} aria-label={`Theme: ${theme}`} title={`Theme: ${theme}`}>
           {theme === "light" ? <SunIcon /> : theme === "dark" ? <MoonIcon /> : <SystemIcon />}
         </button>
@@ -169,9 +175,37 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
           </dl>
         </header>
 
-        <div className={`cards ${detailsOpen && current ? "" : "no-details"} ${page === "notes" || page === "research" ? "notes-mode" : ""}`}>
+        <div className={`cards ${detailsOpen && current ? "" : "no-details"} ${page === "notes" || page === "research" || page === "settings" ? "notes-mode" : ""}`}>
           {listOpen && <div className="scrim" onClick={() => setListOpen(false)} />}
           <aside className={`card list ${listOpen ? "open" : ""}`} aria-label="Conversations">
+            {/* On phones the rail is hidden, so its places live at the top of this menu. */}
+            <nav className="mobile-nav narrow-nav" aria-label="Pages">
+              {(
+                [
+                  [undefined, "Chats", <ChatsIcon key="i" />],
+                  ["tasks", "Tasks", <ClockIcon key="i" />],
+                  ["research", "Research", <ResearchIcon key="i" />],
+                  ["notes", "Notes", <NotesIcon key="i" />],
+                  ["memory", "Memory", <MemoryIcon key="i" />],
+                  ["settings", "Settings", <SettingsIcon key="i" />],
+                ] as [Page | undefined, string, React.ReactNode][]
+              ).map(([p, label, icon]) => (
+                <button key={label} className={page === p && (p || !current) ? "on" : ""} onClick={() => (p ? goPage(p) : go(undefined))}>
+                  {icon}
+                  <span>{label}</span>
+                </button>
+              ))}
+              <button onClick={cycleTheme}>
+                {theme === "light" ? <SunIcon /> : theme === "dark" ? <MoonIcon /> : <SystemIcon />}
+                <span>{theme === "system" ? "Auto" : theme === "light" ? "Light" : "Dark"}</span>
+              </button>
+              {me.via === "cookie" && (
+                <button onClick={onLogout}>
+                  <LogoutIcon />
+                  <span>Log out</span>
+                </button>
+              )}
+            </nav>
             <div className="card-head">
               <h2>Conversations</h2>
               <button className="btn small primary" onClick={() => setCreating(true)}>
@@ -199,6 +233,10 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
           {page === "tasks" ? (
             <Tasks recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)} models={models.models ?? []} onOpen={go} />
+          ) : page === "settings" ? (
+            <Suspense fallback={<main className="card chat" />}>
+              <SettingsPage models={models.models ?? []} />
+            </Suspense>
           ) : page === "research" ? (
             <Suspense fallback={<main className="card chat" />}>
               <ResearchPage models={models.models ?? []} defaultModel={models.defaultModel} />
