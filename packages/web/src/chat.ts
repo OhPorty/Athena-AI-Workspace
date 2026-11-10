@@ -1,0 +1,139 @@
+// The conversation as the page shows it: a list of blocks built from the
+// saved history, then extended by live events as a turn runs.
+
+import type { AgentEvent, Message, PlanStep } from "@athena/core";
+
+export type Block =
+  | { k: "user"; id: string; text: string }
+  | { k: "assistant"; id: string; text: string; live?: boolean }
+  | { k: "thinking"; id: string; text: string; live?: boolean }
+  | { k: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean }
+  | { k: "note"; id: string; text: string; tone?: "error" | "dim" };
+
+let n = 0;
+const uid = () => `b${++n}`;
+
+/** Messages Athena adds for the model's sake ("[Your last reply was empty…]") show as small notes. */
+function isInternal(text: string): boolean {
+  return /^\[[^\]]*\]$/s.test(text.trim()) || text.startsWith("[A hook asked you to continue");
+}
+
+export function fromHistory(messages: Message[]): Block[] {
+  const out: Block[] = [];
+  const tools = new Map<string, Extract<Block, { k: "tool" }>>();
+  for (const m of messages) {
+    if (m.role === "system") continue;
+    if (m.role === "user") {
+      if (isInternal(m.content)) continue;
+      out.push({ k: "user", id: uid(), text: m.content.replace(/^(\[[^\]\n]*\]\n)+\n?/, "") });
+    } else if (m.role === "assistant") {
+      if (m.thinking) out.push({ k: "thinking", id: uid(), text: m.thinking });
+      if (m.content.trim()) out.push({ k: "assistant", id: uid(), text: m.content });
+      for (const c of m.toolCalls ?? []) {
+        const b: Extract<Block, { k: "tool" }> = { k: "tool", id: c.id, name: c.name, args: c.args, running: false };
+        tools.set(c.id, b);
+        out.push(b);
+      }
+    } else if (m.role === "tool") {
+      const b = tools.get(m.toolCallId);
+      if (b) {
+        b.result = m.content;
+        b.error = m.isError;
+      }
+    }
+  }
+  return out;
+}
+
+export interface LiveState {
+  blocks: Block[];
+  busy: boolean;
+  contextUsed: number;
+  plan: PlanStep[];
+  helper?: { description: string; kind: string; calls: number; current?: string };
+}
+
+export type Action =
+  | { type: "reset"; blocks: Block[]; busy: boolean }
+  | { type: "user"; text: string }
+  | { type: "event"; event: AgentEvent }
+  | { type: "turn_start" }
+  | { type: "note"; text: string; tone?: "error" | "dim" }
+  | { type: "plan"; steps: PlanStep[] }
+  | { type: "helper"; description: string; kind: string; event: AgentEvent };
+
+function closeLive(blocks: Block[]): Block[] {
+  const last = blocks.at(-1);
+  if (last && (last.k === "assistant" || last.k === "thinking") && last.live) return [...blocks.slice(0, -1), { ...last, live: false }];
+  return blocks;
+}
+
+export function reduce(s: LiveState, a: Action): LiveState {
+  switch (a.type) {
+    case "reset":
+      return { ...s, blocks: a.blocks, busy: a.busy, plan: [], helper: undefined };
+    case "user":
+      return { ...s, blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text }] };
+    case "turn_start":
+      return { ...s, busy: true, plan: [] };
+    case "note":
+      return { ...s, blocks: [...closeLive(s.blocks), { k: "note", id: uid(), text: a.text, tone: a.tone }] };
+    case "plan":
+      return { ...s, plan: a.steps };
+    case "helper": {
+      if (a.event.type === "turn_end") return { ...s, helper: undefined };
+      const h = s.helper;
+      return {
+        ...s,
+        helper: {
+          description: a.description,
+          kind: a.kind,
+          calls: (h?.calls ?? 0) + (a.event.type === "tool_end" ? 1 : 0),
+          current: a.event.type === "tool_start" ? a.event.call.name : h?.current,
+        },
+      };
+    }
+    case "event":
+      return applyEvent(s, a.event);
+  }
+}
+
+function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
+  const blocks = s.blocks;
+  const last = blocks.at(-1);
+  switch (ev.type) {
+    case "text":
+      if (last?.k === "assistant" && last.live) return { ...s, blocks: [...blocks.slice(0, -1), { ...last, text: last.text + ev.text }] };
+      return { ...s, blocks: [...closeLive(blocks), { k: "assistant", id: uid(), text: ev.text, live: true }] };
+    case "thinking":
+      if (last?.k === "thinking" && last.live) return { ...s, blocks: [...blocks.slice(0, -1), { ...last, text: last.text + ev.text }] };
+      return { ...s, blocks: [...closeLive(blocks), { k: "thinking", id: uid(), text: ev.text, live: true }] };
+    case "tool_start":
+      return { ...s, blocks: [...closeLive(blocks), { k: "tool", id: ev.call.id, name: ev.call.name, args: ev.call.args, running: true }] };
+    case "tool_end":
+      return {
+        ...s,
+        blocks: blocks.map((b) => (b.k === "tool" && b.id === ev.call.id ? { ...b, running: false, result: ev.result.content, error: ev.result.isError } : b)),
+      };
+    case "notice":
+      return { ...s, blocks: [...closeLive(blocks), { k: "note", id: uid(), text: ev.text, tone: "dim" }] };
+    case "mode":
+      return { ...s, blocks: [...closeLive(blocks), { k: "note", id: uid(), text: `Mode: ${ev.mode} (${ev.reason})`, tone: "dim" }] };
+    case "plan":
+      return { ...s, plan: ev.steps };
+    case "round_end":
+      return { ...s, blocks: closeLive(blocks), contextUsed: ev.usage?.inputTokens ? ev.usage.inputTokens + (ev.usage.outputTokens ?? 0) : s.contextUsed };
+    case "turn_end": {
+      const extra: Block[] = [];
+      if (ev.reason === "aborted") extra.push({ k: "note", id: uid(), text: "Stopped.", tone: "dim" });
+      if (ev.reason === "error") extra.push({ k: "note", id: uid(), text: `Error: ${ev.error}`, tone: "error" });
+      return { ...s, busy: false, helper: undefined, blocks: [...closeLive(blocks).map((b) => (b.k === "tool" && b.running ? { ...b, running: false } : b)), ...extra] };
+    }
+  }
+}
+
+/** The one argument worth showing for a tool call. */
+export function mainArg(args: Record<string, unknown>): string {
+  const v = args.command ?? args.path ?? args.pattern ?? args.query ?? args.id ?? args.description ?? args.summary ?? Object.values(args)[0];
+  return typeof v === "string" ? v.replace(/\s+/g, " ") : v === undefined ? "" : JSON.stringify(v);
+}

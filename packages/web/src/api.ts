@@ -1,0 +1,82 @@
+// Talking to the Athena server from the browser. Logins use an HttpOnly
+// cookie; every change carries x-athena-csrf, which other sites can't send.
+
+import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
+import type { PermissionMode } from "@athena/core";
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly body: Record<string, unknown> = {},
+  ) {
+    super(message);
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: { "content-type": "application/json", ...(method !== "GET" ? { "x-athena-csrf": "1" } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new ApiError(data.error ?? `${res.status} ${res.statusText}`, res.status, data as Record<string, unknown>);
+  return data;
+}
+
+export interface Me {
+  account: { username: string; role: string };
+  via: "cookie" | "token";
+}
+
+export interface Folder {
+  path: string;
+  parent: string | null;
+  home: string;
+  dirs: { name: string; path: string }[];
+}
+
+export const api = {
+  me: () => call<Me>("GET", "/api/me"),
+  login: (username: string, password: string, code: string) => call<Me>("POST", "/api/login", { username, password, code }),
+  logout: () => call<{ ok: boolean }>("POST", "/api/logout"),
+  sessions: () => call<{ sessions: SessionSummary[] }>("GET", "/api/sessions"),
+  session: (id: string) => call<SessionDetail>("GET", `/api/sessions/${id}`),
+  open: (body: CreateSessionBody) => call<SessionDetail>("POST", "/api/sessions", body),
+  setMode: (id: string, mode: PermissionMode) => call<SessionSummary>("PATCH", `/api/sessions/${id}`, { mode }),
+  undo: (id: string) => call<{ undone: boolean; turn?: number; restored?: string[]; removed?: string[] }>("POST", `/api/sessions/${id}/undo`),
+  models: () => call<{ defaultModel?: string; subagentModel?: string; models: string[] }>("GET", "/api/models"),
+  folders: (path?: string) => call<Folder>("GET", `/api/fs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+};
+
+/** The session's live stream, reconnecting if the connection drops. */
+export function connect(id: string, onMessage: (m: ServerMessage) => void, onState: (open: boolean) => void): { send: (m: ClientMessage) => void; close: () => void } {
+  let ws: WebSocket | undefined;
+  let closed = false;
+  let retry = 500;
+  const queue: ClientMessage[] = [];
+  const open = () => {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/api/sessions/${id}/stream`);
+    ws.onopen = () => {
+      retry = 500;
+      onState(true);
+      for (const m of queue.splice(0)) ws!.send(JSON.stringify(m));
+    };
+    ws.onmessage = (e) => onMessage(JSON.parse(String(e.data)) as ServerMessage);
+    ws.onclose = () => {
+      onState(false);
+      if (!closed) setTimeout(open, (retry = Math.min(retry * 2, 8000)));
+    };
+  };
+  open();
+  return {
+    send: (m) => (ws?.readyState === WebSocket.OPEN ? ws.send(JSON.stringify(m)) : queue.push(m)),
+    close: () => {
+      closed = true;
+      ws?.close();
+    },
+  };
+}

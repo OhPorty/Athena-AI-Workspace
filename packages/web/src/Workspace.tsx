@@ -1,0 +1,510 @@
+import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { PermissionMode } from "@athena/core";
+import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
+import { api, ApiError, connect, type Folder, type Me } from "./api.ts";
+import { Composer, MODES, MODE_LABEL, Question, Thread } from "./Chat.tsx";
+import { fromHistory, reduce, type LiveState } from "./chat.ts";
+import { AthenaMark, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+
+type Theme = "system" | "light" | "dark";
+
+function readTheme(): Theme {
+  try {
+    return (localStorage.getItem("athena-theme") as Theme) || "system";
+  } catch {
+    return "system";
+  }
+}
+export function applyTheme(t: Theme) {
+  if (t === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", t);
+  try {
+    localStorage.setItem("athena-theme", t);
+  } catch {
+    /* private window */
+  }
+}
+
+const sessionFromPath = () => location.pathname.match(/^\/s\/([\w-]+)/)?.[1];
+const base = (p: string) => p.split("/").filter(Boolean).at(-1) ?? p;
+
+export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [current, setCurrent] = useState<string | undefined>(sessionFromPath());
+  const [creating, setCreating] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(readTheme());
+
+  const refresh = useCallback(() => api.sessions().then((r) => setSessions(r.sessions)).catch(() => undefined), []);
+  useEffect(() => {
+    void refresh();
+    const t = setInterval(refresh, 15_000);
+    return () => clearInterval(t);
+  }, [refresh]);
+  useEffect(() => {
+    const onPop = () => setCurrent(sessionFromPath());
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
+  }, []);
+
+  const go = (id: string | undefined) => {
+    history.pushState(null, "", id ? `/s/${id}` : "/");
+    setCurrent(id);
+    setSidebarOpen(false);
+  };
+
+  const groups = useMemo(() => {
+    const map = new Map<string, SessionSummary[]>();
+    for (const s of sessions) map.set(s.workspace, [...(map.get(s.workspace) ?? []), s]);
+    return [...map.entries()];
+  }, [sessions]);
+
+  const cycleTheme = () => {
+    const next: Theme = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
+    setTheme(next);
+    applyTheme(next);
+  };
+
+  return (
+    <div className="shell">
+      {(sidebarOpen || panelOpen) && <div className="scrim" onClick={() => (setSidebarOpen(false), setPanelOpen(false))} />}
+      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`} aria-label="Conversations">
+        <header>
+          <span className="brand">
+            <AthenaMark /> Athena
+          </span>
+        </header>
+        <button className="btn new" onClick={() => setCreating(true)}>
+          <PlusIcon /> New conversation
+        </button>
+        <nav>
+          {groups.length === 0 && <p className="muted" style={{ padding: "0 8px", fontSize: 14 }}>No conversations yet.</p>}
+          {groups.map(([ws, list]) => (
+            <div className="ws-group" key={ws}>
+              <h3 title={ws}>{base(ws)}</h3>
+              {list.map((s) => (
+                <button key={s.id} className={`session-link ${s.id === current ? "active" : ""}`} onClick={() => go(s.id)}>
+                  {s.busy && <span className="dot" aria-label="working" />}
+                  <span className="title">{s.title || "New conversation"}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <footer>
+          <span className="muted">{me.account.username}</span>
+          <span>
+            <button className="icon-btn" onClick={cycleTheme} aria-label={`Theme: ${theme}`} title={`Theme: ${theme}`}>
+              {theme === "light" ? <SunIcon /> : theme === "dark" ? <MoonIcon /> : <SystemIcon />}
+            </button>
+            {me.via === "cookie" && (
+              <button className="btn ghost" onClick={onLogout}>
+                Log out
+              </button>
+            )}
+          </span>
+        </footer>
+      </aside>
+
+      {current ? (
+        <Session key={current} id={current} onMenu={() => setSidebarOpen(true)} panelOpen={panelOpen} setPanelOpen={setPanelOpen} onChanged={refresh} />
+      ) : (
+        <main className="main">
+          <div className="topbar">
+            <button className="icon-btn only-narrow" onClick={() => setSidebarOpen(true)} aria-label="Conversations">
+              <MenuIcon />
+            </button>
+            <span className="title">Athena</span>
+          </div>
+          <div className="empty">
+            <div className="welcome">
+              <AthenaMark className="hero" />
+              <h2>Good to see you{me.account.username ? `, ${me.account.username}` : ""}</h2>
+              <p>Pick a project folder and Athena will get to work in it: building, fixing, explaining.</p>
+              <button className="btn primary" onClick={() => setCreating(true)}>
+                Start a conversation
+              </button>
+            </div>
+          </div>
+        </main>
+      )}
+
+      {creating && (
+        <NewSession
+          recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)}
+          onClose={() => setCreating(false)}
+          onCreated={(s) => {
+            setCreating(false);
+            void refresh();
+            go(s.id);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Session({
+  id,
+  onMenu,
+  panelOpen,
+  setPanelOpen,
+  onChanged,
+}: {
+  id: string;
+  onMenu: () => void;
+  panelOpen: boolean;
+  setPanelOpen: (open: boolean) => void;
+  onChanged: () => void;
+}) {
+  const [detail, setDetail] = useState<SessionDetail>();
+  const [error, setError] = useState("");
+  const [state, dispatch] = useReducer(reduce, { blocks: [], busy: false, contextUsed: 0, plan: [] } as LiveState);
+  const [mode, setMode] = useState<PermissionMode>("ask");
+  const [question, setQuestion] = useState<PendingQuestion>();
+  const [online, setOnline] = useState(true);
+  const [started, setStarted] = useState(0);
+  const [, tick] = useState(0);
+  const stream = useRef<ReturnType<typeof connect> | undefined>(undefined);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .session(id)
+      .then((d) => {
+        if (!alive) return;
+        setDetail(d);
+        setMode(d.mode);
+        setQuestion(d.pending[0]);
+        dispatch({ type: "reset", blocks: fromHistory(d.messages), busy: d.busy });
+      })
+      .catch((e: ApiError) => setError(e.message));
+    const onMessage = (m: ServerMessage) => {
+      switch (m.type) {
+        case "hello":
+          setMode(m.session.mode);
+          setQuestion(m.pending[0]);
+          break;
+        case "turn_start":
+          dispatch({ type: "turn_start" });
+          setStarted(Date.now());
+          // The first message names the conversation.
+          setDetail((d) => (d && !d.title ? { ...d, title: m.text.slice(0, 80) } : d));
+          onChanged();
+          break;
+        case "event":
+          dispatch({ type: "event", event: m.event });
+          if (m.event.type === "turn_end") onChanged();
+          break;
+        case "question":
+          setQuestion(m.question);
+          break;
+        case "question_closed":
+          setQuestion((q) => (q?.id === m.id ? undefined : q));
+          break;
+        case "mode":
+          setMode(m.mode);
+          break;
+        case "plan":
+          dispatch({ type: "plan", steps: m.steps });
+          break;
+        case "subagent":
+          dispatch({ type: "helper", description: m.description, kind: m.kind, event: m.event });
+          break;
+        case "error":
+          dispatch({ type: "note", text: m.message, tone: "error" });
+          break;
+      }
+    };
+    stream.current = connect(id, onMessage, setOnline);
+    return () => {
+      alive = false;
+      stream.current?.close();
+    };
+  }, [id, onChanged]);
+
+  // Keep the newest output in view unless the reader scrolled up.
+  useEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [state.blocks, question]);
+  useEffect(() => {
+    if (!state.busy) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [state.busy]);
+
+  const send = (text: string) => {
+    stick.current = true;
+    dispatch({ type: "user", text });
+    stream.current?.send({ type: "prompt", text });
+  };
+  const changeMode = (m: PermissionMode) => {
+    setMode(m);
+    api.setMode(id, m).catch((e: ApiError) => dispatch({ type: "note", text: `Couldn't change the mode: ${e.message}`, tone: "error" }));
+  };
+  const undo = async () => {
+    try {
+      const r = await api.undo(id);
+      dispatch({
+        type: "note",
+        text: r.undone ? `Undid the changes from request ${r.turn}${r.restored?.length ? ` · restored ${r.restored.join(", ")}` : ""}${r.removed?.length ? ` · removed ${r.removed.join(", ")}` : ""}` : "Nothing to undo.",
+        tone: "dim",
+      });
+    } catch (e) {
+      dispatch({ type: "note", text: `Undo failed: ${(e as Error).message}`, tone: "error" });
+    }
+  };
+
+  if (error) {
+    return (
+      <main className="main">
+        <div className="empty">
+          <div>
+            <h2>Can't open this conversation</h2>
+            <p>{error}</p>
+          </div>
+        </div>
+      </main>
+    );
+  }
+  const pct = detail?.contextWindow ? Math.min(100, Math.round((state.contextUsed / detail.contextWindow) * 100)) : 0;
+
+  return (
+    <>
+      <main className="main">
+        <div className="topbar">
+          <button className="icon-btn only-narrow" onClick={onMenu} aria-label="Conversations">
+            <MenuIcon />
+          </button>
+          <span className="title">{detail?.title || "New conversation"}</span>
+          {!online && <span className="pill warn">Reconnecting…</span>}
+          {detail && (
+            <span className="pill" title={`${detail.model} · ${detail.tier} model (${detail.tierWhy})`}>
+              {detail.model.replace(/^[^:]+:/, "").replace(/^hf\.co\/[^/]+\//, "")}
+              <span className="ring" style={{ ["--pct" as string]: `${pct}` }} aria-label={`context ${pct}% used`} />
+            </span>
+          )}
+          <button className="icon-btn" onClick={() => setPanelOpen(!panelOpen)} aria-label="Details">
+            <PanelIcon />
+          </button>
+        </div>
+        <div
+          className="conversation"
+          ref={scroller}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          }}
+        >
+          {state.blocks.length === 0 && !state.busy ? (
+            <div className="empty">
+              <div className="welcome">
+                <AthenaMark className="hero" />
+                <h2>What are we working on?</h2>
+                <p>
+                  In <span className="folder-path">{detail?.workspace.split("/").filter(Boolean).at(-1)}</span>. Athena can read and change files here, run commands and check its work.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <Thread blocks={state.blocks} />
+          )}
+        </div>
+        <div className="composer-wrap">
+          {question && (
+            <Question
+              q={question}
+              onAnswer={(allow) => stream.current?.send({ type: "answer", id: question.id, allow })}
+              onPlan={(approved, feedback) => stream.current?.send({ type: "plan_answer", id: question.id, approved, feedback })}
+            />
+          )}
+          <Composer busy={state.busy} mode={mode} onSend={send} onStop={() => stream.current?.send({ type: "stop" })} onMode={changeMode} disabled={!detail} autoFocus />
+          <div className="status">{state.busy ? `Working for ${Math.floor((Date.now() - (started || Date.now())) / 1000)}s · Esc stops` : "\u00a0"}</div>
+        </div>
+      </main>
+      <aside className={`panel ${panelOpen ? "open" : ""}`} aria-label="Details">
+        {detail && (
+          <section>
+            <h3>Session</h3>
+            <dl>
+              <dt>Model</dt>
+              <dd>{detail.model.replace(/^[^:]+:/, "")}</dd>
+              <dt>Size</dt>
+              <dd>
+                {detail.tier} <span className="muted">({detail.tierWhy})</span>
+              </dd>
+              <dt>Workspace</dt>
+              <dd className="folder-path">{detail.workspace}</dd>
+              <dt>Mode</dt>
+              <dd>{MODE_LABEL[mode]}</dd>
+              <dt>Context</dt>
+              <dd>
+                {pct}% of {Math.round(detail.contextWindow / 1024)}k
+                <div className="meter">
+                  <div style={{ width: `${pct}%` }} />
+                </div>
+              </dd>
+            </dl>
+          </section>
+        )}
+        {state.plan.length > 0 && (
+          <section>
+            <h3>Plan</h3>
+            <ul className="steps">
+              {state.plan.map((s, i) => (
+                <li key={i} className={s.status}>
+                  <span className="check">{s.status === "done" ? "✓" : s.status === "in_progress" ? "▸" : "○"}</span>
+                  <span className={s.status === "done" ? "done" : ""}>{s.text}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {state.helper && (
+          <section>
+            <h3>Helper</h3>
+            <div className="helper">
+              <strong>{state.helper.description}</strong> <span className="muted">({state.helper.kind})</span>
+              <div className="muted">
+                {state.helper.calls} tool calls{state.helper.current ? ` · ${state.helper.current}` : ""}
+              </div>
+            </div>
+          </section>
+        )}
+        <section>
+          <h3>Actions</h3>
+          <button className="btn" onClick={undo} disabled={state.busy}>
+            <UndoIcon /> Undo last changes
+          </button>
+        </section>
+        {detail?.mcp.length ? (
+          <section>
+            <h3>MCP servers</h3>
+            <dl>
+              {detail.mcp.map((m) => (
+                <Fragment key={m.name}>
+                  <dt>{m.name}</dt>
+                  <dd>{m.ok ? `${m.tools} tools` : `not connected: ${m.error}`}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          </section>
+        ) : null}
+      </aside>
+    </>
+  );
+}
+
+function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose: () => void; onCreated: (s: SessionDetail) => void }) {
+  const [folder, setFolder] = useState<Folder>();
+  const [workspace, setWorkspace] = useState(recent[0] ?? "");
+  const [models, setModels] = useState<string[]>([]);
+  const [model, setModel] = useState("");
+  const [mode, setMode] = useState<PermissionMode>("ask");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const browse = (p?: string) =>
+    api
+      .folders(p)
+      .then((f) => {
+        setFolder(f);
+        setWorkspace(f.path);
+      })
+      .catch((e: ApiError) => setError(e.message));
+
+  useEffect(() => {
+    api
+      .models()
+      .then((m) => {
+        setModels(m.models);
+        setModel(m.defaultModel ?? m.models[0] ?? "");
+      })
+      .catch(() => undefined);
+    if (!recent.length) void browse();
+  }, []);
+
+  const create = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      onCreated(await api.open({ workspace, model: model || undefined, mode }));
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="dialog" role="dialog" aria-label="New conversation" onClick={(e) => e.stopPropagation()}>
+        <h2>New conversation</h2>
+        {recent.length > 0 && (
+          <div>
+            <div className="muted" style={{ fontSize: 13, marginBottom: 6 }}>
+              Recent workspaces
+            </div>
+            <div className="recent">
+              {recent.map((r) => (
+                <button key={r} onClick={() => (setWorkspace(r), setFolder(undefined))} title={r} style={r === workspace ? { borderColor: "var(--teal)" } : undefined}>
+                  {base(r)}
+                </button>
+              ))}
+              <button onClick={() => browse(workspace || undefined)}>Browse…</button>
+            </div>
+          </div>
+        )}
+        <div>
+          <div className="muted" style={{ fontSize: 13 }}>
+            Workspace
+          </div>
+          <div className="folder-path">{workspace || "Choose a folder"}</div>
+        </div>
+        {folder && (
+          <div className="folder-list">
+            {folder.parent && <button onClick={() => browse(folder.parent!)}>↑ Up</button>}
+            {folder.dirs.map((d) => (
+              <button key={d.path} onClick={() => browse(d.path)}>
+                {d.name}
+              </button>
+            ))}
+            {folder.dirs.length === 0 && <div className="muted" style={{ padding: 10, fontSize: 14 }}>No folders inside.</div>}
+          </div>
+        )}
+        <label>
+          Model
+          <select id="model" value={model} onChange={(e) => setModel(e.target.value)}>
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m.replace(/^ollama:/, "")}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Permission mode
+          <select id="mode" value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
+            {MODES.map((m) => (
+              <option key={m} value={m}>
+                {MODE_LABEL[m]}
+              </option>
+            ))}
+          </select>
+        </label>
+        {error && <p className="note error">{error}</p>}
+        <div className="actions">
+          <button className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={create} disabled={!workspace || busy}>
+            {busy ? "Starting…" : "Start"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
