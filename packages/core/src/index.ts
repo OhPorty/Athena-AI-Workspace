@@ -16,3 +16,4 @@ export { makeTaskTool, SUBAGENT_PROMPT, type SubagentKind, type SubagentRun, typ
 export { loadSkills, loadCommands, expandCommand, parseFrontMatter, type Skill, type SlashCommand } from "./extensions/skills.ts";
 export { Hooks, type HooksConfig, type HookSpec, type HookEvent } from "./extensions/hooks.ts";
 export { mcpTools, closeMcp, type McpServerConfig, type McpStatus } from "./extensions/mcp.ts";
+export { makeWebTools, fetchPage, htmlToMarkdown, isLocalAddress, type WebOptions } from "./tools/web.ts";

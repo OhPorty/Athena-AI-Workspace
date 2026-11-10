@@ -38,6 +38,12 @@ export function describeTool(name: string, args: Record<string, unknown>): ToolW
       return { done: "Looked for files", doing: "Looking for files", ask: "look for files", detail: short(args.pattern) };
     case "grep":
       return { done: "Searched the code", doing: "Searching the code", ask: "search the code", detail: short(args.pattern) };
+    case "web_search":
+      return { done: `Searched the web for "${short(args.query, 50)}"`, doing: `Searching the web for "${short(args.query, 50)}"`, ask: "search the web" };
+    case "web_fetch": {
+      const host = typeof args.url === "string" ? args.url.replace(/^https?:\/\//, "").split("/")[0] : "a page";
+      return { done: `Read ${host}`, doing: `Reading ${host}`, ask: `read ${host}`, detail: short(args.url, 70) };
+    }
     case "recall":
       return { done: "Looked back in the conversation", doing: "Looking back in the conversation", ask: "look back in the conversation" };
     case "todo":
@@ -70,10 +76,14 @@ export function summarizeActivity(tools: { name: string; args: Record<string, un
   if (searches) parts.push(searches === 1 ? "searched once" : `searched ${searches} times`);
   const commands = count(["bash"]);
   if (commands) parts.push(commands === 1 ? "ran a command" : `ran ${commands} commands`);
+  const searches2 = count(["web_search"]);
+  if (searches2) parts.push(searches2 === 1 ? "searched the web" : `searched the web ${searches2} times`);
+  const pages = count(["web_fetch"]);
+  if (pages) parts.push(pages === 1 ? "read a web page" : `read ${pages} web pages`);
   const helpers = count(["task"]);
   if (helpers) parts.push(helpers === 1 ? "asked a helper" : `asked ${helpers} helpers`);
   // Anything not described above (recall, skills, MCP tools, ...), excluding plan bookkeeping.
-  const described = count(["read", "write", "edit", "glob", "grep", "bash", "task", "todo", "propose_plan"]);
+  const described = count(["read", "write", "edit", "glob", "grep", "bash", "task", "todo", "propose_plan", "web_search", "web_fetch"]);
   const leftover = tools.length - described;
   if (leftover > 0) parts.push(leftover === 1 ? "one more step" : `${leftover} more steps`);
   if (!parts.length) return count(["todo", "propose_plan"]) ? "Updated the plan" : "Worked on it";

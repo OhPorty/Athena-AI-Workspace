@@ -19,6 +19,7 @@ import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
 import { createProvider, OllamaProvider, resolveModel, type ModelInfo, type Provider } from "./providers/index.ts";
 import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
+import { makeWebTools } from "./tools/web.ts";
 
 export interface CreateAgentOptions {
   /** "<provider>:<model>" */
@@ -113,6 +114,8 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   session.mode = mode;
 
   const mcp = await mcpTools(config.mcpServers);
+  // Small models get the top pages read for them along with search results.
+  const webTools = makeWebTools({ searchUrl: config.search?.url, autoRead: profile.tier === "small" ? 3 : 0 });
   const skills = await loadSkills(opts.cwd);
   const commands = await loadCommands(opts.cwd);
   const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: spec, scratchDir, extra: [describeSkills(skills)] });
@@ -145,7 +148,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
       return new Agent({
         provider: helperProvider,
         model: helper.model,
-        tools: coreTools,
+        tools: [...coreTools, ...makeWebTools({ searchUrl: config.search?.url, autoRead: helperProfile.tier === "small" ? 3 : 0 })],
         cwd: opts.cwd,
         profile: helperProfile,
         readOnly: kind === "explore",
@@ -165,7 +168,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider,
     model,
-    tools: opts.tools ?? [...coreTools, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools],
+    tools: opts.tools ?? [...coreTools, ...webTools, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools],
     cwd: opts.cwd,
     profile,
     scratchDir,

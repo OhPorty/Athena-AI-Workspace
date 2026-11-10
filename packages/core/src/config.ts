@@ -25,6 +25,8 @@ export interface AthenaConfig {
   hooks?: HooksConfig;
   /** MCP servers: { name: { command, args, env } } or { name: { url, headers } }. */
   mcpServers?: Record<string, McpServerConfig>;
+  /** Web search: a SearXNG-compatible engine (SearXNG, degoog), e.g. { "url": "http://192.168.1.125:4444/api" }. */
+  search?: { url: string };
   /** Server settings for the web app. */
   server?: {
     /** Set when a reverse proxy sits in front, so the real client address and https are used. */
