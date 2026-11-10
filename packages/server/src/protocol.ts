@@ -84,6 +84,8 @@ export type ServerMessage =
   | { type: "mode"; mode: PermissionMode }
   /** The conversation's model, thinking level or context window changed (pending: applies after the running turn). */
   | { type: "settings"; settings: ConversationSettings; pending?: boolean }
+  /** Progress of a long-running tool (research) while it runs. */
+  | { type: "tool_progress"; id: string; text: string }
   | { type: "plan"; steps: PlanStep[] }
   /** Progress from inside a subagent (the task tool). */
   | { type: "subagent"; description: string; kind: string; event: AgentEvent }

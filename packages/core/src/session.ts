@@ -1,6 +1,7 @@
 // One place that turns "a model name + a workspace" into a ready Agent, so the
 // terminal app, the eval runner and (later) the server all set it up the same way.
 
+import type { ToolCall } from "./providers/types.ts";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +15,9 @@ import { describeSkills, loadCommands, loadSkills, makeSkillTool, type SlashComm
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
 import { BlobStore } from "./memory/blobs.ts";
 import { makeNotesTool, openNotes } from "./notes/notes.ts";
+import type { Depth } from "./research/pipeline.ts";
+import { openResearch } from "./research/store.ts";
+import { makeResearchTool } from "./research/tool.ts";
 import { describeMemories, extractFacts, makeMemoryTool, openMemories, soundsLasting } from "./memory/facts.ts";
 import { Snapshots } from "./memory/snapshots.ts";
 import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } from "./memory/store.ts";
@@ -36,6 +40,10 @@ export interface CreateAgentOptions {
   longTermMemory?: boolean;
   /** Whose long-term memory this conversation uses, when not its own account's (e.g. the owner's, for conversations started on this computer). */
   memoryAccountId?: string;
+  /** Progress from long-running tools (research), as it happens. */
+  onToolProgress?: (call: ToolCall, text: string) => void;
+  /** The server's background research runner (used when research.inBackground is set). */
+  startResearch?: (question: string, depth: Depth) => Promise<string>;
   /** Tools added to the usual set (e.g. the server's schedule tool). */
   extraTools?: Tool[];
   /** Defaults to a fresh folder under the system temp folder. */
@@ -189,6 +197,14 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const memoryTool = makeMemoryTool(memories, { accountId: memoryOwner, workspace: opts.cwd });
   // Notes belong to the same person as the memory.
   const notesTool = makeNotesTool(openNotes(dbFile), { accountId: memoryOwner });
+  const researchTool = makeResearchTool({
+    store: openResearch(dbFile),
+    accountId: memoryOwner,
+    workspace: opts.cwd,
+    config,
+    current: () => ({ provider: current.provider, model: current.model, spec: current.spec, contextWindow }),
+    startInBackground: opts.startResearch,
+  });
   const systemPrompt = await buildSystemPrompt({
     cwd: opts.cwd,
     model: current.spec,
@@ -249,12 +265,13 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
     memory,
     summarizer,
+    onToolProgress: opts.onToolProgress,
     remember: async (userText, modelSaved) => {
       if (!useMemory || modelSaved || !soundsLasting(userText)) return [];
       const complete = async (system: string, user: string) => {

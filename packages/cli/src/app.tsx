@@ -144,6 +144,10 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         case "notice":
           add({ kind: "info", text: ev.text, tone: "dim" });
           break;
+        case "page":
+          flushText();
+          add({ kind: "info", text: `Report: ${ev.path} (open it in a browser, or in the web app)`, tone: "ok" });
+          break;
         case "remembered":
           flushText();
           add({ kind: "info", text: `Remembered: ${ev.text}`, tone: "ok" });
@@ -215,6 +219,9 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
           });
           break;
         }
+        case "tool_progress":
+          setRunning((r) => r.map((x) => (x.id === msg.id ? { ...x, preview: msg.text } : x)));
+          break;
         case "error":
           add({ kind: "info", text: msg.message, tone: "error" });
           break;

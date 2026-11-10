@@ -35,6 +35,8 @@ export type AgentEvent =
   | { type: "mode"; mode: PermissionMode; reason: string }
   | { type: "notice"; text: string }
   | { type: "round_end"; usage?: Usage; stopReason: StopReason }
+  /** A page (an .html file in the workspace) to show in a panel. */
+  | { type: "page"; path: string; title: string }
   /** A fact Athena saved to long-term memory. */
   | { type: "remembered"; text: string }
   /** Documents and images the turn made or changed, for clients to offer as downloads. */
@@ -54,6 +56,8 @@ export interface RunOptions {
 }
 
 export interface AgentOptions {
+  /** Progress from a long-running tool, as it happens (tools can't yield events mid-call). */
+  onToolProgress?: (call: ToolCall, text: string) => void;
   /**
    * After a turn: save lasting facts from the person's message, if the model didn't.
    * Returns what was saved, as lines to show.
@@ -342,7 +346,9 @@ export class Agent {
             for (const p of h.problems) yield { type: "notice", text: p };
             if (h.act) raw = { content: `Blocked by a hook: ${h.message}`, isError: true };
           }
+          ctx.progress = this.opts.onToolProgress ? (text) => this.opts.onToolProgress!(call, text) : undefined;
           raw ??= await this.runTool(call, ctx, turnMode);
+          ctx.progress = undefined;
           if (hooks?.has("after_tool") && !raw.content.startsWith("Blocked by a hook")) {
             const h = await hooks.run("after_tool", { ...sessionInfo, tool: call.name, args: call.args, result: raw.content, is_error: !!raw.isError }, call.name);
             for (const p of h.problems) yield { type: "notice", text: p };
@@ -351,6 +357,7 @@ export class Agent {
           const note = this.monitor.observe(call, raw, tool, !!tool && !tool.readOnly && !raw.isError);
           const result = note ? { ...raw, content: raw.content + note } : raw;
           yield { type: "tool_end", call, result, ms: Date.now() - started };
+          if (result.page && !result.isError) yield { type: "page", ...result.page };
           this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
 
           // Track work for the plan's done-means-checked rule.
@@ -401,7 +408,7 @@ export class Agent {
     }
     const reason = this.runOpts.preapproved?.(tool.name) ? undefined : modeApproval(mode, tool.name, tool.readOnly, checked.args);
     if (reason) {
-      const summary = tool.name === "bash" ? String(checked.args.command) : `${tool.name} ${String(checked.args.path ?? "")}`;
+      const summary = tool.name === "bash" ? String(checked.args.command) : `${tool.name} ${String(checked.args.path ?? checked.args.question ?? "")}`;
       if (!(await ctx.ask({ tool: tool.name, summary, reason }))) {
         return { content: "The person declined this. Ask them how they'd like to proceed, or find another way.", isError: true };
       }

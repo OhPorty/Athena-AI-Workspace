@@ -7,10 +7,11 @@ export type Block =
   | { k: "user"; id: string; text: string; images?: Shown[] }
   | { k: "assistant"; id: string; text: string; live?: boolean }
   | { k: "thinking"; id: string; text: string; live?: boolean }
-  | { k: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean }
+  | { k: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean; progress?: string }
   | { k: "note"; id: string; text: string; tone?: "error" | "dim" }
   | { k: "files"; id: string; files: { path: string; bytes?: number }[] }
-  | { k: "memory"; id: string; text: string };
+  | { k: "memory"; id: string; text: string }
+  | { k: "page"; id: string; path: string; title: string };
 
 /** An image shown in the conversation: a URL (stored image or local preview) and its name. */
 export interface Shown {
@@ -77,6 +78,8 @@ export function fromHistory(messages: Message[]): Block[] {
         if (b.name === "make_file" && !m.isError && typeof b.args.path === "string") made.push(b.args.path);
         const line = b.name === "memory" && !m.isError ? memoryLine(m.content) : undefined;
         if (line) out.push({ k: "memory", id: uid(), text: line });
+        const page = b.name === "research" && !m.isError ? m.content.match(/saved as (research\/[^\s]+\.html)/)?.[1] : undefined;
+        if (page) out.push({ k: "page", id: uid(), path: page, title: String(b.args.question ?? "Research") });
       }
     }
   }
@@ -99,7 +102,8 @@ export type Action =
   | { type: "turn_start" }
   | { type: "note"; text: string; tone?: "error" | "dim" }
   | { type: "plan"; steps: PlanStep[] }
-  | { type: "helper"; description: string; kind: string; event: AgentEvent };
+  | { type: "helper"; description: string; kind: string; event: AgentEvent }
+  | { type: "progress"; id: string; text: string };
 
 function closeLive(blocks: Block[]): Block[] {
   const last = blocks.at(-1);
@@ -134,6 +138,8 @@ export function reduce(s: LiveState, a: Action): LiveState {
     }
     case "event":
       return applyEvent(s, a.event);
+    case "progress":
+      return { ...s, blocks: s.blocks.map((b) => (b.k === "tool" && b.id === a.id ? { ...b, progress: a.text } : b)) };
   }
 }
 
@@ -162,6 +168,8 @@ function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
       return { ...s, plan: ev.steps };
     case "files":
       return { ...s, blocks: [...closeLive(blocks), { k: "files", id: uid(), files: ev.files }] };
+    case "page":
+      return { ...s, blocks: [...closeLive(blocks), { k: "page", id: uid(), path: ev.path, title: ev.title }] };
     case "remembered":
       return { ...s, blocks: [...closeLive(blocks), { k: "memory", id: uid(), text: `Remembered: ${ev.text}` }] };
     case "round_end":

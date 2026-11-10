@@ -7,7 +7,7 @@ import { Menu } from "./Menu.tsx";
 import type { PendingQuestion } from "@athena/server";
 import type { Block } from "./chat.ts";
 import { describeTool, summarizeActivity } from "./describe.ts";
-import { AthenaMark, AttachIcon, ChevronIcon, CloseIcon, MemoryIcon, SendIcon, StopIcon } from "./icons.tsx";
+import { AthenaMark, AttachIcon, ChevronIcon, CloseIcon, MemoryIcon, PageIcon, SendIcon, StopIcon } from "./icons.tsx";
 
 export const MODES: PermissionMode[] = ["ask", "auto-edit", "full-auto", "plan"];
 export const MODE_LABEL: Record<PermissionMode, string> = {
@@ -35,7 +35,7 @@ function group(blocks: Block[]): Item[] {
   return out;
 }
 
-export function Thread({ blocks, sessionId }: { blocks: Block[]; sessionId: string }) {
+export function Thread({ blocks, sessionId, onOpenPage }: { blocks: Block[]; sessionId: string; onOpenPage: (page: { url: string; title: string }) => void }) {
   const items = group(blocks);
   // The avatar appears once at the start of each of Athena's replies.
   let previousWasAthena = false;
@@ -58,6 +58,22 @@ export function Thread({ blocks, sessionId }: { blocks: Block[]; sessionId: stri
         }
         const b = item.block;
         switch (b.k) {
+          case "page": {
+            const url = `/api/sessions/${sessionId}/page?path=${encodeURIComponent(b.path)}`;
+            return (
+              <Row key={b.id} avatar={showAvatar}>
+                <button className="page-card" onClick={() => onOpenPage({ url, title: b.title })}>
+                  <span className="page-card-icon">
+                    <PageIcon />
+                  </span>
+                  <span className="page-card-text">
+                    <span className="page-card-title">{b.title}</span>
+                    <span className="page-card-sub">{b.path} · open the report</span>
+                  </span>
+                </button>
+              </Row>
+            );
+          }
           case "memory":
             return (
               <Row key={b.id} avatar={showAvatar}>
@@ -128,7 +144,12 @@ function Activity({ entries }: { entries: Entry[] }) {
   const thinkingNow = entries.at(-1)?.k === "thinking" && (entries.at(-1) as Thought).live;
   const failed = tools.filter((t) => t.error).length;
   let label: React.ReactNode;
-  if (running) label = <span className="shimmer">{describeTool(running.name, running.args).doing}…</span>;
+  if (running)
+    label = (
+      <span className="shimmer">
+        {describeTool(running.name, running.args).doing}…{running.progress && <span className="progress-text"> {running.progress}</span>}
+      </span>
+    );
   else if (thinkingNow) label = <span className="shimmer">Thinking…</span>;
   else label = <span>{tools.length ? summarizeActivity(tools) : "Thought it through"}</span>;
   return (
@@ -594,3 +615,24 @@ const MODE_HINT: Record<PermissionMode, string> = {
   "full-auto": "runs everything except risky actions",
   plan: "looks around, then proposes a plan",
 };
+
+/** A page (report) beside the conversation, in a sandboxed frame: no scripts, links open in a new tab. */
+export function PagePanel({ page, onClose }: { page: { url: string; title: string }; onClose: () => void }) {
+  return (
+    <>
+      <div className="scrim page-scrim" onClick={onClose} />
+      <aside className="page-panel" aria-label={page.title}>
+        <div className="card-head">
+          <h2 title={page.title}>{page.title}</h2>
+          <a className="btn small" href={page.url} target="_blank" rel="noreferrer">
+            New tab
+          </a>
+          <button className="btn small" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        <iframe title={page.title} src={page.url} sandbox="allow-popups allow-popups-to-escape-sandbox" />
+      </aside>
+    </>
+  );
+}

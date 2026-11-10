@@ -33,6 +33,8 @@ export interface ToolContext {
   background?: BackgroundJobs;
   /** This conversation's memory, for the recall tool. */
   memory?: RecallSource;
+  /** Report progress of a long-running tool (shown under the running tool). */
+  progress?: (text: string) => void;
   /** Ask the person. Resolves true when they allow it. */
   ask(req: PermissionRequest): Promise<boolean>;
   signal?: AbortSignal;
@@ -41,6 +43,8 @@ export interface ToolContext {
 export interface ToolResult {
   content: string;
   isError?: boolean;
+  /** A page the tool made (an .html file in the workspace) for clients to show in a panel. */
+  page?: { path: string; title: string };
 }
 
 export interface Tool {

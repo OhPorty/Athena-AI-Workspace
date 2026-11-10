@@ -4,12 +4,12 @@ import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } fr
 import { api, ApiError, connect, type Me } from "./api.ts";
 import { FolderField } from "./FolderField.tsx";
 import { ago, base, hueFor, initials, modelName } from "./util.ts";
-import { Composer, MODES, MODE_LABEL, Question, Thread, type Attachment, type ComposerSettings } from "./Chat.tsx";
+import { Composer, MODES, MODE_LABEL, PagePanel, Question, Thread, type Attachment, type ComposerSettings } from "./Chat.tsx";
 import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
 import { MemoryPage } from "./MemoryPage.tsx";
 import { Tasks } from "./Tasks.tsx";
-import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, NotesIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, NotesIcon, ResearchIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
 
 type Theme = "system" | "light" | "dark";
 
@@ -31,11 +31,20 @@ export function applyTheme(t: Theme) {
 }
 
 const sessionFromPath = () => location.pathname.match(/^\/s\/([\w-]+)/)?.[1];
-type Page = "tasks" | "memory" | "notes";
+type Page = "tasks" | "memory" | "notes" | "research";
 const pageFromPath = (): Page | undefined =>
-  location.pathname === "/tasks" ? "tasks" : location.pathname === "/memory" ? "memory" : location.pathname.startsWith("/notes") ? "notes" : undefined;
+  location.pathname === "/tasks"
+    ? "tasks"
+    : location.pathname === "/memory"
+      ? "memory"
+      : location.pathname.startsWith("/notes")
+        ? "notes"
+        : location.pathname.startsWith("/research")
+          ? "research"
+          : undefined;
 // The notes editor is big; it loads when the Notes page opens.
 const NotesPage = lazy(() => import("./NotesPage.tsx"));
+const ResearchPage = lazy(() => import("./ResearchPage.tsx"));
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [models, setModels] = useState<{ defaultModel?: string; models?: string[] }>({});
@@ -106,6 +115,9 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
         <button className={`rail-btn ${page === "tasks" ? "active" : ""}`} aria-label="Scheduled tasks" title="Scheduled tasks" onClick={() => goPage("tasks")}>
           <ClockIcon />
         </button>
+        <button className={`rail-btn ${page === "research" ? "active" : ""}`} aria-label="Research" title="Research" onClick={() => goPage("research")}>
+          <ResearchIcon />
+        </button>
         <button className={`rail-btn ${page === "notes" ? "active" : ""}`} aria-label="Notes" title="Notes" onClick={() => goPage("notes")}>
           <NotesIcon />
         </button>
@@ -157,7 +169,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
           </dl>
         </header>
 
-        <div className={`cards ${detailsOpen && current ? "" : "no-details"} ${page === "notes" ? "notes-mode" : ""}`}>
+        <div className={`cards ${detailsOpen && current ? "" : "no-details"} ${page === "notes" || page === "research" ? "notes-mode" : ""}`}>
           {listOpen && <div className="scrim" onClick={() => setListOpen(false)} />}
           <aside className={`card list ${listOpen ? "open" : ""}`} aria-label="Conversations">
             <div className="card-head">
@@ -187,6 +199,10 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
           {page === "tasks" ? (
             <Tasks recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)} models={models.models ?? []} onOpen={go} />
+          ) : page === "research" ? (
+            <Suspense fallback={<main className="card chat" />}>
+              <ResearchPage models={models.models ?? []} defaultModel={models.defaultModel} />
+            </Suspense>
           ) : page === "notes" ? (
             <Suspense fallback={<main className="card chat" />}>
               <NotesPage />
@@ -237,6 +253,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
   const [state, dispatch] = useReducer(reduce, { blocks: [], busy: false, contextUsed: 0, plan: [] } as LiveState);
   const [mode, setMode] = useState<PermissionMode>("ask");
   const [question, setQuestion] = useState<PendingQuestion>();
+  const [page, setPage] = useState<{ url: string; title: string }>();
   const [online, setOnline] = useState(true);
   const [started, setStarted] = useState(0);
   const [, tick] = useState(0);
@@ -293,6 +310,9 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
           break;
         case "subagent":
           dispatch({ type: "helper", description: m.description, kind: m.kind, event: m.event });
+          break;
+        case "tool_progress":
+          dispatch({ type: "progress", id: m.id, text: m.text });
           break;
         case "error":
           dispatch({ type: "note", text: m.message, tone: "error" });
@@ -398,7 +418,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
               </div>
             </div>
           ) : (
-            <Thread blocks={state.blocks} sessionId={id} />
+            <Thread blocks={state.blocks} sessionId={id} onOpenPage={setPage} />
           )}
         </div>
 
@@ -425,6 +445,8 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
           />
         </div>
       </main>
+
+      {page && <PagePanel page={page} onClose={() => setPage(undefined)} />}
 
       {detailsOpen && (
         <>

@@ -22,6 +22,7 @@ import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
 import { makeScheduleTool, Scheduler, TaskStore, type TaskInput } from "./tasks.ts";
 import { NoteFiles, notesRoute } from "./notes.ts";
+import { ResearchRunner, researchResult, researchRoute } from "./research.ts";
 import { HttpError, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
 
 export const TOKEN_PATH = path.join(CONFIG_DIR, "server-token");
@@ -90,7 +91,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     dbPath: opts.dbPath,
     extraTools: (who) => [makeScheduleTool(scheduler, who)],
     ownerAccountId: () => accounts.owner()?.id,
+    startResearch: (input, done) =>
+      research.start({ question: input.question, depth: input.depth, workspace: input.workspace, sessionId: input.sessionId, model: input.model }, input.owner, (run) => done(researchResult(run, run.reportFile))).id,
   });
+  const research = new ResearchRunner(storePath(opts.config, opts.dbPath), opts.config);
   const memories = openMemories(storePath(opts.config, opts.dbPath));
   const notes = openNotes(storePath(opts.config, opts.dbPath));
   const noteFiles = new NoteFiles(path.join(path.dirname(storePath(opts.config, opts.dbPath)), "note-files"));
@@ -203,6 +207,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         return send(200, { accounts: accounts.list().filter((a) => a.id !== self).map((a) => ({ id: a.id, username: a.username })) });
       }
 
+      // Research.
+      const rm = url.pathname.match(/^\/api\/research(?:\/([\w-]+))?(?:\/(thread|cancel|report))?$/);
+      if (rm) return researchRoute(research, who.viewer.accountId ?? accounts.owner()?.id, req.method ?? "GET", rm[1], rm[2], body, res, send);
+
       // Notes.
       const nm = url.pathname.match(/^\/api\/notes(?:\/([\w-]+))?(?:\/(shares))?$/);
       if (nm) return notesRoute(notes, accounts, who.viewer.accountId ?? accounts.owner()?.id, req.method ?? "GET", nm[1], nm[2], body, send);
@@ -257,7 +265,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         }
       }
 
-      const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo|file))?$/);
+      const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo|file|page))?$/);
       if (!m) return send(404, { error: "Not found." });
       const [, id, action] = m;
 
@@ -272,6 +280,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         return send(200, res ? { undone: true, ...res } : { undone: false });
       }
       if (action === "file" && req.method === "GET") return serveWorkspaceFile(live.agent.session.workspace, url, res, send);
+      if (action === "page" && req.method === "GET") return serveWorkspacePage(live.agent.session.workspace, url, res, send);
       if (req.method === "GET") return send(200, live.detail());
       if (req.method === "PATCH") {
         const b = body as { mode?: string; model?: string; thinking?: string | null; contextWindow?: number };
@@ -492,4 +501,26 @@ async function serveWorkspaceFile(workspace: string, url: URL, res: http.ServerR
     ...(ext === ".pdf" ? {} : { "content-security-policy": "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'" }),
   });
   res.end(data);
+}
+
+/** An .html page from the workspace (a report Athena made), shown in a sandboxed panel: no scripts, nothing from elsewhere. */
+async function serveWorkspacePage(workspace: string, url: URL, res: http.ServerResponse, send: (status: number, body: unknown) => void) {
+  const rel = url.searchParams.get("path") ?? "";
+  if (!/\.html?$/i.test(rel)) return send(400, { error: "Only .html pages can be shown." });
+  let real: string;
+  let root: string;
+  try {
+    root = await fs.realpath(workspace);
+    real = await fs.realpath(path.resolve(workspace, rel));
+  } catch {
+    return send(404, { error: "No such page." });
+  }
+  if (!real.startsWith(root + path.sep)) return send(403, { error: "That page is outside the workspace." });
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+  });
+  res.end(await fs.readFile(real));
 }

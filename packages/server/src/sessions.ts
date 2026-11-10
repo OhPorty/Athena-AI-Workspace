@@ -226,6 +226,8 @@ export interface SessionManagerOptions {
   extraTools?: (who: { viewer: Viewer; cwd: string; model: () => string | undefined }) => Tool[];
   /** Override the database path (tests). */
   dbPath?: string;
+  /** Start research in the background for a conversation (research.inBackground); calls back when it's done. */
+  startResearch?: (input: { question: string; depth: string; workspace: string; sessionId: string; owner?: string; model?: string }, done: (summary: { content: string; page?: { path: string; title: string } }) => void) => string;
   /** The owner's account, if there is one: conversations started on this computer share its memory. */
   ownerAccountId?: () => string | undefined;
 }
@@ -310,6 +312,19 @@ export class SessionManager {
       live.agent = await this.factory({
         model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath, accountId: o.accountId,
         memoryAccountId: o.accountId ? undefined : this.opts.ownerAccountId?.(),
+        onToolProgress: (call, text) => live.broadcast({ type: "tool_progress", id: call.id, text }),
+        startResearch: this.opts.startResearch
+          ? async (question, depth) =>
+              this.opts.startResearch!(
+                { question, depth, workspace: o.cwd, sessionId: live.id, owner: o.accountId ?? this.opts.ownerAccountId?.(), model: live.agent?.settings().model },
+                (summary) => {
+                  // The conversation hears back: shown now, and told to the model with the next message.
+                  live.broadcast({ type: "event", event: { type: "notice", text: `Research finished: ${summary.content.split("\n")[0]}` } });
+                  if (summary.page) live.broadcast({ type: "event", event: { type: "page", ...summary.page } });
+                  live.agent.agent.addNote(`Research you started in the background has finished.\n${summary.content}`);
+                },
+              )
+          : undefined,
         extraTools: this.opts.extraTools?.({ viewer: { accountId: o.accountId, owner: !o.accountId }, cwd: o.cwd, model: () => live.agent?.settings().model }),
         ask: (req) => live.ask(req),
         approvePlan: (plan) => live.approvePlan(plan),

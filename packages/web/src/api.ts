@@ -2,7 +2,18 @@
 // cookie; every change carries x-athena-csrf, which other sites can't send.
 
 import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate, TaskInput, TaskView } from "@athena/server";
-import type { Fact, Note, NoteSummary, PermissionMode } from "@athena/core";
+import type { Fact, Note, NoteSummary, PermissionMode, ResearchRun } from "@athena/core";
+
+export interface ResearchThread {
+  id: string;
+  question: string;
+  runs: number;
+  status: ResearchRun["status"];
+  detail: string;
+  stage: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 type NoteView = Note & { access: NoteSummary["access"]; owner?: string; updatedByName?: string };
 
@@ -63,6 +74,11 @@ export const api = {
   noteShares: (id: string) => call<{ shares: { accountId: string; canEdit: boolean; username?: string }[] }>("GET", `/api/notes/${id}/shares`),
   setNoteShares: (id: string, shares: { accountId: string; canEdit: boolean }[]) => call<unknown>("PUT", `/api/notes/${id}/shares`, { shares }),
   accounts: () => call<{ accounts: { id: string; username: string }[] }>("GET", "/api/accounts"),
+  researchThreads: () => call<{ threads: ResearchThread[] }>("GET", "/api/research"),
+  startResearch: (r: { question: string; depth: string; model?: string; parentId?: string }) => call<ResearchRun>("POST", "/api/research", r),
+  researchThread: (id: string) => call<{ runs: ResearchRun[] }>("GET", `/api/research/${id}/thread`),
+  cancelResearch: (id: string) => call<{ cancelled: boolean }>("POST", `/api/research/${id}/cancel`),
+  deleteResearch: (id: string) => call<{ deleted: boolean }>("DELETE", `/api/research/${id}`),
   tasks: () => call<{ tasks: TaskView[] }>("GET", "/api/tasks"),
   createTask: (t: TaskInput) => call<TaskView>("POST", "/api/tasks", t),
   updateTask: (id: string, t: TaskInput) => call<TaskView>("PATCH", `/api/tasks/${id}`, t),

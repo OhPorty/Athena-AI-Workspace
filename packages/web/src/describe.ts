@@ -44,6 +44,18 @@ export function describeTool(name: string, args: Record<string, unknown>): ToolW
       const host = typeof args.url === "string" ? args.url.replace(/^https?:\/\//, "").split("/")[0] : "a page";
       return { done: `Read ${host}`, doing: `Reading ${host}`, ask: `read ${host}`, detail: short(args.url, 70) };
     }
+    case "research":
+      return { done: `Researched "${short(args.question, 60)}"`, doing: `Researching "${short(args.question, 60)}"`, ask: "research a question on the web" };
+    case "make_file":
+      return { done: `Made ${file}`, doing: `Making ${file}`, ask: `make ${file}` };
+    case "github_repo":
+      return { done: `Looked through ${short(args.repo, 50)}`, doing: `Looking through ${short(args.repo, 50)}`, ask: "explore a GitHub repository" };
+    case "memory":
+      return { done: "Updated memory", doing: "Saving to memory", ask: "save to memory" };
+    case "notes":
+      return { done: "Used your notes", doing: "Working with your notes", ask: `${args.action ?? "use"} your notes` };
+    case "schedule":
+      return { done: "Scheduled a task", doing: "Scheduling a task", ask: "schedule a task" };
     case "recall":
       return { done: "Looked back in the conversation", doing: "Looking back in the conversation", ask: "look back in the conversation" };
     case "todo":
