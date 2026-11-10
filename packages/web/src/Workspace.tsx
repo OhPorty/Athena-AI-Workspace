@@ -7,8 +7,9 @@ import { ago, base, hueFor, initials, modelName } from "./util.ts";
 import { Composer, MODES, MODE_LABEL, Question, Thread, type Attachment, type ComposerSettings } from "./Chat.tsx";
 import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
+import { MemoryPage } from "./MemoryPage.tsx";
 import { Tasks } from "./Tasks.tsx";
-import { AthenaMark, ChatsIcon, ClockIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
 
 type Theme = "system" | "light" | "dark";
 
@@ -30,12 +31,13 @@ export function applyTheme(t: Theme) {
 }
 
 const sessionFromPath = () => location.pathname.match(/^\/s\/([\w-]+)/)?.[1];
-const onTasksPage = () => location.pathname === "/tasks";
+type Page = "tasks" | "memory";
+const pageFromPath = (): Page | undefined => (location.pathname === "/tasks" ? "tasks" : location.pathname === "/memory" ? "memory" : undefined);
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [models, setModels] = useState<{ defaultModel?: string; models?: string[] }>({});
   const [current, setCurrent] = useState<string | undefined>(sessionFromPath());
-  const [tasksPage, setTasksPage] = useState(onTasksPage());
+  const [page, setPage] = useState<Page | undefined>(pageFromPath());
   const [creating, setCreating] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   // On wide screens the details card sits beside the conversation; on narrow ones it's a drawer, closed until asked for.
@@ -59,7 +61,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   useEffect(() => {
     const onPop = () => {
       setCurrent(sessionFromPath());
-      setTasksPage(onTasksPage());
+      setPage(pageFromPath());
     };
     addEventListener("popstate", onPop);
     return () => removeEventListener("popstate", onPop);
@@ -68,13 +70,13 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const go = (id: string | undefined) => {
     history.pushState(null, "", id ? `/s/${id}` : "/");
     setCurrent(id);
-    setTasksPage(false);
+    setPage(undefined);
     setListOpen(false);
   };
-  const goTasks = () => {
-    history.pushState(null, "", "/tasks");
+  const goPage = (p: Page) => {
+    history.pushState(null, "", `/${p}`);
     setCurrent(undefined);
-    setTasksPage(true);
+    setPage(p);
     setListOpen(false);
   };
   const cycleTheme = () => {
@@ -91,15 +93,18 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
         <span className="rail-logo" title="Athena">
           <AthenaMark />
         </span>
-        <button className={`rail-btn ${tasksPage ? "" : "active"}`} aria-label="Conversations" title="Conversations" onClick={() => (tasksPage ? go(undefined) : setListOpen(!listOpen))}>
+        <button className={`rail-btn ${page ? "" : "active"}`} aria-label="Conversations" title="Conversations" onClick={() => (page ? go(undefined) : setListOpen(!listOpen))}>
           <ChatsIcon />
           {working > 0 && <span className="rail-badge">{working}</span>}
         </button>
         <button className="rail-btn" aria-label="New conversation" title="New conversation" onClick={() => setCreating(true)}>
           <PlusIcon />
         </button>
-        <button className={`rail-btn ${tasksPage ? "active" : ""}`} aria-label="Scheduled tasks" title="Scheduled tasks" onClick={goTasks}>
+        <button className={`rail-btn ${page === "tasks" ? "active" : ""}`} aria-label="Scheduled tasks" title="Scheduled tasks" onClick={() => goPage("tasks")}>
           <ClockIcon />
+        </button>
+        <button className={`rail-btn ${page === "memory" ? "active" : ""}`} aria-label="Memory" title="Memory" onClick={() => goPage("memory")}>
+          <MemoryIcon />
         </button>
         <button className="rail-btn" aria-label="Details" title="Details" onClick={() => setDetailsOpen(!detailsOpen)}>
           <PanelIcon />
@@ -174,8 +179,10 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
             </nav>
           </aside>
 
-          {tasksPage ? (
+          {page === "tasks" ? (
             <Tasks recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)} models={models.models ?? []} onOpen={go} />
+          ) : page === "memory" ? (
+            <MemoryPage recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 12)} />
           ) : current ? (
             <Session key={current} id={current} models={models.models ?? []} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} />
           ) : (

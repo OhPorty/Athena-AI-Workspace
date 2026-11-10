@@ -9,7 +9,8 @@ export type Block =
   | { k: "thinking"; id: string; text: string; live?: boolean }
   | { k: "tool"; id: string; name: string; args: Record<string, unknown>; result?: string; error?: boolean; running: boolean }
   | { k: "note"; id: string; text: string; tone?: "error" | "dim" }
-  | { k: "files"; id: string; files: { path: string; bytes?: number }[] };
+  | { k: "files"; id: string; files: { path: string; bytes?: number }[] }
+  | { k: "memory"; id: string; text: string };
 
 /** An image shown in the conversation: a URL (stored image or local preview) and its name. */
 export interface Shown {
@@ -30,6 +31,13 @@ export function internalNote(text: string): string | undefined {
   if (text.startsWith("[These plan steps are not marked done")) return "Athena was reminded that some plan steps weren't marked done.";
   if (text.startsWith("[A hook asked you to continue")) return "A hook asked Athena to continue.";
   return undefined;
+}
+
+/** "Remembered (about this project) [ab12cd34]: Uses pnpm." -> a line the person sees in the conversation. */
+function memoryLine(result: string): string | undefined {
+  const m = result.match(/^(Remembered|Updated|Forgot)[^\]]*\]:\s*(.*)$/s);
+  if (!m) return undefined;
+  return `${m[1] === "Remembered" ? "Remembered" : m[1] === "Updated" ? "Updated memory" : "Forgot"}: ${m[2]}`;
 }
 
 export function fromHistory(messages: Message[]): Block[] {
@@ -67,6 +75,8 @@ export function fromHistory(messages: Message[]): Block[] {
         b.result = m.content;
         b.error = m.isError;
         if (b.name === "make_file" && !m.isError && typeof b.args.path === "string") made.push(b.args.path);
+        const line = b.name === "memory" && !m.isError ? memoryLine(m.content) : undefined;
+        if (line) out.push({ k: "memory", id: uid(), text: line });
       }
     }
   }
@@ -139,11 +149,11 @@ function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
       return { ...s, blocks: [...closeLive(blocks), { k: "thinking", id: uid(), text: ev.text, live: true }] };
     case "tool_start":
       return { ...s, blocks: [...closeLive(blocks), { k: "tool", id: ev.call.id, name: ev.call.name, args: ev.call.args, running: true }] };
-    case "tool_end":
-      return {
-        ...s,
-        blocks: blocks.map((b) => (b.k === "tool" && b.id === ev.call.id ? { ...b, running: false, result: ev.result.content, error: ev.result.isError } : b)),
-      };
+    case "tool_end": {
+      const done = blocks.map((b) => (b.k === "tool" && b.id === ev.call.id ? { ...b, running: false, result: ev.result.content, error: ev.result.isError } : b));
+      const line = ev.call.name === "memory" && !ev.result.isError ? memoryLine(ev.result.content) : undefined;
+      return { ...s, blocks: line ? [...done, { k: "memory", id: uid(), text: line }] : done };
+    }
     case "notice":
       return { ...s, blocks: [...closeLive(blocks), { k: "note", id: uid(), text: ev.text, tone: "dim" }] };
     case "mode":

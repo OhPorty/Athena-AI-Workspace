@@ -7,7 +7,7 @@ import { Menu } from "./Menu.tsx";
 import type { PendingQuestion } from "@athena/server";
 import type { Block } from "./chat.ts";
 import { describeTool, summarizeActivity } from "./describe.ts";
-import { AthenaMark, AttachIcon, ChevronIcon, CloseIcon, SendIcon, StopIcon } from "./icons.tsx";
+import { AthenaMark, AttachIcon, ChevronIcon, CloseIcon, MemoryIcon, SendIcon, StopIcon } from "./icons.tsx";
 
 export const MODES: PermissionMode[] = ["ask", "auto-edit", "full-auto", "plan"];
 export const MODE_LABEL: Record<PermissionMode, string> = {
@@ -58,6 +58,15 @@ export function Thread({ blocks, sessionId }: { blocks: Block[]; sessionId: stri
         }
         const b = item.block;
         switch (b.k) {
+          case "memory":
+            return (
+              <Row key={b.id} avatar={showAvatar}>
+                <a className="memory-line" href="/memory" onClick={(e) => (e.preventDefault(), history.pushState(null, "", "/memory"), dispatchEvent(new PopStateEvent("popstate")))}>
+                  <MemoryIcon />
+                  <span>{b.text}</span>
+                </a>
+              </Row>
+            );
           case "files":
             return (
               <Row key={b.id} avatar={showAvatar}>

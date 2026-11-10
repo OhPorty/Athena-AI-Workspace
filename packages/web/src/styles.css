@@ -406,3 +406,28 @@ code, pre { font-family: var(--mono); }
   .tasks-body { padding: 10px; }
   .task { padding: 12px; }
 }
+
+/* Memory */
+.memory-intro { max-width: 820px; }
+.memory-avatar { display: grid; place-items: center; background: var(--teal-soft); color: var(--teal); }
+.memory-avatar svg { width: 20px; height: 20px; }
+.memory-empty { margin: 0; font-size: 13.5px; }
+.facts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.fact { display: flex; gap: 10px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px 7px 12px; min-width: 0; }
+.fact.editing { flex-direction: column; align-items: stretch; }
+.fact-text { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.fact-text .muted { font-size: 12px; }
+.fact-actions { display: flex; gap: 6px; flex: none; justify-content: flex-end; }
+.memory-add { display: flex; gap: 8px; align-items: center; }
+.memory-add .text-input { padding: 7px 12px; }
+.memory-folder { flex: none; width: 180px; }
+.memory-folder .field-value { padding: 7px 12px; }
+.memory-line { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--teal); background: var(--teal-soft); border: 1px solid rgb(43 192 180 / 0.35); border-radius: 999px; padding: 4px 12px 4px 9px; text-decoration: none; max-width: 100%; }
+.memory-line svg { width: 15px; height: 15px; flex: none; }
+.memory-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) {
+  .fact { flex-wrap: wrap; }
+  .fact-actions { width: 100%; }
+  .memory-add { flex-wrap: wrap; }
+  .memory-folder { width: 100%; }
+}
