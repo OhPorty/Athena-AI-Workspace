@@ -99,6 +99,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
   const asks: PermissionRequest[] = [];
   const plans: { summary: string; steps: string[] }[] = [];
   const { agent, profile } = await createAgent({
+    longTermMemory: false,
     model: modelSpec,
     cwd: ws,
     scratchDir: scratch,

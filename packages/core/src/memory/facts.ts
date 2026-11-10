@@ -180,3 +180,33 @@ export function makeMemoryTool(store: Memories, who: { accountId?: string; works
     },
   };
 }
+
+// Small models rarely save memories on their own, however the instructions put
+// it. So when a message sounds like it holds something lasting and the model
+// didn't save anything that turn, one short extraction call picks the facts
+// out and saves them. The cue check keeps that call off ordinary messages.
+const CUES =
+  /\b(remember|from now on|going forward|for the future|in (the )?future|always|never|i prefer|i'd prefer|i like|i don't like|i hate|i want you to|please (always|don't|do not)|my name is|call me|i'm a|i am a|i work (as|on|at)|this (project|repo|app|codebase|site) (uses|is|runs|deploys|needs|targets)|we use|we deploy|we're using|our (stack|team|project|app))\b/i;
+
+export function soundsLasting(text: string): boolean {
+  return CUES.test(text);
+}
+
+/** Facts in the person's message worth keeping, by a short model call. */
+export async function extractFacts(
+  complete: (system: string, user: string) => Promise<string>,
+  message: string,
+): Promise<{ user: string[]; project: string[] }> {
+  const system = "You pick out facts worth remembering for future conversations. You answer with JSON only.";
+  const user = `The person wrote:\n"""\n${message.slice(0, 4000)}\n"""\n\nList only lasting facts: how they want things done, facts about them, or facts about this project (tools, deployment, conventions). Skip questions, one-off requests and anything only about this moment. Write each fact as one short sentence.\nAnswer with JSON only: {"you": ["..."], "project": ["..."]}. Use empty lists if there is nothing lasting.`;
+  const raw = await complete(system, user);
+  const json = raw.match(/\{[\s\S]*\}/)?.[0];
+  if (!json) return { user: [], project: [] };
+  try {
+    const o = JSON.parse(json) as { you?: unknown; project?: unknown };
+    const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 3).slice(0, 3) : []);
+    return { user: list(o.you), project: list(o.project) };
+  } catch {
+    return { user: [], project: [] };
+  }
+}

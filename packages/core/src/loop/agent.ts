@@ -35,6 +35,8 @@ export type AgentEvent =
   | { type: "mode"; mode: PermissionMode; reason: string }
   | { type: "notice"; text: string }
   | { type: "round_end"; usage?: Usage; stopReason: StopReason }
+  /** A fact Athena saved to long-term memory. */
+  | { type: "remembered"; text: string }
   /** Documents and images the turn made or changed, for clients to offer as downloads. */
   | { type: "files"; files: MadeFile[] }
   | { type: "turn_end"; reason: "done" | "aborted" | "error"; error?: string };
@@ -52,6 +54,11 @@ export interface RunOptions {
 }
 
 export interface AgentOptions {
+  /**
+   * After a turn: save lasting facts from the person's message, if the model didn't.
+   * Returns what was saved, as lines to show.
+   */
+  remember?: (userText: string, modelSaved: boolean) => Promise<string[]>;
   provider: Provider;
   model: string;
   tools: Tool[];
@@ -186,6 +193,7 @@ export class Agent {
     let hookContinued = false;
     let snapshotTaken = false;
     let changedSomething = false;
+    let savedMemory = false;
     // A second of slack: some filesystems keep coarse modification times.
     const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
@@ -306,6 +314,10 @@ export class Agent {
             const files = await findMadeFiles(this.opts.cwd, turnStarted).catch(() => []);
             if (files.length) yield { type: "files", files };
           }
+          if (this.opts.remember) {
+            const saved = await this.opts.remember(userText, savedMemory).catch(() => []);
+            for (const text of saved) yield { type: "remembered", text };
+          }
           return yield { type: "turn_end", reason: "done" };
         }
 
@@ -319,6 +331,7 @@ export class Agent {
           const tool = this.toolsByName.get(call.name);
           const changes = !!tool && !tool.readOnly && !(call.name === "bash" && isReadOnlyCommand(String(call.args.command ?? "")));
           if (changes) changedSomething = true;
+          if (call.name === "memory") savedMemory = true;
           if (changes && !snapshotTaken && this.opts.snapshot) {
             snapshotTaken = true;
             await this.opts.snapshot(this.memory.currentTurn).catch(() => undefined); // undo is a convenience; never block work on it

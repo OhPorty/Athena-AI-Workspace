@@ -162,6 +162,8 @@ function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
       return { ...s, plan: ev.steps };
     case "files":
       return { ...s, blocks: [...closeLive(blocks), { k: "files", id: uid(), files: ev.files }] };
+    case "remembered":
+      return { ...s, blocks: [...closeLive(blocks), { k: "memory", id: uid(), text: `Remembered: ${ev.text}` }] };
     case "round_end":
       return { ...s, blocks: closeLive(blocks), contextUsed: ev.usage?.inputTokens ? ev.usage.inputTokens + (ev.usage.outputTokens ?? 0) : s.contextUsed };
     case "turn_end": {

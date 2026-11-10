@@ -13,7 +13,7 @@ import { mcpTools, type McpStatus } from "./extensions/mcp.ts";
 import { describeSkills, loadCommands, loadSkills, makeSkillTool, type SlashCommand } from "./extensions/skills.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
 import { BlobStore } from "./memory/blobs.ts";
-import { describeMemories, makeMemoryTool, openMemories } from "./memory/facts.ts";
+import { describeMemories, extractFacts, makeMemoryTool, openMemories, soundsLasting } from "./memory/facts.ts";
 import { Snapshots } from "./memory/snapshots.ts";
 import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } from "./memory/store.ts";
 import { modelSummarizer, type Summarizer } from "./memory/summarize.ts";
@@ -31,6 +31,8 @@ export interface CreateAgentOptions {
   ask: (req: PermissionRequest) => Promise<boolean>;
   config?: AthenaConfig;
   tools?: Tool[];
+  /** Long-term memory (facts kept across conversations). Default on; evals turn it off so runs don't affect each other. */
+  longTermMemory?: boolean;
   /** Whose long-term memory this conversation uses, when not its own account's (e.g. the owner's, for conversations started on this computer). */
   memoryAccountId?: string;
   /** Tools added to the usual set (e.g. the server's schedule tool). */
@@ -182,12 +184,13 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   // Long-term memory belongs to the conversation's account (a resumed one keeps its own).
   const memories = openMemories(dbFile);
   const memoryOwner = session.accountId ?? opts.accountId ?? opts.memoryAccountId;
+  const useMemory = opts.longTermMemory !== false;
   const memoryTool = makeMemoryTool(memories, { accountId: memoryOwner, workspace: opts.cwd });
   const systemPrompt = await buildSystemPrompt({
     cwd: opts.cwd,
     model: current.spec,
     scratchDir,
-    extra: [describeMemories(memories.list(memoryOwner, { workspace: opts.cwd })), describeSkills(skills)],
+    extra: [useMemory ? describeMemories(memories.list(memoryOwner, { workspace: opts.cwd })) : "", describeSkills(skills)],
   });
   const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[current.profile.tier], contextWindow, store, sessionId: session.id, blobs });
 
@@ -243,12 +246,34 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, memoryTool, ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(useMemory ? [memoryTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
     memory,
     summarizer,
+    remember: async (userText, modelSaved) => {
+      if (!useMemory || modelSaved || !soundsLasting(userText)) return [];
+      const complete = async (system: string, user: string) => {
+        let text = "";
+        const req = { model: current.model, messages: [{ role: "system" as const, content: system }, { role: "user" as const, content: user }], contextWindow, maxOutputTokens: 300, temperature: 0.1, thinking: "off" as const };
+        for await (const ev of current.provider.chat(req)) if (ev.type === "text") text += ev.text;
+        return text;
+      };
+      const found = await extractFacts(complete, userText);
+      const saved: string[] = [];
+      for (const [scope, list] of [["user", found.user], ["project", found.project]] as const) {
+        for (const text of list) {
+          try {
+            const f = memories.add(memoryOwner, scope, text, opts.cwd);
+            saved.push(`${f.text}${scope === "project" ? " (this project)" : ""}`);
+          } catch {
+            /* too long or too many: skip it */
+          }
+        }
+      }
+      return saved;
+    },
     contextWindow,
     thinking,
     temperature: current.override.temperature,
