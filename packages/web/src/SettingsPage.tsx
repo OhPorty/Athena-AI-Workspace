@@ -521,6 +521,9 @@ function Behaviour({ s, models, save }: { s: Settings; models: string[]; save: (
       <Row label="Research in the background">
         <Toggle label="Research in background" on={!!c.research?.inBackground} onChange={(v) => save({ research: { inBackground: v } })} />
       </Row>
+      <Row label="Start at login" hint="The server runs as a service: starts at boot, keeps running when you log out. Takes effect the next time `athena serve` runs.">
+        <Toggle label="Start at login" on={c.server?.startAtLogin !== false} onChange={(v) => save({ server: { startAtLogin: v } })} />
+      </Row>
       <Row label="Search engine" hint="A SearXNG-compatible address (SearXNG, degoog)">
         <form className="inline-form" onSubmit={(e) => (e.preventDefault(), save({ search: search ? { url: search } : null }))}>
           <input className="text-input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="http://192.168.1.125:4444/api" />

@@ -9,7 +9,7 @@ import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
 import { MemoryPage } from "./MemoryPage.tsx";
 import { Tasks } from "./Tasks.tsx";
-import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, NotesIcon, ResearchIcon, SettingsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, MoreIcon, NotesIcon, ResearchIcon, SettingsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
 
 type Theme = "system" | "light" | "dark";
 
@@ -65,6 +65,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
     return () => mq.removeEventListener("change", onChange);
   }, []);
   const [theme, setTheme] = useState<Theme>(readTheme());
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const refresh = useCallback(() => api.sessions().then((r) => setSessions(r.sessions)).catch(() => undefined), []);
   useEffect(() => {
@@ -178,34 +179,6 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
         <div className={`cards ${detailsOpen && current ? "" : "no-details"} ${page === "notes" || page === "research" || page === "settings" ? "notes-mode" : ""}`}>
           {listOpen && <div className="scrim" onClick={() => setListOpen(false)} />}
           <aside className={`card list ${listOpen ? "open" : ""}`} aria-label="Conversations">
-            {/* On phones the rail is hidden, so its places live at the top of this menu. */}
-            <nav className="mobile-nav narrow-nav" aria-label="Pages">
-              {(
-                [
-                  [undefined, "Chats", <ChatsIcon key="i" />],
-                  ["tasks", "Tasks", <ClockIcon key="i" />],
-                  ["research", "Research", <ResearchIcon key="i" />],
-                  ["notes", "Notes", <NotesIcon key="i" />],
-                  ["memory", "Memory", <MemoryIcon key="i" />],
-                  ["settings", "Settings", <SettingsIcon key="i" />],
-                ] as [Page | undefined, string, React.ReactNode][]
-              ).map(([p, label, icon]) => (
-                <button key={label} className={page === p && (p || !current) ? "on" : ""} onClick={() => (p ? goPage(p) : go(undefined))}>
-                  {icon}
-                  <span>{label}</span>
-                </button>
-              ))}
-              <button onClick={cycleTheme}>
-                {theme === "light" ? <SunIcon /> : theme === "dark" ? <MoonIcon /> : <SystemIcon />}
-                <span>{theme === "system" ? "Auto" : theme === "light" ? "Light" : "Dark"}</span>
-              </button>
-              {me.via === "cookie" && (
-                <button onClick={onLogout}>
-                  <LogoutIcon />
-                  <span>Log out</span>
-                </button>
-              )}
-            </nav>
             <div className="card-head">
               <h2>Conversations</h2>
               <button className="btn small primary" onClick={() => setCreating(true)}>
@@ -267,6 +240,62 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
           )}
         </div>
       </div>
+
+      {/* Phones: the rail becomes a tab bar along the bottom. */}
+      {moreOpen && <div className="scrim tabbar-scrim" onClick={() => setMoreOpen(false)} />}
+      {moreOpen && (
+        <div className="more-sheet" role="menu" aria-label="More">
+          <button role="menuitem" onClick={() => (setMoreOpen(false), goPage("memory"))}>
+            <MemoryIcon />
+            <span>Memory</span>
+          </button>
+          <button role="menuitem" onClick={() => (setMoreOpen(false), goPage("settings"))}>
+            <SettingsIcon />
+            <span>Settings</span>
+          </button>
+          <button role="menuitem" onClick={cycleTheme}>
+            {theme === "light" ? <SunIcon /> : theme === "dark" ? <MoonIcon /> : <SystemIcon />}
+            <span>Theme</span>
+            <span className="more-value">{theme === "system" ? "Follows the device" : theme === "light" ? "Light" : "Dark"}</span>
+          </button>
+          {me.via === "cookie" && (
+            <button role="menuitem" onClick={onLogout}>
+              <LogoutIcon />
+              <span>Log out</span>
+              <span className="more-value">{me.account.username}</span>
+            </button>
+          )}
+        </div>
+      )}
+      <nav className="tabbar" aria-label="Pages">
+        {(
+          [
+            [undefined, "Chats", <ChatsIcon key="i" />],
+            ["tasks", "Tasks", <ClockIcon key="i" />],
+            ["research", "Research", <ResearchIcon key="i" />],
+            ["notes", "Notes", <NotesIcon key="i" />],
+          ] as [Page | undefined, string, React.ReactNode][]
+        ).map(([p, label, icon]) => (
+          <button
+            key={label}
+            className={page === p && !moreOpen ? "on" : ""}
+            onClick={() => {
+              setMoreOpen(false);
+              if (p) goPage(p);
+              else if (page) go(undefined);
+              else setListOpen(!listOpen);
+            }}
+          >
+            {icon}
+            <span>{label}</span>
+            {!p && working > 0 && <i className="tab-badge">{working}</i>}
+          </button>
+        ))}
+        <button className={moreOpen || page === "memory" || page === "settings" ? "on" : ""} onClick={() => setMoreOpen(!moreOpen)} aria-expanded={moreOpen}>
+          <MoreIcon />
+          <span>More</span>
+        </button>
+      </nav>
 
       {creating && (
         <NewSession

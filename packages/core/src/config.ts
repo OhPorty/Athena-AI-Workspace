@@ -37,6 +37,8 @@ export interface AthenaConfig {
     trustProxy?: boolean;
     /** The address people open, e.g. https://athena.example.com (checked on live connections). */
     publicOrigin?: string;
+    /** `athena serve` sets up a login service (systemd) so Athena starts at boot. Default true. */
+    startAtLogin?: boolean;
   };
   /** Research: embedding and decision models, and whether conversations run it in the background. */
   research?: { embedModel?: string; system1Model?: string; inBackground?: boolean };

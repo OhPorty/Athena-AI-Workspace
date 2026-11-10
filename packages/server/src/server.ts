@@ -112,6 +112,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   const trustProxy = !!opts.config.server?.trustProxy;
   const webDir = opts.webDir ?? DEFAULT_WEB_DIR;
   const version = codeVersion();
+  const startedAt = Date.now();
 
   const clientIp = (req: http.IncomingMessage) =>
     (trustProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim() : "") || req.socket.remoteAddress || "?";
@@ -148,7 +149,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     };
     try {
       if (!url.pathname.startsWith("/api/")) return serveStatic(webDir, url.pathname, res);
-      if (url.pathname === "/api/health") return send(200, { ok: true, name: "athena", version, busy: manager.list().some((s) => s.busy) });
+      if (url.pathname === "/api/health") return send(200, { ok: true, name: "athena", version, startedAt, busy: manager.list().some((s) => s.busy) });
 
       // Logging in and out.
       if (url.pathname === "/api/login" && req.method === "POST") {

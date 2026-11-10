@@ -3,7 +3,9 @@
 //
 //   athena [prompt]          interactive app
 //   athena -p "prompt"       answer once, plain output, then exit
-//   athena serve | stop      run or stop the server
+//   athena serve | stop      start (in the background) or stop the server
+//   athena status            is it running, and how
+//   athena config [k] [v]    read or change settings
 
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -15,8 +17,11 @@ import { renderMarkdown } from "./markdown.ts";
 import { theme } from "./theme.ts";
 
 const HELP = `Usage: athena [options] [prompt]
-       athena serve [--port <n>]   Run the Athena server in this terminal
-       athena stop                 Stop the background server
+       athena serve                Start the Athena server in the background (a login service by default)
+       athena serve --foreground   Run it in this terminal instead
+       athena status               Is the server running, where, and how
+       athena stop                 Stop the server
+       athena config [key] [value] Read or change settings (same as the web settings page)
        athena account setup        Create the account for the web app (password + authenticator)
 
 Options:
@@ -38,8 +43,68 @@ With -p nobody can answer questions: permission requests are declined and plans 
 const err = (s: string) => console.error(chalk.hex(theme.error)(s));
 const dim = chalk.hex(theme.dim);
 
+/** `athena serve`: start the server without a terminal and return. */
+async function serveInBackground(port?: number) {
+  const { installService, removeService, systemdAvailable, serviceState } = await import("./service.ts");
+  const { BIN_PATH, health, startServerInBackground } = await import("./connect.ts");
+  const { DEFAULT_PORT } = await import("@athena/server");
+  const config = await loadConfig();
+  const p = port ?? config.server?.port ?? DEFAULT_PORT;
+  const notes: string[] = [];
+  // Start at login unless the config says not to (server.startAtLogin).
+  if (port === undefined && (await systemdAvailable())) {
+    if (config.server?.startAtLogin === false) notes.push(...(await removeService()));
+    else notes.push(...(await installService(BIN_PATH, SERVER_LOG)));
+  } else if (config.server?.startAtLogin !== false && process.platform !== "linux") {
+    notes.push("Starting at login needs systemd (Linux); the server runs in the background until you stop it or restart the computer.");
+  }
+  for (const n of notes) console.log(dim(n));
+  const running = await health(p);
+  const state = await serviceState();
+  if (running) {
+    const { codeVersion } = await import("@athena/core");
+    if ((running.version ?? 0) < codeVersion()) {
+      const { ensureServer } = await import("./connect.ts");
+      await ensureServer(p);
+      console.log(`${chalk.hex(theme.gold).bold("Athena server")} restarted on the new code ${dim(`· http://127.0.0.1:${p}`)}`);
+    } else console.log(`${chalk.hex(theme.gold).bold("Athena server")} is already running ${dim(`· http://127.0.0.1:${p}${state.active ? " · as a service" : ""}`)}`);
+    if (!state.active && state.installed) console.log(dim("It was started outside the service; after `athena stop` the next start goes through the service."));
+    return;
+  }
+  const how = await startServerInBackground(p);
+  console.log(`${chalk.hex(theme.gold).bold("Athena server")} started ${dim(`· http://127.0.0.1:${p} · ${how === "service" ? "as a service (starts at login)" : "in the background"} · log ${SERVER_LOG}`)}`);
+}
+
+async function status() {
+  const { health } = await import("./connect.ts");
+  const { serviceState, systemdAvailable, UNIT_PATH } = await import("./service.ts");
+  const { DEFAULT_PORT } = await import("@athena/server");
+  const { codeVersion } = await import("@athena/core");
+  const config = await loadConfig();
+  const port = Number(process.env.ATHENA_PORT) || config.server?.port || DEFAULT_PORT;
+  const h = await health(port);
+  const svc = (await systemdAvailable()) ? await serviceState() : undefined;
+  const ago = (t: number) => {
+    const m = Math.round((Date.now() - t) / 60000);
+    return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
+  };
+  const line = (k: string, v: string) => console.log(`${dim(k.padEnd(13))} ${v}`);
+  console.log(h ? chalk.hex(theme.teal).bold("● Athena server is running") : chalk.hex(theme.error).bold("○ Athena server is not running"));
+  if (h) {
+    line("Address", `http://${config.server?.host ?? "127.0.0.1"}:${port}${config.server?.publicOrigin ? `  (people open ${config.server.publicOrigin})` : ""}`);
+    if (h.startedAt) line("Up for", ago(h.startedAt));
+    line("Code", (h.version ?? 0) < codeVersion() ? chalk.hex(theme.gold)("older than what's installed: `athena serve` restarts it") : "up to date");
+    line("Working", h.busy ? "a conversation is mid-reply" : "idle");
+  }
+  line("Started by", svc?.active ? "the systemd service" : h ? "hand (background or terminal)" : "-");
+  line("At login", svc ? (svc.installed && svc.enabled ? `yes (${UNIT_PATH})` : config.server?.startAtLogin === false ? "no (server.startAtLogin is off)" : "not set up yet: run athena serve") : "needs systemd");
+  if (svc) line("Logged out", svc.linger ? "keeps running" : "stops (linger is off)");
+  line("Log", SERVER_LOG);
+}
+
 async function serve(argv: string[]) {
-  const { values } = parseArgs({ args: argv, options: { port: { type: "string" }, host: { type: "string" } } });
+  const { values } = parseArgs({ args: argv, options: { port: { type: "string" }, host: { type: "string" }, foreground: { type: "boolean" } } });
+  if (!values.foreground) return serveInBackground(values.port ? Number(values.port) : undefined);
   const { startServer, TOKEN_PATH, DEFAULT_PORT } = await import("@athena/server");
   const config = await loadConfig();
   const host = values.host ?? config.server?.host ?? "127.0.0.1";
@@ -63,6 +128,15 @@ async function main() {
   if (process.argv[2] === "account") {
     const { accountCommand } = await import("./account.ts");
     return accountCommand(process.argv.slice(3));
+  }
+  if (process.argv[2] === "status") return status();
+  if (process.argv[2] === "config") {
+    const { configCommand } = await import("./config-command.ts");
+    const client = await ensureServer((await loadConfig()).server?.port);
+    const r = await configCommand(client, process.argv.slice(3).join(" "));
+    (r.tone === "error" ? err : console.log)(r.text);
+    if (r.tone === "error") process.exitCode = 1;
+    return;
   }
   if (process.argv[2] === "stop") {
     const cfg = await loadConfig();

@@ -635,12 +635,22 @@ code, pre { font-family: var(--mono); }
 .settings-body textarea.text-input { min-height: 9em; }
 .set-card textarea.text-input { min-height: 4em; }
 
-/* Phone navigation: the rail's places, at the top of the menu */
-.narrow-nav { display: none; }
+/* Phones: the rail becomes a tab bar along the bottom */
+.tabbar, .more-sheet, .tabbar-scrim { display: none; }
 @media (max-width: 860px) {
-  .narrow-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 10px 10px 8px; border-bottom: 1px solid var(--line); }
-  .narrow-nav button { display: grid; justify-items: center; gap: 3px; border: 0; background: transparent; border-radius: 12px; padding: 8px 2px; color: var(--fg); font-size: 11.5px; }
-  .narrow-nav button svg { width: 20px; height: 20px; }
-  .narrow-nav button.on { background: var(--teal-soft); color: var(--teal); font-weight: 600; }
-  .narrow-nav button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .tabbar { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--rail); color: var(--rail-fg); padding: 6px 6px max(6px, env(safe-area-inset-bottom, 0px)); box-shadow: 0 -6px 24px rgb(0 0 0 / 0.18); }
+  .tabbar button { position: relative; display: grid; justify-items: center; gap: 3px; border: 0; background: transparent; color: inherit; opacity: 0.72; font-size: 11px; font-weight: 600; letter-spacing: 0.01em; padding: 6px 0 4px; border-radius: 14px; }
+  .tabbar button svg { width: 22px; height: 22px; }
+  .tabbar button.on { opacity: 1; color: var(--gold-bright); }
+  .tabbar button.on::before { content: ""; position: absolute; top: 0; left: 50%; width: 22px; height: 3px; border-radius: 3px; transform: translateX(-50%); background: var(--gold-bright); }
+  .tab-badge { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 16px; height: 16px; border-radius: 8px; background: var(--gold); color: #1b1405; font-size: 10px; font-style: normal; display: grid; place-items: center; padding: 0 4px; }
+  .tabbar-scrim { display: block; z-index: 18; }
+  .more-sheet { display: grid; position: fixed; left: 10px; right: 10px; bottom: calc(68px + env(safe-area-inset-bottom, 0px)); z-index: 19; background: var(--card); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); padding: 6px; }
+  .more-sheet button { display: flex; align-items: center; gap: 14px; border: 0; background: transparent; color: var(--fg); padding: 13px 14px; border-radius: 12px; font-size: 15px; font-weight: 550; text-align: left; }
+  .more-sheet button:active, .more-sheet button:hover { background: var(--card-2); }
+  .more-sheet button svg { width: 20px; height: 20px; color: var(--teal); flex: none; }
+  .more-value { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 400; }
+  .stage { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)) !important; }
+  .list { bottom: calc(76px + env(safe-area-inset-bottom, 0px)) !important; }
+  .composer-wrap { padding-bottom: 10px !important; }
 }
