@@ -20,6 +20,7 @@ import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, SHOWN_TYP
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
+import { makeScheduleTool, Scheduler, TaskStore, type TaskInput } from "./tasks.ts";
 import { HttpError, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
 
 export const TOKEN_PATH = path.join(CONFIG_DIR, "server-token");
@@ -35,6 +36,8 @@ export interface ServerOptions {
   token?: string;
   factory?: AgentFactory;
   dbPath?: string;
+  /** How often the scheduler looks for due tasks (tests use a short one). */
+  schedulerIntervalMs?: number;
   /** Called on POST /api/shutdown; without it the route is unavailable. */
   onShutdown?: () => void;
   /** Folder with the built web app. Default: packages/web/dist. */
@@ -78,7 +81,16 @@ const MIME: Record<string, string> = {
 
 export async function startServer(opts: ServerOptions): Promise<{ url: string; port: number; close: () => Promise<void>; manager: SessionManager; accounts: Accounts }> {
   const token = opts.token ?? (await loadOrCreateToken());
-  const manager = new SessionManager({ config: opts.config, factory: opts.factory, dbPath: opts.dbPath });
+  // eslint-disable-next-line prefer-const -- the manager's tools need the scheduler, which needs the manager
+  let scheduler: Scheduler;
+  const manager = new SessionManager({
+    config: opts.config,
+    factory: opts.factory,
+    dbPath: opts.dbPath,
+    extraTools: (who) => [makeScheduleTool(scheduler, who)],
+  });
+  scheduler = new Scheduler(new TaskStore(storePath(opts.config, opts.dbPath)), manager, opts.config.defaultModel, opts.schedulerIntervalMs);
+  scheduler.start();
   const accounts = new Accounts(storePath(opts.config, opts.dbPath));
   const blobs = openBlobs(storePath(opts.config, opts.dbPath));
   const trustProxy = !!opts.config.server?.trustProxy;
@@ -174,6 +186,33 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       }
 
       const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : undefined;
+
+      // Scheduled tasks.
+      const tm = url.pathname.match(/^\/api\/tasks(?:\/([\w-]+))?(?:\/(run))?$/);
+      if (tm) {
+        const [, taskId, taskAction] = tm;
+        try {
+          if (!taskId && req.method === "GET") return send(200, { tasks: scheduler.list(who.viewer) });
+          if (!taskId && req.method === "POST") {
+            const input = body as TaskInput;
+            if (input.workspace && !(await fs.stat(input.workspace).catch(() => undefined))?.isDirectory()) return send(400, { error: `${input.workspace} is not a folder.` });
+            return send(200, scheduler.create(input, who.viewer));
+          }
+          if (taskId && taskAction === "run" && req.method === "POST") {
+            const t = await scheduler.runNow(taskId, who.viewer);
+            return t ? send(200, t) : send(404, { error: "No such task." });
+          }
+          if (taskId && req.method === "PATCH") {
+            const t = scheduler.update(taskId, body as TaskInput, who.viewer);
+            return t ? send(200, t) : send(404, { error: "No such task." });
+          }
+          if (taskId && req.method === "DELETE") return scheduler.delete(taskId, who.viewer) ? send(200, { deleted: true }) : send(404, { error: "No such task." });
+          return send(405, { error: "Method not allowed." });
+        } catch (e) {
+          return send(400, { error: (e as Error).message });
+        }
+      }
+
       const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo|file))?$/);
       if (!m) return send(404, { error: "Not found." });
       const [, id, action] = m;
@@ -284,6 +323,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     accounts,
     close: () =>
       new Promise((resolve) => {
+        scheduler.stop();
         manager.shutdown();
         void closeMcp();
         for (const c of wss.clients) c.terminate();

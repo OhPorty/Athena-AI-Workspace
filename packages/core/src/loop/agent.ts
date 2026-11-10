@@ -39,6 +39,18 @@ export type AgentEvent =
   | { type: "files"; files: MadeFile[] }
   | { type: "turn_end"; reason: "done" | "aborted" | "error"; error?: string };
 
+/** Limits for one run, e.g. a scheduled task that runs with nobody watching. */
+export interface RunOptions {
+  /** Only these tools are offered and allowed. */
+  only?: (tool: Tool) => boolean;
+  /** Tools that don't need the mode's approval this run (always-ask checks inside tools still apply). */
+  preapproved?: (toolName: string) => boolean;
+  /** Small models plan first and wait for approval; off when nobody is there to approve. */
+  planFirst?: boolean;
+  /** The permission mode for this run, whatever the session's is. */
+  mode?: PermissionMode;
+}
+
 export interface AgentOptions {
   provider: Provider;
   model: string;
@@ -144,7 +156,18 @@ export class Agent {
     this.notes.push(note);
   }
 
-  async *run(userText: string, signal?: AbortSignal, images?: ImagePart[]): AsyncGenerator<AgentEvent> {
+  private runOpts: RunOptions = {};
+
+  async *run(userText: string, signal?: AbortSignal, images?: ImagePart[], runOpts: RunOptions = {}): AsyncGenerator<AgentEvent> {
+    this.runOpts = runOpts;
+    try {
+      yield* this.turn(userText, signal, images);
+    } finally {
+      this.runOpts = {};
+    }
+  }
+
+  private async *turn(userText: string, signal?: AbortSignal, images?: ImagePart[]): AsyncGenerator<AgentEvent> {
     const hooks = this.opts.hooks;
     const sessionInfo = { session: this.memory.sessionId };
     let hookContext = "";
@@ -168,7 +191,9 @@ export class Agent {
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
-    let turnMode: PermissionMode = small && this.opts.planFirst !== false && !this.opts.readOnly ? "plan" : this.mode;
+    const planFirst = (this.runOpts.planFirst ?? this.opts.planFirst) !== false;
+    const baseMode = this.runOpts.mode ?? this.mode;
+    let turnMode: PermissionMode = small && planFirst && !this.opts.readOnly ? "plan" : baseMode;
     const ctx: ToolContext = {
       cwd: this.opts.cwd,
       readFiles: this.readFiles,
@@ -323,7 +348,7 @@ export class Agent {
 
           if (call.name === "todo" || call.name === "propose_plan") yield { type: "plan", steps: plan.steps.map((s) => ({ ...s })) };
           if (call.name === "propose_plan" && !raw.isError && turnMode === "plan") {
-            turnMode = this.mode === "plan" ? "ask" : this.mode;
+            turnMode = baseMode === "plan" ? "ask" : baseMode;
             yield { type: "mode", mode: turnMode, reason: "plan approved" };
           }
         }
@@ -336,16 +361,18 @@ export class Agent {
 
   /** Plan mode offers only what can look around, plus propose_plan. Other modes offer everything else. */
   private toolsFor(mode: PermissionMode): Tool[] {
-    const looking = this.opts.tools.filter((t) => t.readOnly || t.name === "bash");
+    const only = this.runOpts.only;
+    const tools = only ? this.opts.tools.filter(only) : this.opts.tools;
+    const looking = tools.filter((t) => t.readOnly || t.name === "bash");
     if (this.opts.readOnly) return looking;
     if (mode === "plan") return [...looking, proposePlanTool];
-    return this.opts.tools;
+    return tools;
   }
 
   private async runTool(call: ToolCall, ctx: ToolContext, mode: PermissionMode): Promise<ToolResult> {
     const tool = this.toolsByName.get(call.name);
-    if (!tool) {
-      return { content: `There is no tool named "${call.name}". Available tools: ${this.toolsFor(mode).map((t) => t.name).join(", ")}.`, isError: true };
+    if (!tool || (this.runOpts.only && !this.runOpts.only(tool) && tool !== proposePlanTool)) {
+      return { content: `There is no tool named "${call.name}" here. Available tools: ${this.toolsFor(mode).map((t) => t.name).join(", ")}.`, isError: true };
     }
     if (call.parseError) return { content: `The arguments for ${call.name} could not be read: ${call.parseError}. Send them again as a JSON object.`, isError: true };
     const checked = validateArgs(tool.parameters, call.args);
@@ -359,7 +386,7 @@ export class Agent {
     if (mode !== "plan" && call.name === "propose_plan") {
       return { content: "You can already make changes; use todo to track your steps.", isError: true };
     }
-    const reason = modeApproval(mode, tool.name, tool.readOnly, checked.args);
+    const reason = this.runOpts.preapproved?.(tool.name) ? undefined : modeApproval(mode, tool.name, tool.readOnly, checked.args);
     if (reason) {
       const summary = tool.name === "bash" ? String(checked.args.command) : `${tool.name} ${String(checked.args.path ?? "")}`;
       if (!(await ctx.ask({ tool: tool.name, summary, reason }))) {

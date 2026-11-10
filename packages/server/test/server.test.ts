@@ -322,3 +322,77 @@ describe("workspace files", () => {
     expect((await get("main.ts")).status).toBe(400);
   });
 });
+
+describe("scheduled tasks", () => {
+  it("run in their own conversation with only reading tools, decline what would ask, and record the result", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-task-"));
+    const workspace = path.join(dir, "ws");
+    await fs.mkdir(workspace);
+    const offered: string[][] = [];
+    const rounds: StreamEvent[][] = [
+      [call("w", "write", { path: "x.txt", content: "no" }), { type: "done", stopReason: "tool_calls" }],
+      [call("b", "bash", { command: "touch made.txt" }), { type: "done", stopReason: "tool_calls" }],
+      [{ type: "text", text: "Checked the news: all quiet." }, { type: "done", stopReason: "end" }],
+    ];
+    const provider: Provider = {
+      id: "fake",
+      async *chat(req) {
+        offered.push((req.tools ?? []).map((t) => t.name));
+        for (const ev of rounds.shift() ?? end("(done)")) yield ev;
+      },
+      async listModels() {
+        return [];
+      },
+    };
+    const server = await startServer({
+      config: { providers: { ollama: { type: "ollama" } }, defaultModel: "ollama:fake", defaultMode: "full-auto" },
+      port: 0, token: "secret", dbPath: path.join(dir, "a.db"), schedulerIntervalMs: 50,
+      factory: (o) => createAgent({ ...o, provider, snapshots: false }),
+    });
+    closers.push(server.close);
+    const h = { authorization: "Bearer secret", "content-type": "application/json" };
+    const res = await fetch(`${server.url}/api/tasks`, {
+      method: "POST", headers: h,
+      body: JSON.stringify({ title: "News", prompt: "Check the news", workspace, schedule: { kind: "once", at: Date.now() } }),
+    });
+    const task = (await res.json()) as { id: string; scheduleText: string };
+    expect(task.scheduleText).toMatch(/^once/);
+    let t: any;
+    for (let i = 0; i < 100; i++) {
+      t = ((await (await fetch(`${server.url}/api/tasks`, { headers: h })).json()) as { tasks: any[] }).tasks[0];
+      if (t.lastResult) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(t.lastResult).toEqual({ ok: true, summary: "Checked the news: all quiet." });
+    expect(t.active).toBe(false);
+    // Only reading tools were offered; no writing and no scheduling more tasks.
+    expect(offered[0]).toContain("read");
+    expect(offered[0]).toContain("bash");
+    expect(offered[0]).not.toContain("write");
+    expect(offered[0]).not.toContain("schedule");
+    // The write was refused, and the command was declined even though the session default is full-auto.
+    await expect(fs.stat(path.join(workspace, "x.txt"))).rejects.toThrow();
+    await expect(fs.stat(path.join(workspace, "made.txt"))).rejects.toThrow();
+    const client = new AthenaClient(server.url, "secret");
+    const convo = await client.getSession(t.sessionId);
+    expect(convo.title).toBe("⏱ News");
+    expect(convo.messages.find((m) => m.role === "user")?.content).toContain("Check the news");
+  });
+
+  it("can be set up from chat with the schedule tool", async () => {
+    const { client, workspace, server } = await setup([
+      [call("s", "schedule", { prompt: "Water the plants reminder", daily_at: "08:00", days: ["sat", "sun"] }), { type: "done", stopReason: "tool_calls" }],
+      end("Scheduled."),
+    ]);
+    const s = await client.openSession({ workspace, mode: "full-auto" });
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "remind me on weekends" });
+    const done = (await box.wait((m) => m.type === "event" && m.event.type === "tool_end")) as any;
+    expect(done.event.result.content).toContain("weekends at 08:00");
+    await box.wait(turnEnd);
+    const list = (await (await fetch(`${server.url}/api/tasks`, { headers: { authorization: "Bearer secret" } })).json()) as { tasks: any[] };
+    expect(list.tasks[0]).toMatchObject({ workspace, schedule: { kind: "daily", time: "08:00", days: [0, 6] }, powers: { edit: false, commands: false, mcp: false } });
+    stream.close();
+  });
+});

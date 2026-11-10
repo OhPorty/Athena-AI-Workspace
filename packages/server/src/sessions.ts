@@ -11,6 +11,8 @@ import {
   expandCommand,
   IMAGE_TYPES,
   type ImagePart,
+  type RunOptions,
+  type Tool,
   openStore,
   storePath,
   type AgentSession,
@@ -55,12 +57,20 @@ export class LiveSession {
     return this.agent.session.id;
   }
 
-  /** Called by the agent when it needs a yes. Waits for a client to answer. */
+  /** A scheduled run: nobody is there to answer. */
+  private unattended = false;
+
+  /** Called by the agent when it needs a yes. Waits for a client to answer (declined at once during a scheduled run). */
   ask(request: PermissionRequest): Promise<boolean> {
+    if (this.unattended) {
+      this.broadcast({ type: "event", event: { type: "notice", text: `Declined, since a scheduled run can't ask: ${request.summary}` } });
+      return Promise.resolve(false);
+    }
     return this.question({ type: "ask", id: randomUUID(), request }) as Promise<boolean>;
   }
 
   approvePlan(plan: { summary: string; steps: string[] }): Promise<PlanDecision> {
+    if (this.unattended) return Promise.resolve({ approved: true });
     return this.question({ type: "plan", id: randomUUID(), plan }) as Promise<PlanDecision>;
   }
 
@@ -150,7 +160,7 @@ export class LiveSession {
   }
 
   /** Run one turn. Resolves when it ends; events go to every connected client. */
-  async prompt(text: string, attached: PromptImage[] = []): Promise<void> {
+  async prompt(text: string, attached: PromptImage[] = [], opts: { unattended?: boolean; run?: RunOptions } = {}): Promise<void> {
     if (this.busy) throw new Error("A turn is already running in this session.");
     let images: ImagePart[] | undefined;
     if (attached.length) {
@@ -173,13 +183,14 @@ export class LiveSession {
       text = expandCommand(cmd, slash[2] ?? "");
     }
     this.busy = true;
+    this.unattended = !!opts.unattended;
     this.controller = new AbortController();
     // Mirror what the store records, so summaries are current without re-reading it.
     this.agent.session.title ??= text.slice(0, 80);
     this.agent.session.lastActive = Date.now();
     this.broadcast({ type: "turn_start", text, ...(images ? { images: images.map(({ data: _d, ...ref }) => ref) } : {}) });
     try {
-      for await (const event of this.agent.agent.run(text, this.controller.signal, images)) {
+      for await (const event of this.agent.agent.run(text, this.controller.signal, images, opts.run)) {
         this.broadcast({ type: "event", event });
         if (event.type === "plan") this.broadcast({ type: "plan", steps: event.steps });
       }
@@ -187,6 +198,7 @@ export class LiveSession {
       this.broadcast({ type: "error", message: (err as Error).message });
     } finally {
       this.busy = false;
+      this.unattended = false;
       this.controller = undefined;
       const pending = this.pendingSettings;
       this.pendingSettings = undefined;
@@ -210,6 +222,8 @@ export class LiveSession {
 export interface SessionManagerOptions {
   config: AthenaConfig;
   factory?: AgentFactory;
+  /** Tools the server adds to each conversation (e.g. schedule), given who it belongs to. */
+  extraTools?: (who: { viewer: Viewer; cwd: string; model: () => string | undefined }) => Tool[];
   /** Override the database path (tests). */
   dbPath?: string;
 }
@@ -275,13 +289,17 @@ export class SessionManager {
     return this.start({ model, cwd: workspace, resume, mode: body.mode, accountId: viewer.accountId });
   }
 
+  setTitle(id: string, title: string) {
+    this.store.setTitle(id, title);
+  }
+
   /** A session by id, loading it from the database if it isn't running. */
   async get(id: string, viewer: Viewer = LOCAL_OWNER): Promise<LiveSession> {
     const info = this.store.getSession(id);
     if (!info || !this.canSee(info, viewer)) throw new HttpError(404, `No session ${id}.`);
     const l = this.live.get(id);
     if (l) return l;
-    return this.start({ model: info.model, cwd: info.workspace, resume: id });
+    return this.start({ model: info.model, cwd: info.workspace, resume: id, accountId: info.accountId });
   }
 
   private async start(o: { model: string; cwd: string; resume?: string; mode?: PermissionMode; accountId?: string }): Promise<LiveSession> {
@@ -289,6 +307,7 @@ export class SessionManager {
     try {
       live.agent = await this.factory({
         model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath, accountId: o.accountId,
+        extraTools: this.opts.extraTools?.({ viewer: { accountId: o.accountId, owner: !o.accountId }, cwd: o.cwd, model: () => live.agent?.settings().model }),
         ask: (req) => live.ask(req),
         approvePlan: (plan) => live.approvePlan(plan),
         onSubagentEvent: (run, event) => {

@@ -1,6 +1,6 @@
 export * from "./providers/index.ts";
 export * from "./tools/index.ts";
-export { Agent, type AgentEvent, type AgentOptions } from "./loop/agent.ts";
+export { Agent, type AgentEvent, type AgentOptions, type RunOptions } from "./loop/agent.ts";
 export { buildSystemPrompt, INSTRUCTION_FILE } from "./prompt/system.ts";
 export { classifyCommand } from "./permissions/commands.ts";
 export { loadConfig, CONFIG_DIR, type AthenaConfig } from "./config.ts";
@@ -21,3 +21,4 @@ export { codeVersion } from "./version.ts";
 export { BlobStore, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./memory/blobs.ts";
 export { findMadeFiles, SHOWN_TYPES, type MadeFile } from "./files/made.ts";
 export { githubRepoTool, parseRepo } from "./tools/github.ts";
+export { checkSchedule, describeSchedule, nextRun, parseCron, type Schedule } from "./tasks/schedule.ts";

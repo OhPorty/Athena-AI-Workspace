@@ -201,6 +201,11 @@ export class MemoryStore {
     this.db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(title, sessionId);
   }
 
+  /** The first message names a conversation, unless it already has a name. */
+  setTitleIfMissing(sessionId: string, title: string) {
+    this.db.prepare("UPDATE sessions SET title = ? WHERE id = ? AND (title IS NULL OR title = '')").run(title, sessionId);
+  }
+
   addMessage(sessionId: string, m: StoredMessage) {
     const msg = m.message as Message & { toolCalls?: ToolCall[]; toolCallId?: string; toolName?: string; isError?: boolean; thinking?: string; images?: ImagePart[] };
     // Images are stored by reference only; their bytes live in the blob store.

@@ -30,6 +30,8 @@ export interface CreateAgentOptions {
   ask: (req: PermissionRequest) => Promise<boolean>;
   config?: AthenaConfig;
   tools?: Tool[];
+  /** Tools added to the usual set (e.g. the server's schedule tool). */
+  extraTools?: Tool[];
   /** Defaults to a fresh folder under the system temp folder. */
   scratchDir?: string;
   wrapShell?: (argv: string[]) => string[];
@@ -229,7 +231,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools],
+    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,

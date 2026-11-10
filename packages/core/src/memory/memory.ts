@@ -101,7 +101,7 @@ export class ConversationMemory implements RecallSource {
 
   beginTurn(userText: string, images?: ImagePart[]) {
     this.turn++;
-    if (this.turn === 1 && this.opts.store && this.opts.sessionId) this.opts.store.setTitle(this.opts.sessionId, (userText || "Image").slice(0, 80));
+    if (this.turn === 1 && this.opts.store && this.opts.sessionId) this.opts.store.setTitleIfMissing(this.opts.sessionId, (userText || "Image").slice(0, 80));
     const stored = images?.length ? images.map((im) => this.keep(im)) : undefined;
     this.add({ role: "user", content: userText, ...(stored ? { images: stored } : {}) });
   }
