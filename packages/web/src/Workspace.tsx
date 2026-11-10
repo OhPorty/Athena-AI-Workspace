@@ -1,11 +1,14 @@
 import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { PermissionMode, ThinkingLevel } from "@athena/core";
 import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
-import { api, ApiError, connect, type Folder, type Me } from "./api.ts";
+import { api, ApiError, connect, type Me } from "./api.ts";
+import { FolderField } from "./FolderField.tsx";
+import { ago, base, hueFor, initials, modelName } from "./util.ts";
 import { Composer, MODES, MODE_LABEL, Question, Thread, type Attachment, type ComposerSettings } from "./Chat.tsx";
 import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
-import { AthenaMark, ChatsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+import { Tasks } from "./Tasks.tsx";
+import { AthenaMark, ChatsIcon, ClockIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
 
 type Theme = "system" | "light" | "dark";
 
@@ -27,32 +30,12 @@ export function applyTheme(t: Theme) {
 }
 
 const sessionFromPath = () => location.pathname.match(/^\/s\/([\w-]+)/)?.[1];
-const base = (p: string) => p.split("/").filter(Boolean).at(-1) ?? p;
-const modelName = (m: string) => m.replace(/^[^:]+:/, "").replace(/^hf\.co\/[^/]+\//, "");
-
-/** A stable color per workspace, so its conversations are easy to spot. */
-const HUES = ["#2bb3a8", "#d9a62e", "#e0735a", "#5b8def", "#9b7be0", "#4cbf7f", "#d9628f"];
-function hueFor(s: string): string {
-  let h = 0;
-  for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return HUES[h % HUES.length]!;
-}
-function initials(s: string): string {
-  const words = base(s).replace(/[-_.]+/g, " ").trim().split(/\s+/);
-  return ((words[0]?.[0] ?? "?") + (words[1]?.[0] ?? "")).toUpperCase();
-}
-function ago(t: number): string {
-  const s = Math.round((Date.now() - t) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}
-
+const onTasksPage = () => location.pathname === "/tasks";
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [models, setModels] = useState<{ defaultModel?: string; models?: string[] }>({});
   const [current, setCurrent] = useState<string | undefined>(sessionFromPath());
+  const [tasksPage, setTasksPage] = useState(onTasksPage());
   const [creating, setCreating] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   // On wide screens the details card sits beside the conversation; on narrow ones it's a drawer, closed until asked for.
@@ -74,7 +57,10 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
     return () => clearInterval(t);
   }, [refresh]);
   useEffect(() => {
-    const onPop = () => setCurrent(sessionFromPath());
+    const onPop = () => {
+      setCurrent(sessionFromPath());
+      setTasksPage(onTasksPage());
+    };
     addEventListener("popstate", onPop);
     return () => removeEventListener("popstate", onPop);
   }, []);
@@ -82,6 +68,13 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const go = (id: string | undefined) => {
     history.pushState(null, "", id ? `/s/${id}` : "/");
     setCurrent(id);
+    setTasksPage(false);
+    setListOpen(false);
+  };
+  const goTasks = () => {
+    history.pushState(null, "", "/tasks");
+    setCurrent(undefined);
+    setTasksPage(true);
     setListOpen(false);
   };
   const cycleTheme = () => {
@@ -98,12 +91,15 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
         <span className="rail-logo" title="Athena">
           <AthenaMark />
         </span>
-        <button className="rail-btn active" aria-label="Conversations" title="Conversations" onClick={() => setListOpen(!listOpen)}>
+        <button className={`rail-btn ${tasksPage ? "" : "active"}`} aria-label="Conversations" title="Conversations" onClick={() => (tasksPage ? go(undefined) : setListOpen(!listOpen))}>
           <ChatsIcon />
           {working > 0 && <span className="rail-badge">{working}</span>}
         </button>
         <button className="rail-btn" aria-label="New conversation" title="New conversation" onClick={() => setCreating(true)}>
           <PlusIcon />
+        </button>
+        <button className={`rail-btn ${tasksPage ? "active" : ""}`} aria-label="Scheduled tasks" title="Scheduled tasks" onClick={goTasks}>
+          <ClockIcon />
         </button>
         <button className="rail-btn" aria-label="Details" title="Details" onClick={() => setDetailsOpen(!detailsOpen)}>
           <PanelIcon />
@@ -178,7 +174,9 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
             </nav>
           </aside>
 
-          {current ? (
+          {tasksPage ? (
+            <Tasks recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)} models={models.models ?? []} onOpen={go} />
+          ) : current ? (
             <Session key={current} id={current} models={models.models ?? []} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} />
           ) : (
             <main className="card chat">
@@ -492,22 +490,12 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
 }
 
 function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose: () => void; onCreated: (s: SessionDetail) => void }) {
-  const [folder, setFolder] = useState<Folder>();
   const [workspace, setWorkspace] = useState(recent[0] ?? "");
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
   const [mode, setMode] = useState<PermissionMode>("ask");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-
-  const browse = (p?: string) =>
-    api
-      .folders(p)
-      .then((f) => {
-        setFolder(f);
-        setWorkspace(f.path);
-      })
-      .catch((e: ApiError) => setError(e.message));
 
   useEffect(() => {
     api
@@ -517,7 +505,6 @@ function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose:
         setModel(m.defaultModel ?? m.models[0] ?? "");
       })
       .catch(() => undefined);
-    if (!recent.length) void browse();
   }, []);
 
   const create = async () => {
@@ -535,37 +522,7 @@ function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose:
     <div className="overlay" onClick={onClose}>
       <div className="dialog" role="dialog" aria-label="New conversation" onClick={(e) => e.stopPropagation()}>
         <h2>New conversation</h2>
-        {recent.length > 0 && (
-          <div className="field">
-            <span className="label">Recent folders</span>
-            <div className="recent">
-              {recent.map((r) => (
-                <button key={r} className={r === workspace ? "on" : ""} onClick={() => (setWorkspace(r), setFolder(undefined))} title={r}>
-                  <span className="session-avatar tiny" style={{ background: hueFor(r) }}>
-                    {initials(r)}
-                  </span>
-                  {base(r)}
-                </button>
-              ))}
-              <button onClick={() => browse(workspace || undefined)}>Browse…</button>
-            </div>
-          </div>
-        )}
-        <div className="field">
-          <span className="label">Folder</span>
-          <div className="folder-path">{workspace || "Choose a folder"}</div>
-        </div>
-        {folder && (
-          <div className="folder-list">
-            {folder.parent && <button onClick={() => browse(folder.parent!)}>↑ Up</button>}
-            {folder.dirs.map((d) => (
-              <button key={d.path} onClick={() => browse(d.path)}>
-                {d.name}
-              </button>
-            ))}
-            {folder.dirs.length === 0 && <div className="muted pad">No folders inside.</div>}
-          </div>
-        )}
+        <FolderField recent={recent} value={workspace} onChange={setWorkspace} onError={setError} />
         <div className="field">
           <span className="label">Model</span>
           <Menu
