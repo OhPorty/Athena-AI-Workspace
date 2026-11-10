@@ -22,3 +22,4 @@ export { BlobStore, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./memory/blobs.ts";
 export { findMadeFiles, SHOWN_TYPES, type MadeFile } from "./files/made.ts";
 export { githubRepoTool, parseRepo } from "./tools/github.ts";
 export { checkSchedule, describeSchedule, nextRun, parseCron, type Schedule } from "./tasks/schedule.ts";
+export { Memories, openMemories, describeMemories, makeMemoryTool, type Fact, type MemoryScope } from "./memory/facts.ts";

@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, openMemories, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -88,7 +88,9 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     factory: opts.factory,
     dbPath: opts.dbPath,
     extraTools: (who) => [makeScheduleTool(scheduler, who)],
+    ownerAccountId: () => accounts.owner()?.id,
   });
+  const memories = openMemories(storePath(opts.config, opts.dbPath));
   scheduler = new Scheduler(new TaskStore(storePath(opts.config, opts.dbPath)), manager, opts.config.defaultModel, opts.schedulerIntervalMs);
   scheduler.start();
   const accounts = new Accounts(storePath(opts.config, opts.dbPath));
@@ -186,6 +188,30 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       }
 
       const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : undefined;
+
+      // Long-term memory. This computer's own clients (the token) share the owner's.
+      const mm = url.pathname.match(/^\/api\/memories(?:\/([\w-]+))?$/);
+      if (mm) {
+        const memId = mm[1];
+        const owner = who.viewer.accountId ?? accounts.owner()?.id;
+        const mine = (id: string) => {
+          const f = memories.get(id);
+          return f && f.accountId === owner ? f : undefined;
+        };
+        try {
+          if (!memId && req.method === "GET") return send(200, { memories: memories.list(owner) });
+          if (!memId && req.method === "POST") {
+            const b = body as { scope?: string; text?: string; workspace?: string };
+            return send(200, memories.add(owner, b.scope === "project" ? "project" : "user", String(b.text ?? ""), b.workspace ? path.resolve(b.workspace) : undefined));
+          }
+          if (memId && !mine(memId)) return send(404, { error: "No such memory." });
+          if (memId && req.method === "PATCH") return send(200, memories.update(memId, String((body as { text?: string }).text ?? "")));
+          if (memId && req.method === "DELETE") return send(200, { deleted: memories.delete(memId) });
+          return send(405, { error: "Method not allowed." });
+        } catch (e) {
+          return send(400, { error: (e as Error).message });
+        }
+      }
 
       // Scheduled tasks.
       const tm = url.pathname.match(/^\/api\/tasks(?:\/([\w-]+))?(?:\/(run))?$/);

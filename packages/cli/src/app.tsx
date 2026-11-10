@@ -69,7 +69,13 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
   const [showThinking, setShowThinking] = useState(false);
   const [running, setRunning] = useState<{ id: string; name: string; preview: string }[]>([]);
   const [helper, setHelper] = useState<{ description: string; kind: string; calls: number; current?: string } | undefined>();
-  const [question, setQuestion] = useState<PendingQuestion | undefined>(initial.pending[0]);
+  const [question, setQuestionState] = useState<PendingQuestion | undefined>(initial.pending[0]);
+  // Keys read the question from a ref: a key pressed right as a question appears must answer it, not land in the editor.
+  const questionRef = useRef<PendingQuestion | undefined>(initial.pending[0]);
+  const setQuestion = useCallback((next: PendingQuestion | undefined | ((q: PendingQuestion | undefined) => PendingQuestion | undefined)) => {
+    questionRef.current = typeof next === "function" ? next(questionRef.current) : next;
+    setQuestionState(questionRef.current);
+  }, []);
   const [contextUsed, setContextUsed] = useState(0);
   const [startedAt, setStartedAt] = useState(0);
   const [, setTick] = useState(0);
@@ -378,6 +384,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
     const input = ed.value;
     const cursor = ed.cursor;
     // A waiting question takes the keyboard first.
+    const question = questionRef.current;
     if (question) {
       if (question.type === "ask") {
         if (ch === "y" || ch === "Y") post({ type: "answer", id: question.id, allow: true });

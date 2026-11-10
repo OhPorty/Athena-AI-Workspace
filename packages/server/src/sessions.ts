@@ -226,6 +226,8 @@ export interface SessionManagerOptions {
   extraTools?: (who: { viewer: Viewer; cwd: string; model: () => string | undefined }) => Tool[];
   /** Override the database path (tests). */
   dbPath?: string;
+  /** The owner's account, if there is one: conversations started on this computer share its memory. */
+  ownerAccountId?: () => string | undefined;
 }
 
 export class SessionManager {
@@ -307,6 +309,7 @@ export class SessionManager {
     try {
       live.agent = await this.factory({
         model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath, accountId: o.accountId,
+        memoryAccountId: o.accountId ? undefined : this.opts.ownerAccountId?.(),
         extraTools: this.opts.extraTools?.({ viewer: { accountId: o.accountId, owner: !o.accountId }, cwd: o.cwd, model: () => live.agent?.settings().model }),
         ask: (req) => live.ask(req),
         approvePlan: (plan) => live.approvePlan(plan),

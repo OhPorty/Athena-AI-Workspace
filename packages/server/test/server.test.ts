@@ -396,3 +396,28 @@ describe("scheduled tasks", () => {
     stream.close();
   });
 });
+
+describe("memory", () => {
+  it("conversations on this computer share the owner's memory, and the API edits it", async () => {
+    const { server, client, workspace, dbPath } = await setup([
+      [call("m", "memory", { about: "project", text: "Deploys with fly.io." }), { type: "done", stopReason: "tool_calls" }],
+      end("Noted."),
+    ]);
+    const { Accounts, newTotpSecret } = await import("../src/index.ts");
+    const owner = await new Accounts(dbPath).create("me", "a long enough password here", newTotpSecret(), "owner");
+    const s = await client.openSession({ workspace });
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "we deploy with fly" });
+    await box.wait(turnEnd);
+    stream.close();
+    const h = { authorization: "Bearer secret", "content-type": "application/json" };
+    const list = (await (await fetch(`${server.url}/api/memories`, { headers: h })).json()) as { memories: any[] };
+    expect(list.memories).toMatchObject([{ accountId: owner.id, scope: "project", workspace, text: "Deploys with fly.io." }]);
+    const id = list.memories[0].id;
+    expect(await (await fetch(`${server.url}/api/memories/${id}`, { method: "PATCH", headers: h, body: JSON.stringify({ text: "Deploys with fly.io (staging first)." }) })).json()).toMatchObject({ text: "Deploys with fly.io (staging first)." });
+    expect((await fetch(`${server.url}/api/memories`, { method: "POST", headers: h, body: JSON.stringify({ scope: "user", text: "Name is Sam." }) })).status).toBe(200);
+    expect(await (await fetch(`${server.url}/api/memories/${id}`, { method: "DELETE", headers: h })).json()).toEqual({ deleted: true });
+    expect(((await (await fetch(`${server.url}/api/memories`, { headers: h })).json()) as { memories: any[] }).memories.map((m) => m.text)).toEqual(["Name is Sam."]);
+  });
+});

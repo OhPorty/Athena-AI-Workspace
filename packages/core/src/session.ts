@@ -13,6 +13,7 @@ import { mcpTools, type McpStatus } from "./extensions/mcp.ts";
 import { describeSkills, loadCommands, loadSkills, makeSkillTool, type SlashCommand } from "./extensions/skills.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
 import { BlobStore } from "./memory/blobs.ts";
+import { describeMemories, makeMemoryTool, openMemories } from "./memory/facts.ts";
 import { Snapshots } from "./memory/snapshots.ts";
 import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } from "./memory/store.ts";
 import { modelSummarizer, type Summarizer } from "./memory/summarize.ts";
@@ -30,6 +31,8 @@ export interface CreateAgentOptions {
   ask: (req: PermissionRequest) => Promise<boolean>;
   config?: AthenaConfig;
   tools?: Tool[];
+  /** Whose long-term memory this conversation uses, when not its own account's (e.g. the owner's, for conversations started on this computer). */
+  memoryAccountId?: string;
   /** Tools added to the usual set (e.g. the server's schedule tool). */
   extraTools?: Tool[];
   /** Defaults to a fresh folder under the system temp folder. */
@@ -176,7 +179,16 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const webTools = makeWebTools({ searchUrl: config.search?.url, autoRead: current.profile.tier === "small" ? 3 : 0 });
   const skills = await loadSkills(opts.cwd, undefined, { builtin: current.profile.tier !== "small" });
   const commands = await loadCommands(opts.cwd);
-  const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: current.spec, scratchDir, extra: [describeSkills(skills)] });
+  // Long-term memory belongs to the conversation's account (a resumed one keeps its own).
+  const memories = openMemories(dbFile);
+  const memoryOwner = session.accountId ?? opts.accountId ?? opts.memoryAccountId;
+  const memoryTool = makeMemoryTool(memories, { accountId: memoryOwner, workspace: opts.cwd });
+  const systemPrompt = await buildSystemPrompt({
+    cwd: opts.cwd,
+    model: current.spec,
+    scratchDir,
+    extra: [describeMemories(memories.list(memoryOwner, { workspace: opts.cwd })), describeSkills(skills)],
+  });
   const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[current.profile.tier], contextWindow, store, sessionId: session.id, blobs });
 
   // Summaries come from the model in use unless config names another.
@@ -231,7 +243,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, memoryTool, ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
