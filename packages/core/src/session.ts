@@ -13,7 +13,7 @@ import { MemoryStore, workspaceHash, type SessionInfo } from "./memory/store.ts"
 import { modelSummarizer } from "./memory/summarize.ts";
 import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
-import { createProvider, resolveModel, type ModelInfo } from "./providers/index.ts";
+import { createProvider, resolveModel, type ModelInfo, type Provider } from "./providers/index.ts";
 import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
 
 export interface CreateAgentOptions {
@@ -35,6 +35,8 @@ export interface CreateAgentOptions {
   approvePlan?: (plan: { summary: string; steps: string[] }) => Promise<PlanDecision>;
   /** Take undo snapshots (default true). */
   snapshots?: boolean;
+  /** Use this provider instead of one built from config (tests, embedding). */
+  provider?: Provider;
 }
 
 export interface AgentSession {
@@ -52,7 +54,8 @@ export interface AgentSession {
 }
 
 const stores = new Map<string, MemoryStore>();
-function openStore(file: string): MemoryStore {
+/** One store per database file, shared by every session that uses it. */
+export function openStore(file: string): MemoryStore {
   let store = stores.get(file);
   if (!store) {
     store = new MemoryStore(file);
@@ -61,12 +64,16 @@ function openStore(file: string): MemoryStore {
   return store;
 }
 
+export function storePath(config: AthenaConfig, override?: string): string {
+  return override ?? config.dbPath ?? path.join(CONFIG_DIR, "athena.db");
+}
+
 export async function createAgent(opts: CreateAgentOptions): Promise<AgentSession> {
   const config = opts.config ?? (await loadConfig());
   const { providerName, model } = resolveModel(opts.model, config.providers);
   const providerCfg = config.providers[providerName];
   if (!providerCfg) throw new Error(`Unknown provider "${providerName}"`);
-  const provider = createProvider(providerName, providerCfg);
+  const provider = opts.provider ?? createProvider(providerName, providerCfg);
   const spec = `${providerName}:${model}`;
   const override = config.models?.[spec] ?? config.models?.[opts.model] ?? {};
   const info: ModelInfo = (await provider.describe?.(model).catch(() => undefined)) ?? { id: model };
@@ -78,7 +85,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const contextWindow =
     override.contextWindow ?? config.contextWindow ?? (providerCfg.type === "ollama" ? undefined : info.contextWindow) ?? 32768;
 
-  const store = openStore(opts.dbPath ?? config.dbPath ?? path.join(CONFIG_DIR, "athena.db"));
+  const store = openStore(storePath(config, opts.dbPath));
   let session: SessionInfo | undefined;
   if (opts.resume) {
     session = opts.resume === "latest" ? store.latestSession(opts.cwd) : store.getSession(opts.resume);

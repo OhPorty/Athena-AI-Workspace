@@ -1,0 +1,9 @@
+{
+  "name": "@athena/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@athena/core": "*", "ws": "^8.18.0" },
+  "devDependencies": { "@types/ws": "^8.5.12" }
+}

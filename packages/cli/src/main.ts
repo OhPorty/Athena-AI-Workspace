@@ -18,6 +18,7 @@ const c = {
 };
 
 const HELP = `Usage: athena [options] [prompt]
+       athena serve [--port <n>]     Start the Athena server (the web app and clients connect to it)
 
 Options:
   -m, --model <provider:model>  Model to use, e.g. ollama:qwen3.5:4b
@@ -39,7 +40,26 @@ Chat commands:
   /clear         start a new conversation (the old one stays saved)
   /exit, /help`;
 
+async function serve(argv: string[]) {
+  const { values } = parseArgs({ args: argv, options: { port: { type: "string" }, host: { type: "string" } } });
+  const { startServer, TOKEN_PATH, DEFAULT_PORT } = await import("@athena/server");
+  const config = await loadConfig();
+  const host = values.host ?? "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "localhost") {
+    console.log(c.yellow(`Listening on ${host}: anyone who can reach it and has the token can use Athena on this computer.`));
+  }
+  const server = await startServer({ config, host, port: values.port ? Number(values.port) : DEFAULT_PORT });
+  console.log(`${c.bold("Athena server")} ${c.dim(`· ${server.url} · token in ${TOKEN_PATH}`)}`);
+  const shutdown = async () => {
+    await server.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
 async function main() {
+  if (process.argv[2] === "serve") return serve(process.argv.slice(3));
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {

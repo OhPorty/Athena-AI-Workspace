@@ -152,6 +152,14 @@ export class MemoryStore {
     return row ? toSession(row) : undefined;
   }
 
+  /** Sessions, newest first; only one workspace's when given. */
+  listSessions(workspace?: string, limit = 100): SessionInfo[] {
+    const rows = workspace
+      ? this.db.prepare("SELECT * FROM sessions WHERE workspace_hash = ? ORDER BY last_active DESC LIMIT ?").all(workspaceHash(workspace), limit)
+      : this.db.prepare("SELECT * FROM sessions ORDER BY last_active DESC LIMIT ?").all(limit);
+    return (rows as Record<string, any>[]).map(toSession);
+  }
+
   /** The most recently used session for a workspace. */
   latestSession(workspace: string): SessionInfo | undefined {
     const row = this.db

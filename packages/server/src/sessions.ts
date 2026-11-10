@@ -1,0 +1,219 @@
+// Live sessions: the server owns every agent. Clients connect to a session,
+// send prompts, and answer the questions it asks (permission, plan approval).
+// A question waits until some client answers it, so closing the terminal
+// mid-turn and reconnecting later (or from the web app) picks up where it was.
+
+import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import {
+  createAgent,
+  openStore,
+  storePath,
+  type AgentSession,
+  type AthenaConfig,
+  type CreateAgentOptions,
+  type PermissionMode,
+  type PermissionRequest,
+  type PlanDecision,
+  type SessionInfo,
+} from "@athena/core";
+import type { CreateSessionBody, PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "./protocol.ts";
+
+export type AgentFactory = (opts: CreateAgentOptions) => Promise<AgentSession>;
+
+interface Waiting {
+  question: PendingQuestion;
+  resolve: (answer: unknown) => void;
+}
+
+export interface Listener {
+  send(msg: ServerMessage): void;
+}
+
+export class LiveSession {
+  readonly listeners = new Set<Listener>();
+  private waiting = new Map<string, Waiting>();
+  private controller?: AbortController;
+  busy = false;
+  agent!: AgentSession;
+
+  get id(): string {
+    return this.agent.session.id;
+  }
+
+  /** Called by the agent when it needs a yes. Waits for a client to answer. */
+  ask(request: PermissionRequest): Promise<boolean> {
+    return this.question({ type: "ask", id: randomUUID(), request }) as Promise<boolean>;
+  }
+
+  approvePlan(plan: { summary: string; steps: string[] }): Promise<PlanDecision> {
+    return this.question({ type: "plan", id: randomUUID(), plan }) as Promise<PlanDecision>;
+  }
+
+  private question(q: PendingQuestion): Promise<unknown> {
+    return new Promise((resolve) => {
+      this.waiting.set(q.id, { question: q, resolve });
+      this.broadcast({ type: "question", question: q });
+    });
+  }
+
+  answer(id: string, value: unknown): boolean {
+    const w = this.waiting.get(id);
+    if (!w) return false;
+    this.waiting.delete(id);
+    w.resolve(value);
+    this.broadcast({ type: "question_closed", id });
+    return true;
+  }
+
+  pending(): PendingQuestion[] {
+    return [...this.waiting.values()].map((w) => w.question);
+  }
+
+  broadcast(msg: ServerMessage) {
+    for (const l of this.listeners) l.send(msg);
+  }
+
+  summary(): SessionSummary {
+    const s = this.agent.session;
+    return {
+      id: s.id, workspace: s.workspace, model: s.model, mode: this.agent.agent.mode, title: s.title,
+      createdAt: s.createdAt, lastActive: s.lastActive, busy: this.busy,
+    };
+  }
+
+  detail(): SessionDetail {
+    return {
+      ...this.summary(),
+      tier: this.agent.profile.tier,
+      tierWhy: this.agent.profile.why,
+      contextWindow: this.agent.contextWindow,
+      messages: this.agent.agent.messages,
+      pending: this.pending(),
+    };
+  }
+
+  setMode(mode: PermissionMode) {
+    this.agent.setMode(mode);
+    this.broadcast({ type: "mode", mode });
+  }
+
+  /** Run one turn. Resolves when it ends; events go to every connected client. */
+  async prompt(text: string): Promise<void> {
+    if (this.busy) throw new Error("A turn is already running in this session.");
+    this.busy = true;
+    this.controller = new AbortController();
+    // Mirror what the store records, so summaries are current without re-reading it.
+    this.agent.session.title ??= text.slice(0, 80);
+    this.agent.session.lastActive = Date.now();
+    this.broadcast({ type: "turn_start", text });
+    try {
+      for await (const event of this.agent.agent.run(text, this.controller.signal)) {
+        this.broadcast({ type: "event", event });
+        if (event.type === "plan") this.broadcast({ type: "plan", steps: event.steps });
+      }
+    } catch (err) {
+      this.broadcast({ type: "error", message: (err as Error).message });
+    } finally {
+      this.busy = false;
+      this.controller = undefined;
+    }
+  }
+
+  stop() {
+    this.controller?.abort();
+    // Questions can't be answered once the turn is stopped: decline them so the turn can end.
+    for (const [id, w] of this.waiting) {
+      this.waiting.delete(id);
+      w.resolve(w.question.type === "ask" ? false : { approved: false, feedback: "The person stopped the turn." });
+      this.broadcast({ type: "question_closed", id });
+    }
+  }
+}
+
+export interface SessionManagerOptions {
+  config: AthenaConfig;
+  factory?: AgentFactory;
+  /** Override the database path (tests). */
+  dbPath?: string;
+}
+
+export class SessionManager {
+  private live = new Map<string, LiveSession>();
+  private factory: AgentFactory;
+
+  constructor(private opts: SessionManagerOptions) {
+    this.factory = opts.factory ?? createAgent;
+  }
+
+  private get store() {
+    return openStore(storePath(this.opts.config, this.opts.dbPath));
+  }
+
+  list(workspace?: string): SessionSummary[] {
+    return this.store.listSessions(workspace).map((s) => this.live.get(s.id)?.summary() ?? summaryOf(s));
+  }
+
+  /** Start a new session, or continue one ("latest" or an id). */
+  async open(body: CreateSessionBody): Promise<LiveSession> {
+    const workspace = path.resolve(body.workspace);
+    const st = await fs.stat(workspace).catch(() => undefined);
+    if (!st?.isDirectory()) throw new HttpError(400, `Workspace ${workspace} is not a folder.`);
+    let resume = body.resume;
+    if (resume === "latest") {
+      const latest = this.store.latestSession(workspace);
+      if (!latest) throw new HttpError(404, "No earlier conversation in this workspace.");
+      resume = latest.id;
+    }
+    if (resume && this.live.has(resume)) {
+      const l = this.live.get(resume)!;
+      if (body.mode) l.setMode(body.mode);
+      return l;
+    }
+    let model = body.model ?? this.opts.config.defaultModel;
+    if (resume) model = body.model ?? this.store.getSession(resume)?.model ?? model;
+    if (!model) throw new HttpError(400, 'No model given and no "defaultModel" in ~/.athena/config.json.');
+    return this.start({ model, cwd: workspace, resume, mode: body.mode });
+  }
+
+  /** A session by id, loading it from the database if it isn't running. */
+  async get(id: string): Promise<LiveSession> {
+    const l = this.live.get(id);
+    if (l) return l;
+    const info = this.store.getSession(id);
+    if (!info) throw new HttpError(404, `No session ${id}.`);
+    return this.start({ model: info.model, cwd: info.workspace, resume: id });
+  }
+
+  private async start(o: { model: string; cwd: string; resume?: string; mode?: PermissionMode }): Promise<LiveSession> {
+    const live = new LiveSession();
+    try {
+      live.agent = await this.factory({
+        model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath,
+        ask: (req) => live.ask(req),
+        approvePlan: (plan) => live.approvePlan(plan),
+      });
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    this.live.set(live.id, live);
+    return live;
+  }
+}
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function summaryOf(s: SessionInfo): SessionSummary {
+  return {
+    id: s.id, workspace: s.workspace, model: s.model, mode: (s.mode as PermissionMode) ?? "ask", title: s.title,
+    createdAt: s.createdAt, lastActive: s.lastActive, busy: false,
+  };
+}

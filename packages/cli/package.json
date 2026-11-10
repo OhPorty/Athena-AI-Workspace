@@ -10,6 +10,7 @@
     "athena": "./bin/athena.js"
   },
   "dependencies": {
-    "@athena/core": "*"
+    "@athena/core": "*",
+    "@athena/server": "*"
   }
 }

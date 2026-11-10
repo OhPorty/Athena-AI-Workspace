@@ -1,0 +1,159 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createAgent, type Provider, type StreamEvent } from "@athena/core";
+import { AthenaClient, startServer, type ServerMessage } from "../src/index.ts";
+
+/** A model that plays back scripted rounds. */
+function fakeProvider(rounds: StreamEvent[][]): Provider {
+  return {
+    id: "fake",
+    async *chat() {
+      const round = rounds.shift() ?? [{ type: "text", text: "(script ended)" }, { type: "done", stopReason: "end" }];
+      for (const ev of round) yield ev;
+    },
+    async listModels() {
+      return [];
+    },
+  };
+}
+const call = (id: string, name: string, args: Record<string, unknown>): StreamEvent => ({ type: "tool_call", call: { id, name, args } });
+const end = (text: string): StreamEvent[] => [{ type: "text", text }, { type: "done", stopReason: "end" }];
+
+let closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const c of closers) await c();
+  closers = [];
+});
+
+async function setup(rounds: StreamEvent[][]) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-server-"));
+  const workspace = path.join(dir, "ws");
+  await fs.mkdir(workspace);
+  const dbPath = path.join(dir, "athena.db");
+  const provider = fakeProvider(rounds);
+  const server = await startServer({
+    config: { providers: { ollama: { type: "ollama" } }, defaultModel: "ollama:fake" },
+    port: 0,
+    token: "secret",
+    dbPath,
+    factory: (o) => createAgent({ ...o, provider, snapshots: false }),
+  });
+  closers.push(server.close);
+  return { server, client: new AthenaClient(server.url, "secret"), workspace, dbPath, dir };
+}
+
+/** Collect stream messages and let a test wait for one. */
+function inbox() {
+  const msgs: ServerMessage[] = [];
+  const waiters: [(m: ServerMessage) => boolean, (m: ServerMessage) => void][] = [];
+  return {
+    msgs,
+    push(m: ServerMessage) {
+      msgs.push(m);
+      for (const [i, [pred, resolve]] of waiters.entries()) if (pred(m)) (waiters.splice(i, 1), resolve(m));
+    },
+    wait(pred: (m: ServerMessage) => boolean, ms = 5000): Promise<ServerMessage> {
+      const seen = msgs.find(pred);
+      if (seen) return Promise.resolve(seen);
+      return new Promise((resolve, reject) => {
+        waiters.push([pred, resolve]);
+        setTimeout(() => reject(new Error("timed out waiting for a message")), ms);
+      });
+    },
+  };
+}
+const turnEnd = (m: ServerMessage) => m.type === "event" && m.event.type === "turn_end";
+
+describe("server", () => {
+  it("refuses requests without the token", async () => {
+    const { server } = await setup([]);
+    expect((await fetch(`${server.url}/api/health`)).status).toBe(200);
+    expect((await fetch(`${server.url}/api/sessions`)).status).toBe(401);
+    expect(await new AthenaClient(server.url, "wrong").listSessions().catch((e: Error) => e.message)).toContain("token");
+  });
+
+  it("runs a turn, relaying a permission question to the client", async () => {
+    const { client, workspace } = await setup([[call("1", "write", { path: "a.txt", content: "hi" }), { type: "done", stopReason: "tool_calls" }], end("Wrote it.")]);
+    const s = await client.openSession({ workspace, mode: "ask" });
+    expect(s.mode).toBe("ask");
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "write a.txt" });
+    const q = (await box.wait((m) => m.type === "question")) as Extract<ServerMessage, { type: "question" }>;
+    expect(q.question.type).toBe("ask");
+    stream.send({ type: "answer", id: q.question.id, allow: true });
+    expect(await box.wait(turnEnd)).toMatchObject({ event: { reason: "done" } });
+    expect(await fs.readFile(path.join(workspace, "a.txt"), "utf8")).toBe("hi");
+    const detail = await client.getSession(s.id);
+    expect(detail.messages.at(-1)).toMatchObject({ role: "assistant", content: "Wrote it." });
+    expect(detail.title).toBe("write a.txt");
+    stream.close();
+  });
+
+  it("asks for plan approval and keeps a question waiting across a reconnect", async () => {
+    const { client, workspace } = await setup([
+      [call("1", "propose_plan", { summary: "Make b", steps: ["Write b.txt"] }), { type: "done", stopReason: "tool_calls" }],
+      [call("2", "write", { path: "b.txt", content: "b" }), { type: "done", stopReason: "tool_calls" }],
+      end("Done."),
+    ]);
+    const s = await client.openSession({ workspace, mode: "plan" });
+    const first = inbox();
+    const stream1 = await client.connect(s.id, first.push);
+    stream1.send({ type: "prompt", text: "make b" });
+    await first.wait((m) => m.type === "question");
+    stream1.close(); // the person closes the terminal mid-question
+
+    const second = inbox();
+    const stream2 = await client.connect(s.id, second.push);
+    const hello = (await second.wait((m) => m.type === "hello")) as Extract<ServerMessage, { type: "hello" }>;
+    expect(hello.session.busy).toBe(true);
+    expect(hello.pending[0]).toMatchObject({ type: "plan", plan: { steps: ["Write b.txt"] } });
+    stream2.send({ type: "plan_answer", id: hello.pending[0]!.id, approved: true });
+    // After approval the plan-mode session works in "ask", so the write asks too.
+    const q = (await second.wait((m) => m.type === "question")) as Extract<ServerMessage, { type: "question" }>;
+    stream2.send({ type: "answer", id: q.question.id, allow: true });
+    await second.wait(turnEnd);
+    expect(await fs.readFile(path.join(workspace, "b.txt"), "utf8")).toBe("b");
+    stream2.close();
+  });
+
+  it("stop declines waiting questions and ends the turn", async () => {
+    const { client, workspace } = await setup([[call("1", "write", { path: "c.txt", content: "c" }), { type: "done", stopReason: "tool_calls" }]]);
+    const s = await client.openSession({ workspace, mode: "ask" });
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "write c" });
+    await box.wait((m) => m.type === "question");
+    stream.send({ type: "stop" });
+    expect(await box.wait(turnEnd)).toMatchObject({ event: { reason: "aborted" } });
+    await expect(fs.stat(path.join(workspace, "c.txt"))).rejects.toThrow();
+    stream.close();
+  });
+
+  it("lists sessions, changes mode, and serves history after a restart", async () => {
+    const { client, workspace, server, dbPath } = await setup([end("Hello!")]);
+    const s = await client.openSession({ workspace, mode: "full-auto" });
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "hi" });
+    await box.wait(turnEnd);
+    stream.close();
+    expect((await client.setMode(s.id, "auto-edit")).mode).toBe("auto-edit");
+    expect((await client.listSessions(workspace)).sessions.map((x) => x.id)).toEqual([s.id]);
+    await server.close();
+
+    const again = await startServer({
+      config: { providers: { ollama: { type: "ollama" } }, defaultModel: "ollama:fake" },
+      port: 0, token: "secret", dbPath,
+      factory: (o) => createAgent({ ...o, provider: fakeProvider([]), snapshots: false }),
+    });
+    closers.push(again.close);
+    const c2 = new AthenaClient(again.url, "secret");
+    const detail = await c2.getSession(s.id);
+    expect(detail.mode).toBe("auto-edit");
+    expect(detail.messages.filter((m) => m.role !== "system").map((m) => m.content)).toEqual(["hi", "Hello!"]);
+    expect((await c2.openSession({ workspace, resume: "latest" })).id).toBe(s.id);
+  });
+});
