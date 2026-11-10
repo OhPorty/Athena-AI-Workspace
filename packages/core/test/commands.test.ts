@@ -18,6 +18,16 @@ describe("classifyCommand", () => {
     "git push origin main",
     "ls /etc",
     "echo x > /dev/null",
+    "npm install",
+    "npm install lodash",
+    ".venv/bin/pip install requests",
+    "python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt",
+    "pip install -t ./vendor requests",
+    "pip list",
+    "apt search ripgrep",
+    "brew list",
+    "uv pip install requests",
+    "cargo build",
   ])("runs without asking: %s", (cmd) => {
     expect(asks(cmd)).toBe(false);
   });
@@ -49,8 +59,27 @@ describe("classifyCommand", () => {
     "shutdown now",
     "kill -9 1234",
     "cat x > ~/.bashrc",
+    "pip install pytest --break-system-packages",
+    "pip install --user black",
+    "pip install requests",
+    "python3 -m pip install pytest",
+    "npm install -g typescript",
+    "pnpm add --global x",
+    "yarn global add x",
+    "apt install ripgrep",
+    "brew install jq",
+    "snap install code",
+    "cargo install ripgrep",
+    "go install golang.org/x/tools/gopls@latest",
+    "pipx install black",
+    "uv tool install ruff",
+    "ls && pip install --break-system-packages x",
   ])("asks first: %s", (cmd) => {
     expect(asks(cmd)).toBe(true);
+  });
+
+  it("says why an install asks", () => {
+    expect(classifyCommand("pip install x --break-system-packages", ws).reasons).toEqual(["installs software outside this project (system-wide or for your whole user account)"]);
   });
 
   it("explains why", () => {

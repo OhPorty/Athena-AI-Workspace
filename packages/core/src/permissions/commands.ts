@@ -114,6 +114,8 @@ export function classifyCommand(command: string, roots: string | string[]): Comm
       reasons.add(`writes outside the workspace (${name})`);
     }
     if (name === "kill" || name === "killall" || name === "pkill") reasons.add("stops running processes");
+    const install = installOutsideProject(name, args, w[0]!, all);
+    if (install) reasons.add(install);
     if (name === "git") {
       const sub = args.find((a) => !a.startsWith("-"));
       const rest = args.join(" ");
@@ -134,4 +136,53 @@ export function classifyCommand(command: string, roots: string | string[]): Comm
     }
   }
   return { ask: reasons.size > 0, reasons: [...reasons] };
+}
+
+const SYSTEM_PKG = new Set(["apt", "apt-get", "aptitude", "dnf", "yum", "pacman", "yay", "paru", "zypper", "brew", "snap", "flatpak", "port", "apk", "emerge", "nix-env", "dpkg", "rpm"]);
+const PKG_READ = new Set(["search", "show", "list", "info", "policy", "query", "-Q", "-Ss", "-Si", "-l", "-L", "--version", "-v", "help", "outdated", "find", "list-installed", "-q"]);
+
+/**
+ * Installing software outside the project (system-wide or for the whole user
+ * account) always asks: it changes the computer, not the workspace.
+ * Installs into the project (npm install, a venv inside the workspace) don't.
+ */
+function installOutsideProject(name: string, args: string[], exe: string, roots: string[]): string | undefined {
+  const reason = "installs software outside this project (system-wide or for your whole user account)";
+  const inProject = (p: string) => p.includes("/") && roots.some((r) => isInside(r, path.resolve(roots[0]!, p)));
+  const sub = args.find((a) => !a.startsWith("-"));
+
+  if (SYSTEM_PKG.has(name)) {
+    if (!args.length || args.some((a) => PKG_READ.has(a))) return undefined;
+    return reason;
+  }
+  // pip, pip3, python -m pip
+  const pipArgs = /^pip[0-9.]*$/.test(name) ? args : /^python[0-9.]*$/.test(name) && args[0] === "-m" && /^pip[0-9.]*$/.test(args[1] ?? "") ? args.slice(2) : undefined;
+  if (pipArgs) {
+    const pipSub = pipArgs.find((a) => !a.startsWith("-"));
+    if (pipSub !== "install" && pipSub !== "uninstall") return undefined;
+    if (pipArgs.some((a) => a === "--break-system-packages" || a === "--user")) return reason;
+    const target = pipArgs.findIndex((a) => a === "-t" || a === "--target" || a === "--prefix");
+    if (target >= 0 && inProject(pipArgs[target + 1] ?? "")) return undefined;
+    if (inProject(exe)) return undefined; // .venv/bin/pip or .venv/bin/python inside the workspace
+    if (process.env.VIRTUAL_ENV && isInsideAny(process.env.VIRTUAL_ENV, roots)) return undefined;
+    return reason;
+  }
+  if (name === "uv") {
+    if (sub === "tool" && args.includes("install")) return reason;
+    if (sub === "pip" && args.includes("--system")) return reason;
+    return undefined;
+  }
+  if (name === "npm" || name === "pnpm" || name === "bun") {
+    if (args.some((a) => a === "-g" || a === "--global" || a === "--location=global")) return reason;
+    return undefined;
+  }
+  if (name === "yarn" && sub === "global") return reason;
+  if ((name === "cargo" || name === "go" || name === "gem" || name === "pipx" || name === "rustup") && (sub === "install" || sub === "uninstall" || name === "pipx")) {
+    return reason;
+  }
+  return undefined;
+}
+
+function isInsideAny(p: string, roots: string[]): boolean {
+  return roots.some((r) => isInside(r, p));
 }
