@@ -1,5 +1,26 @@
+# Dependencies and builds
 node_modules/
 dist/
+*.tsbuildinfo
+coverage/
+
+# Eval runs (workspaces, transcripts, scores)
 packages/evals/results/
+
+# Logs and local data (Athena keeps its own data in ~/.athena, never here)
 *.log
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+
+# Pages, reports and generated files when Athena is run on this repo itself
+/pages/
+/research/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
 __pycache__/
