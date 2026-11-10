@@ -93,6 +93,10 @@ export class Accounts {
     return r ? toAccount(r) : undefined;
   }
 
+  list(): Account[] {
+    return (this.db.prepare("SELECT * FROM accounts ORDER BY username").all() as Record<string, any>[]).map(toAccount);
+  }
+
   get(id: string): Account | undefined {
     const r = this.db.prepare("SELECT * FROM accounts WHERE id = ?").get(id) as Record<string, any> | undefined;
     return r ? toAccount(r) : undefined;

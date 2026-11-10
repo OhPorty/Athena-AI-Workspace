@@ -421,3 +421,47 @@ describe("memory", () => {
     expect(((await (await fetch(`${server.url}/api/memories`, { headers: h })).json()) as { memories: any[] }).memories.map((m) => m.text)).toEqual(["Name is Sam."]);
   });
 });
+
+describe("notes", () => {
+  it("are per account, shared view or edit, conflict-checked, and carry files", async () => {
+    const { server, dbPath } = await setup([]);
+    const { Accounts, newTotpSecret, totpCode } = await import("../src/index.ts");
+    const acc = new Accounts(dbPath);
+    const login = async (name: string) => {
+      const secret = newTotpSecret();
+      await acc.create(name, "violet harbor lanterns drift", secret, name === "ann" ? "owner" : "member");
+      const r = await fetch(`${server.url}/api/login`, { method: "POST", headers: { "content-type": "application/json", "x-athena-csrf": "1" }, body: JSON.stringify({ username: name, password: "violet harbor lanterns drift", code: totpCode(secret) }) });
+      const cookie = r.headers.get("set-cookie")!.split(";")[0]!;
+      return (method: string, url: string, body?: unknown, raw?: { data: Buffer; type: string; name: string }) =>
+        fetch(`${server.url}${url}`, {
+          method,
+          headers: { cookie, "x-athena-csrf": "1", "content-type": raw ? raw.type : "application/json", ...(raw ? { "x-file-name": raw.name } : {}) },
+          body: raw ? new Uint8Array(raw.data) : body === undefined ? undefined : JSON.stringify(body),
+        });
+    };
+    const ann = await login("ann");
+    const ben = await login("ben");
+    const note = (await (await ann("POST", "/api/notes", { title: "Plans", html: "<p>Hi</p>" })).json()) as { id: string; version: number };
+    expect(((await (await ben("GET", "/api/notes")).json()) as { notes: unknown[] }).notes).toEqual([]);
+    expect((await ben("GET", `/api/notes/${note.id}`)).status).toBe(404);
+    expect(((await (await ann("GET", "/api/accounts")).json()) as { accounts: { username: string }[] }).accounts.map((a) => a.username)).toEqual(["ben"]);
+    await ann("PUT", `/api/notes/${note.id}/shares`, { shares: [{ username: "ben", canEdit: false }] });
+    expect(((await (await ben("GET", "/api/notes")).json()) as { notes: any[] }).notes[0]).toMatchObject({ title: "Plans", access: "view", owner: "ann" });
+    expect((await ben("PATCH", `/api/notes/${note.id}`, { html: "<p>x</p>", baseVersion: 1 })).status).toBe(403);
+    await ann("PUT", `/api/notes/${note.id}/shares`, { shares: [{ username: "ben", canEdit: true }] });
+    expect((await ben("PATCH", `/api/notes/${note.id}`, { html: "<p>Ben was here</p>", baseVersion: 1 })).status).toBe(200);
+    const clash = await ann("PATCH", `/api/notes/${note.id}`, { html: "<p>Ann's stale copy</p>", baseVersion: 1 });
+    expect(clash.status).toBe(409);
+    expect(((await clash.json()) as any).current).toMatchObject({ html: "<p>Ben was here</p>", updatedByName: "ben" });
+    expect((await ben("DELETE", `/api/notes/${note.id}`)).status).toBe(403);
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+    const up = (await (await ann("POST", "/api/note-files", undefined, { data: png, type: "image/png", name: "pic.png" })).json()) as { url: string };
+    const got = await ben("GET", up.url);
+    expect(got.headers.get("content-type")).toBe("image/png");
+    const doc = (await (await ann("POST", "/api/note-files", undefined, { data: Buffer.from("<script>x</script>"), type: "text/html", name: "evil.html" })).json()) as { url: string };
+    const served = await ann("GET", doc.url);
+    expect(served.headers.get("content-type")).toBe("application/octet-stream");
+    expect(served.headers.get("content-disposition")).toContain("attachment");
+    expect((await ann("DELETE", `/api/notes/${note.id}`)).status).toBe(200);
+  });
+});

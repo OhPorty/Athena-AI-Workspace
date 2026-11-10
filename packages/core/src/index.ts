@@ -23,3 +23,4 @@ export { findMadeFiles, SHOWN_TYPES, type MadeFile } from "./files/made.ts";
 export { githubRepoTool, parseRepo } from "./tools/github.ts";
 export { checkSchedule, describeSchedule, nextRun, parseCron, type Schedule } from "./tasks/schedule.ts";
 export { Memories, openMemories, describeMemories, makeMemoryTool, type Fact, type MemoryScope } from "./memory/facts.ts";
+export { NoteStore, NoteConflict, openNotes, makeNotesTool, noteToMarkdown, markdownToNote, noteText, type Note, type NoteShare, type NoteSummary } from "./notes/notes.ts";

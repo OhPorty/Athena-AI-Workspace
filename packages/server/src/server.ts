@@ -16,11 +16,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, openMemories, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, OllamaProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
 import { makeScheduleTool, Scheduler, TaskStore, type TaskInput } from "./tasks.ts";
+import { NoteFiles, notesRoute } from "./notes.ts";
 import { HttpError, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
 
 export const TOKEN_PATH = path.join(CONFIG_DIR, "server-token");
@@ -91,6 +92,8 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     ownerAccountId: () => accounts.owner()?.id,
   });
   const memories = openMemories(storePath(opts.config, opts.dbPath));
+  const notes = openNotes(storePath(opts.config, opts.dbPath));
+  const noteFiles = new NoteFiles(path.join(path.dirname(storePath(opts.config, opts.dbPath)), "note-files"));
   scheduler = new Scheduler(new TaskStore(storePath(opts.config, opts.dbPath)), manager, opts.config.defaultModel, opts.schedulerIntervalMs);
   scheduler.start();
   const accounts = new Accounts(storePath(opts.config, opts.dbPath));
@@ -187,7 +190,22 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         return send(200, await listFolders(url.searchParams.get("path") || os.homedir()));
       }
 
-      const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : undefined;
+      // Files for notes arrive as raw bytes, not JSON.
+      if (url.pathname === "/api/note-files" && req.method === "POST") return send(...(await noteFiles.upload(req, who.viewer.accountId ?? accounts.owner()?.id)));
+      const nf = url.pathname.match(/^\/api\/note-files\/([0-9a-f]{64})$/);
+      if (nf && req.method === "GET") return noteFiles.serve(nf[1]!, res, send);
+
+      const body = req.method === "POST" || req.method === "PATCH" || req.method === "PUT" ? await readJson(req, url.pathname.startsWith("/api/notes") ? 6_000_000 : 1_000_000) : undefined;
+
+      // Accounts to share notes with (names only).
+      if (url.pathname === "/api/accounts" && req.method === "GET") {
+        const self = who.viewer.accountId ?? accounts.owner()?.id;
+        return send(200, { accounts: accounts.list().filter((a) => a.id !== self).map((a) => ({ id: a.id, username: a.username })) });
+      }
+
+      // Notes.
+      const nm = url.pathname.match(/^\/api\/notes(?:\/([\w-]+))?(?:\/(shares))?$/);
+      if (nm) return notesRoute(notes, accounts, who.viewer.accountId ?? accounts.owner()?.id, req.method ?? "GET", nm[1], nm[2], body, send);
 
       // Long-term memory. This computer's own clients (the token) share the owner's.
       const mm = url.pathname.match(/^\/api\/memories(?:\/([\w-]+))?$/);
@@ -416,11 +434,11 @@ async function listModels(config: AthenaConfig) {
   return { defaultModel: config.defaultModel, subagentModel: config.subagentModel, models: [...models] };
 }
 
-async function readJson(req: http.IncomingMessage): Promise<unknown> {
+async function readJson(req: http.IncomingMessage, max = 1_000_000): Promise<unknown> {
   let raw = "";
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 1_000_000) throw new HttpError(413, "Request too large.");
+    if (raw.length > max) throw new HttpError(413, "Request too large.");
   }
   try {
     return raw ? JSON.parse(raw) : {};
