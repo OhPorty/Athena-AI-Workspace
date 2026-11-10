@@ -133,3 +133,11 @@ describe("model swap on Ollama", () => {
     expect(log).toEqual(["chat big", "unload big", "chat small", "unload small", "chat big"]);
   });
 });
+
+describe("helpers in plan mode", () => {
+  it("only explore helpers run before a plan is approved", async () => {
+    const tool = makeTaskTool({ createAgent: async () => { throw new Error("should not start"); } });
+    const res = await tool.run({ kind: "general", description: "x", prompt: "change x" }, { ...ctx(), mode: "plan" });
+    expect(res.content).toContain('only kind "explore" helpers can run now');
+  });
+});

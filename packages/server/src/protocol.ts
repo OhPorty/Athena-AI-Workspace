@@ -26,6 +26,8 @@ export interface SessionDetail extends SessionSummary {
   pending: PendingQuestion[];
   /** Custom slash commands this session offers. */
   commands: { name: string; description: string }[];
+  /** Configured MCP servers and whether they connected. */
+  mcp: { name: string; ok: boolean; tools: number; error?: string }[];
 }
 
 export interface CreateSessionBody {

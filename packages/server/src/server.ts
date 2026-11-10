@@ -6,7 +6,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { promises as fs } from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { CONFIG_DIR, PERMISSION_MODES, type AthenaConfig, type PermissionMode } from "@athena/core";
+import { closeMcp, CONFIG_DIR, PERMISSION_MODES, type AthenaConfig, type PermissionMode } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
 import { HttpError, SessionManager, type AgentFactory } from "./sessions.ts";
@@ -163,6 +163,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     close: () =>
       new Promise((resolve) => {
         manager.shutdown();
+        void closeMcp();
         for (const c of wss.clients) c.terminate();
         server.close(() => resolve());
       }),

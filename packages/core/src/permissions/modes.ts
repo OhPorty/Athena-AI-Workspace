@@ -58,6 +58,7 @@ export function modeApproval(mode: PermissionMode, toolName: string, readOnly: b
     if (isReadOnlyCommand(String(args.command ?? ""))) return undefined;
     return "This session asks before running commands that change things.";
   }
+  if (toolName.startsWith("mcp__")) return `This session asks before using ${toolName.split("__")[1]} tools that can change things.`;
   if (mode === "ask") return "This session asks before changing files.";
   return undefined;
 }

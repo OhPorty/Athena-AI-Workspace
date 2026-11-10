@@ -9,6 +9,7 @@ import { CONFIG_DIR, loadConfig, type AthenaConfig } from "./config.ts";
 import { Agent, type AgentEvent } from "./loop/agent.ts";
 import { makeTaskTool, subScratch, type SubagentRun } from "./extensions/subagents.ts";
 import { Hooks } from "./extensions/hooks.ts";
+import { mcpTools, type McpStatus } from "./extensions/mcp.ts";
 import { describeSkills, loadCommands, loadSkills, makeSkillTool, type SlashCommand } from "./extensions/skills.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
 import { Snapshots } from "./memory/snapshots.ts";
@@ -58,6 +59,8 @@ export interface AgentSession {
   setMode: (mode: PermissionMode) => void;
   /** Custom slash commands from .athena/commands and ~/.athena/commands. */
   commands: SlashCommand[];
+  /** Each configured MCP server and whether it connected. */
+  mcp: McpStatus[];
   /** Put the workspace back to before the latest turn that changed it. */
   undo: () => Promise<{ turn: number; restored: string[]; removed: string[] } | undefined>;
 }
@@ -107,6 +110,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   store.setMode(session.id, mode);
   session.mode = mode;
 
+  const mcp = await mcpTools(config.mcpServers);
   const skills = await loadSkills(opts.cwd);
   const commands = await loadCommands(opts.cwd);
   const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: spec, scratchDir, extra: [describeSkills(skills)] });
@@ -144,7 +148,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
         profile: helperProfile,
         readOnly: kind === "explore",
         planFirst: false,
-        mode: agent.mode,
+        mode: ctx.mode && ctx.mode !== "plan" ? ctx.mode : agent.mode,
         scratchDir: await subScratch(ctx.scratchDir, kind),
         wrapShell: opts.wrapShell,
         contextWindow,
@@ -159,7 +163,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider,
     model,
-    tools: opts.tools ?? [...coreTools, taskTool, ...(skills.length ? [makeSkillTool(skills)] : [])],
+    tools: opts.tools ?? [...coreTools, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools],
     cwd: opts.cwd,
     profile,
     scratchDir,
@@ -180,7 +184,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
       : undefined,
   });
   return {
-    agent, profile, providerName, model, scratchDir, session, contextWindow, resumed, commands,
+    agent, profile, providerName, model, scratchDir, session, contextWindow, resumed, commands, mcp: mcp.status,
     /** Change the mode for the rest of the session (saved with it). */
     setMode: (m: PermissionMode) => {
       agent.setMode(m);

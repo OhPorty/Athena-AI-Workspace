@@ -50,6 +50,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         `${initial.model} · ${initial.tier} model (${initial.tierWhy}) · ${Math.round(initial.contextWindow / 1024)}k context`,
         `${initial.workspace}`,
         `${resumed ? "Continuing" : "New conversation"} ${initial.id.slice(0, 8)}${resumed && initial.title ? ` · ${initial.title}` : ""}`,
+        ...initial.mcp.map((m) => (m.ok ? `MCP ${m.name}: ${m.tools} tools` : `MCP ${m.name} didn't connect: ${m.error}`)),
       ],
     },
   ]);

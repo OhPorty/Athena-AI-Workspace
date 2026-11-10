@@ -93,6 +93,7 @@ export class LiveSession {
       messages: this.agent.agent.messages,
       pending: this.pending(),
       commands: this.agent.commands.map((c) => ({ name: c.name, description: c.description })),
+      mcp: this.agent.mcp,
     };
   }
 

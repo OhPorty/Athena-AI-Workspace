@@ -159,6 +159,7 @@ export class Agent {
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
         const tools = this.toolsFor(turnMode);
+        ctx.mode = turnMode;
         const context = this.memory.context();
         if (turnMode === "plan") context.push({ role: "system", content: PLAN_NOTE });
         let text = "";

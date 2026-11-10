@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ModelOverride } from "./adapt/profile.ts";
 import type { PermissionMode } from "./permissions/modes.ts";
 import type { HooksConfig } from "./extensions/hooks.ts";
+import type { McpServerConfig } from "./extensions/mcp.ts";
 import { DEFAULT_PROVIDERS, type ProviderConfig } from "./providers/index.ts";
 
 export interface AthenaConfig {
@@ -22,6 +23,8 @@ export interface AthenaConfig {
   defaultMode?: PermissionMode;
   /** Your own scripts run at points in a turn (before_tool, after_tool, prompt, turn_end). */
   hooks?: HooksConfig;
+  /** MCP servers: { name: { command, args, env } } or { name: { url, headers } }. */
+  mcpServers?: Record<string, McpServerConfig>;
   /** Conversation database. Default: ~/.athena/athena.db */
   dbPath?: string;
 }

@@ -34,7 +34,8 @@ export function makeTaskTool(hooks: SubagentHooks): Tool {
     name: "task",
     description:
       'Hand a self-contained job to a helper agent with a fresh context; you get back only its final report. Use it for research that would fill your context (searching a codebase, reading many files) or for a separate piece of work. kind "explore" can only look (read, search, read-only commands); kind "general" can also edit and run commands. Write the prompt so the helper needs nothing else: the goal, what you already know, and what to report back.',
-    readOnly: false,
+    // The helper's own actions go through permissions one by one, so starting one needs no yes.
+    readOnly: true,
     parameters: {
       type: "object",
       properties: {
@@ -51,6 +52,9 @@ export function makeTaskTool(hooks: SubagentHooks): Tool {
         prompt: String(args.prompt ?? "").trim(),
       };
       if (!run.prompt) return fail("prompt is empty. Describe the whole task for the helper.");
+      if (run.kind === "general" && ctx.mode === "plan") {
+        return fail('Nothing can be changed before the plan is approved, so only kind "explore" helpers can run now.');
+      }
       const started = Date.now();
       let calls = 0;
       let report = "";
