@@ -87,6 +87,12 @@ export class ConversationMemory implements RecallSource {
     this.systemPrompt = prompt;
   }
 
+  /** A different model or window changes how much fits; compaction follows from here on. */
+  setLimits(policy: CompactionPolicy, contextWindow: number) {
+    this.opts.policy = policy;
+    this.opts.contextWindow = contextWindow;
+  }
+
   beginTurn(userText: string) {
     this.turn++;
     if (this.turn === 1 && this.opts.store && this.opts.sessionId) this.opts.store.setTitle(this.opts.sessionId, userText.slice(0, 80));

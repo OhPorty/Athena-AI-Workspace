@@ -13,6 +13,8 @@ export interface ModelOverride {
   textTools?: boolean;
   contextWindow?: number;
   temperature?: number;
+  /** Default thinking level for this model. */
+  thinking?: "off" | "low" | "medium" | "high";
 }
 
 export interface ModelProfile {

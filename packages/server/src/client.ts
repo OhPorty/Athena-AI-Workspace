@@ -3,7 +3,7 @@
 
 import { promises as fs } from "node:fs";
 import WebSocket from "ws";
-import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionSummary } from "./protocol.ts";
+import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate } from "./protocol.ts";
 import { DEFAULT_PORT, TOKEN_PATH } from "./server.ts";
 import type { PermissionMode } from "@athena/core";
 
@@ -50,6 +50,12 @@ export class AthenaClient {
   }
   setMode(id: string, mode: PermissionMode) {
     return this.call<SessionSummary>("PATCH", `/api/sessions/${id}`, { mode });
+  }
+  setSettings(id: string, update: SettingsUpdate) {
+    return this.call<SessionDetail & { applied: boolean }>("PATCH", `/api/sessions/${id}`, update);
+  }
+  models() {
+    return this.call<{ defaultModel?: string; models: string[] }>("GET", "/api/models");
   }
   undo(id: string) {
     return this.call<{ undone: boolean; turn?: number; restored?: string[]; removed?: string[] }>("POST", `/api/sessions/${id}/undo`);

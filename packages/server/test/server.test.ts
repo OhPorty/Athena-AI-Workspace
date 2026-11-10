@@ -195,3 +195,45 @@ describe("custom slash commands", () => {
     stream.close();
   });
 });
+
+describe("settings during a reply", () => {
+  it("waits for the running turn, then applies", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const provider: Provider = {
+      id: "slow",
+      async *chat() {
+        await gate;
+        yield { type: "text", text: "done" };
+        yield { type: "done", stopReason: "end" };
+      },
+      async listModels() {
+        return [];
+      },
+    };
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-pending-"));
+    const workspace = path.join(dir, "ws");
+    await fs.mkdir(workspace);
+    const server = await startServer({
+      config: { providers: { ollama: { type: "ollama" } }, defaultModel: "ollama:fake" },
+      port: 0, token: "secret", dbPath: path.join(dir, "a.db"),
+      factory: (o) => createAgent({ ...o, provider, snapshots: false }),
+    });
+    closers.push(server.close);
+    const client = new AthenaClient(server.url, "secret");
+    const s = await client.openSession({ workspace });
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "go" });
+    await box.wait((m) => m.type === "turn_start");
+    const r = await client.setSettings(s.id, { thinking: "high" });
+    expect(r.applied).toBe(false);
+    expect(await box.wait((m) => m.type === "settings")).toMatchObject({ pending: true, settings: { thinking: "high" } });
+    expect((await client.getSession(s.id)).thinking).toBeUndefined();
+    release();
+    await box.wait(turnEnd);
+    await box.wait((m) => m.type === "settings" && !m.pending);
+    expect((await client.getSession(s.id)).thinking).toBe("high");
+    stream.close();
+  });
+});

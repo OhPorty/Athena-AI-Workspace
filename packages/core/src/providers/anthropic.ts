@@ -28,14 +28,18 @@ export class AnthropicProvider implements Provider {
 
   async *chat(req: ChatRequest): AsyncIterable<StreamEvent> {
     const system = req.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+    // Anthropic thinks within a token budget; the answer must have room beyond it.
+    const budget = req.thinking && req.thinking !== "off" ? { low: 2048, medium: 8192, high: 24576 }[req.thinking] : 0;
     const body = {
       model: req.model,
       stream: true,
-      max_tokens: req.maxOutputTokens ?? 16000,
+      max_tokens: Math.max(req.maxOutputTokens ?? 16000, budget + 4096),
+      ...(budget ? { thinking: { type: "enabled", budget_tokens: budget } } : {}),
       system: system || undefined,
       messages: toAnthropicMessages(req.messages),
       tools: req.tools?.length ? req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) : undefined,
-      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+      // Temperature can't be set together with thinking.
+      ...(req.temperature !== undefined && !budget ? { temperature: req.temperature } : {}),
     };
     const stream = await postStream(`${this.baseUrl}/v1/messages`, body, this.headers, req.signal);
 

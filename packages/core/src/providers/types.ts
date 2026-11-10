@@ -34,6 +34,10 @@ export type Message =
   | { role: "assistant"; content: string; toolCalls?: ToolCall[]; thinking?: string }
   | { role: "tool"; toolCallId: string; toolName: string; content: string; isError?: boolean };
 
+/** How much a model thinks before answering. "default" (or undefined) leaves it to the model. */
+export type ThinkingLevel = "off" | "low" | "medium" | "high";
+export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high"];
+
 export interface ChatRequest {
   model: string;
   messages: Message[];
@@ -42,6 +46,8 @@ export interface ChatRequest {
   contextWindow?: number;
   maxOutputTokens?: number;
   temperature?: number;
+  /** Thinking level, for models that think. Undefined leaves it to the model. */
+  thinking?: ThinkingLevel;
   signal?: AbortSignal;
 }
 
@@ -64,6 +70,8 @@ export interface ModelInfo {
   parameterCount?: number;
   supportsTools?: boolean;
   supportsVision?: boolean;
+  /** The model can think before answering (so a thinking level means something). */
+  supportsThinking?: boolean;
 }
 
 export interface Provider {

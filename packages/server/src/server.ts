@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, CONFIG_DIR, OllamaProvider, PERMISSION_MODES, storePath, type AthenaConfig, type PermissionMode } from "@athena/core";
+import { closeMcp, CONFIG_DIR, OllamaProvider, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -174,9 +174,22 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       }
       if (req.method === "GET") return send(200, live.detail());
       if (req.method === "PATCH") {
-        const mode = (body as { mode?: string }).mode;
-        if (!mode || !PERMISSION_MODES.includes(mode as PermissionMode)) return send(400, { error: `mode must be one of ${PERMISSION_MODES.join(", ")}` });
-        live.setMode(mode as PermissionMode);
+        const b = body as { mode?: string; model?: string; thinking?: string | null; contextWindow?: number };
+        if (b.mode !== undefined) {
+          if (!PERMISSION_MODES.includes(b.mode as PermissionMode)) return send(400, { error: `mode must be one of ${PERMISSION_MODES.join(", ")}` });
+          live.setMode(b.mode as PermissionMode);
+        }
+        if (b.thinking !== undefined && b.thinking !== null && !THINKING_LEVELS.includes(b.thinking as ThinkingLevel)) {
+          return send(400, { error: `thinking must be one of ${THINKING_LEVELS.join(", ")}, or null for the model's default` });
+        }
+        if (b.model !== undefined || b.thinking !== undefined || b.contextWindow !== undefined) {
+          try {
+            const r = await live.configure({ model: b.model, thinking: b.thinking as ThinkingLevel | null | undefined, contextWindow: b.contextWindow });
+            return send(200, { ...live.detail(), messages: undefined, applied: r.applied });
+          } catch (err) {
+            return send(400, { error: (err as Error).message });
+          }
+        }
         return send(200, live.summary());
       }
       return send(405, { error: "Method not allowed." });

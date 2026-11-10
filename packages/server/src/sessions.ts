@@ -19,7 +19,7 @@ import {
   type PlanDecision,
   type SessionInfo,
 } from "@athena/core";
-import type { CreateSessionBody, PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "./protocol.ts";
+import type { CreateSessionBody, PendingQuestion, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate } from "./protocol.ts";
 
 export type AgentFactory = (opts: CreateAgentOptions) => Promise<AgentSession>;
 
@@ -43,6 +43,7 @@ export class LiveSession {
   readonly listeners = new Set<Listener>();
   private waiting = new Map<string, Waiting>();
   private controller?: AbortController;
+  private pendingSettings?: SettingsUpdate;
   busy = false;
   agent!: AgentSession;
 
@@ -92,11 +93,16 @@ export class LiveSession {
   }
 
   detail(): SessionDetail {
+    const set = this.agent.settings();
     return {
       ...this.summary(),
-      tier: this.agent.profile.tier,
-      tierWhy: this.agent.profile.why,
-      contextWindow: this.agent.contextWindow,
+      tier: set.tier,
+      tierWhy: set.tierWhy,
+      contextWindow: set.contextWindow,
+      thinking: set.thinking,
+      maxContextWindow: set.maxContextWindow,
+      supportsThinking: set.supportsThinking,
+      pendingSettings: this.pendingSettings,
       messages: this.agent.agent.messages,
       pending: this.pending(),
       commands: this.agent.commands.map((c) => ({ name: c.name, description: c.description })),
@@ -107,6 +113,21 @@ export class LiveSession {
   setMode(mode: PermissionMode) {
     this.agent.setMode(mode);
     this.broadcast({ type: "mode", mode });
+  }
+
+  /**
+   * Change model, thinking level or context window. During a turn the change
+   * waits until it ends, so a model never switches partway through a step.
+   */
+  async configure(update: SettingsUpdate): Promise<{ applied: boolean }> {
+    if (this.busy) {
+      this.pendingSettings = { ...this.pendingSettings, ...update };
+      this.broadcast({ type: "settings", settings: { ...this.agent.settings(), ...stripNull(this.pendingSettings) }, pending: true });
+      return { applied: false };
+    }
+    const settings = await this.agent.configure(update);
+    this.broadcast({ type: "settings", settings });
+    return { applied: true };
   }
 
   /** Run one turn. Resolves when it ends; events go to every connected client. */
@@ -139,6 +160,11 @@ export class LiveSession {
     } finally {
       this.busy = false;
       this.controller = undefined;
+      const pending = this.pendingSettings;
+      this.pendingSettings = undefined;
+      if (pending) {
+        await this.configure(pending).catch((err: Error) => this.broadcast({ type: "error", message: `Couldn't change the settings: ${err.message}` }));
+      }
     }
   }
 
@@ -259,6 +285,12 @@ export class HttpError extends Error {
   ) {
     super(message);
   }
+}
+
+function stripNull(u: SettingsUpdate): Partial<{ model: string; thinking: SettingsUpdate["thinking"] & string; contextWindow: number }> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(u)) if (v !== null && v !== undefined) out[k] = v;
+  return out;
 }
 
 function summaryOf(s: SessionInfo): SessionSummary {

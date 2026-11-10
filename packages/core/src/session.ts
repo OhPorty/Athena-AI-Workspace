@@ -4,7 +4,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { buildProfile, type ModelProfile } from "./adapt/profile.ts";
+import { buildProfile, type ModelOverride, type ModelProfile } from "./adapt/profile.ts";
 import { CONFIG_DIR, loadConfig, type AthenaConfig } from "./config.ts";
 import { Agent, type AgentEvent } from "./loop/agent.ts";
 import { makeTaskTool, subScratch, type SubagentRun } from "./extensions/subagents.ts";
@@ -13,11 +13,11 @@ import { mcpTools, type McpStatus } from "./extensions/mcp.ts";
 import { describeSkills, loadCommands, loadSkills, makeSkillTool, type SlashCommand } from "./extensions/skills.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
 import { Snapshots } from "./memory/snapshots.ts";
-import { MemoryStore, workspaceHash, type SessionInfo } from "./memory/store.ts";
-import { modelSummarizer } from "./memory/summarize.ts";
+import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } from "./memory/store.ts";
+import { modelSummarizer, type Summarizer } from "./memory/summarize.ts";
 import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
-import { createProvider, OllamaProvider, resolveModel, type ModelInfo, type Provider } from "./providers/index.ts";
+import { createProvider, OllamaProvider, resolveModel, type ModelInfo, type Provider, type ThinkingLevel } from "./providers/index.ts";
 import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
 import { makeWebTools } from "./tools/web.ts";
 
@@ -52,20 +52,38 @@ export interface CreateAgentOptions {
 
 export interface AgentSession {
   agent: Agent;
-  profile: ModelProfile;
-  providerName: string;
-  model: string;
+  /** The current model's tier and help level (changes when the model does). */
+  readonly profile: ModelProfile;
+  readonly providerName: string;
+  readonly model: string;
+  readonly contextWindow: number;
   scratchDir: string;
   session: SessionInfo;
-  contextWindow: number;
   resumed: boolean;
   setMode: (mode: PermissionMode) => void;
+  /** The conversation's model, thinking level and context window, plus what the model allows. */
+  settings: () => ConversationSettings;
+  /** Change model, thinking level or context window for this conversation (saved with it). */
+  configure: (update: { model?: string; thinking?: ThinkingLevel | null; contextWindow?: number }) => Promise<ConversationSettings>;
   /** Custom slash commands from .athena/commands and ~/.athena/commands. */
   commands: SlashCommand[];
   /** Each configured MCP server and whether it connected. */
   mcp: McpStatus[];
   /** Put the workspace back to before the latest turn that changed it. */
   undo: () => Promise<{ turn: number; restored: string[]; removed: string[] } | undefined>;
+}
+
+export interface ConversationSettings {
+  /** "<provider>:<model>" */
+  model: string;
+  thinking?: ThinkingLevel;
+  contextWindow: number;
+  /** The most the model can take, when known. */
+  maxContextWindow?: number;
+  /** False when the model doesn't think, so a thinking level does nothing. */
+  supportsThinking?: boolean;
+  tier: string;
+  tierWhy: string;
 }
 
 const stores = new Map<string, MemoryStore>();
@@ -83,22 +101,35 @@ export function storePath(config: AthenaConfig, override?: string): string {
   return override ?? config.dbPath ?? path.join(CONFIG_DIR, "athena.db");
 }
 
-export async function createAgent(opts: CreateAgentOptions): Promise<AgentSession> {
-  const config = opts.config ?? (await loadConfig());
-  const { providerName, model } = resolveModel(opts.model, config.providers);
+interface ModelChoice {
+  providerName: string;
+  model: string;
+  spec: string;
+  provider: Provider;
+  info: ModelInfo;
+  profile: ModelProfile;
+  override: ModelOverride;
+  /** The window this model runs with unless the conversation says otherwise. */
+  defaultWindow: number;
+}
+
+async function chooseModel(config: AthenaConfig, wanted: string, given?: Provider): Promise<ModelChoice> {
+  const { providerName, model } = resolveModel(wanted, config.providers);
   const providerCfg = config.providers[providerName];
   if (!providerCfg) throw new Error(`Unknown provider "${providerName}"`);
-  const provider = opts.provider ?? createProvider(providerName, providerCfg);
+  const provider = given ?? createProvider(providerName, providerCfg);
   const spec = `${providerName}:${model}`;
-  const override = config.models?.[spec] ?? config.models?.[opts.model] ?? {};
+  const override = config.models?.[spec] ?? config.models?.[wanted] ?? {};
   const info: ModelInfo = (await provider.describe?.(model).catch(() => undefined)) ?? { id: model };
-  const profile = buildProfile(providerName, info, override);
+  // Ollama reports a model's trained maximum, not what it runs with; Athena sets that itself (32k by default).
+  const defaultWindow = override.contextWindow ?? config.contextWindow ?? (providerCfg.type === "ollama" ? undefined : info.contextWindow) ?? 32768;
+  return { providerName, model, spec, provider, info, profile: buildProfile(providerName, info, override), override, defaultWindow };
+}
+
+export async function createAgent(opts: CreateAgentOptions): Promise<AgentSession> {
+  const config = opts.config ?? (await loadConfig());
   const scratchDir = opts.scratchDir ?? (await fs.mkdtemp(path.join(os.tmpdir(), "athena-scratch-")));
   await fs.mkdir(scratchDir, { recursive: true });
-
-  // Ollama reports a model's trained maximum, not what it runs with; Athena sets that itself (32k by default).
-  const contextWindow =
-    override.contextWindow ?? config.contextWindow ?? (providerCfg.type === "ollama" ? undefined : info.contextWindow) ?? 32768;
 
   const store = openStore(storePath(config, opts.dbPath));
   let session: SessionInfo | undefined;
@@ -107,7 +138,12 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     if (!session) throw new Error(opts.resume === "latest" ? "No earlier conversation in this workspace." : `No session ${opts.resume}.`);
   }
   const resumed = !!session;
-  session ??= store.createSession(opts.cwd, spec, opts.accountId);
+  let current = await chooseModel(config, opts.model, opts.provider);
+  session ??= store.createSession(opts.cwd, current.spec, opts.accountId);
+  const saved = session.settings ?? {};
+  let contextWindow = saved.contextWindow ?? current.defaultWindow;
+  let thinking: ThinkingLevel | undefined = saved.thinking ?? current.override.thinking;
+
   const mode: PermissionMode =
     opts.mode ?? (PERMISSION_MODES.includes(session.mode as PermissionMode) ? (session.mode as PermissionMode) : undefined) ?? config.defaultMode ?? "ask";
   store.setMode(session.id, mode);
@@ -115,30 +151,35 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
 
   const mcp = await mcpTools(config.mcpServers);
   // Small models get the top pages read for them along with search results.
-  const webTools = makeWebTools({ searchUrl: config.search?.url, autoRead: profile.tier === "small" ? 3 : 0 });
+  const webTools = makeWebTools({ searchUrl: config.search?.url, autoRead: current.profile.tier === "small" ? 3 : 0 });
   const skills = await loadSkills(opts.cwd);
   const commands = await loadCommands(opts.cwd);
-  const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: spec, scratchDir, extra: [describeSkills(skills)] });
-  const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[profile.tier], contextWindow, store, sessionId: session.id });
+  const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: current.spec, scratchDir, extra: [describeSkills(skills)] });
+  const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[current.profile.tier], contextWindow, store, sessionId: session.id });
 
   // Summaries come from the model in use unless config names another.
-  let summarizer = modelSummarizer(provider, model, contextWindow);
+  let summarizer: Summarizer = (t) => modelSummarizer(current.provider, current.model, contextWindow)(t);
   if (config.summarizer) {
-    const s = resolveModel(config.summarizer, config.providers);
-    const cfg = config.providers[s.providerName];
-    if (cfg) summarizer = modelSummarizer(createProvider(s.providerName, cfg), s.model);
+    const sm = resolveModel(config.summarizer, config.providers);
+    const cfg = config.providers[sm.providerName];
+    if (cfg) summarizer = modelSummarizer(createProvider(sm.providerName, cfg), sm.model);
   }
 
-  // Subagents run on the helper model. When it's a different local model, the
-  // main one is unloaded while the helper works, and the helper afterwards.
-  const helper = resolveModel(config.subagentModel ?? spec, config.providers);
+  // Subagents run on the helper model. When it's a different local model than
+  // the one in use, the main one is unloaded while the helper works, and the helper afterwards.
+  const helper = resolveModel(config.subagentModel ?? current.spec, config.providers);
   const helperCfg = config.providers[helper.providerName];
-  const helperProvider = opts.helperProvider ?? (helper.providerName === providerName && helper.model === model ? provider : helperCfg ? createProvider(helper.providerName, helperCfg) : provider);
-  const swap = helper.model !== model && provider instanceof OllamaProvider && helperProvider instanceof OllamaProvider;
-  let helperProfile: ReturnType<typeof buildProfile> | undefined;
+  const helperProvider =
+    opts.helperProvider ?? (!config.subagentModel ? current.provider : helperCfg ? createProvider(helper.providerName, helperCfg) : current.provider);
+  const swapping = () => helper.model !== current.model && current.provider instanceof OllamaProvider && helperProvider instanceof OllamaProvider;
+  let helperProfile: ModelProfile | undefined;
   const taskTool = makeTaskTool({
-    beforeRun: swap ? async () => void (await (provider as OllamaProvider).unloadOthers(helper.model).catch(() => [])) : undefined,
-    afterRun: swap ? async () => void (await (helperProvider as OllamaProvider).unloadOthers(undefined).catch(() => [])) : undefined,
+    beforeRun: async () => {
+      if (swapping()) await (current.provider as OllamaProvider).unloadOthers(helper.model).catch(() => []);
+    },
+    afterRun: async () => {
+      if (swapping()) await (helperProvider as OllamaProvider).unloadOthers(undefined).catch(() => []);
+    },
     onEvent: opts.onSubagentEvent,
     createAgent: async (kind, ctx) => {
       if (!helperProfile) {
@@ -166,16 +207,17 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const snaps = opts.snapshots === false ? undefined : new Snapshots(path.join(CONFIG_DIR, "snapshots", `${workspaceHash(opts.cwd)}.git`), opts.cwd);
 
   const agent = new Agent({
-    provider,
-    model,
+    provider: current.provider,
+    model: current.model,
     tools: opts.tools ?? [...coreTools, ...webTools, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools],
     cwd: opts.cwd,
-    profile,
+    profile: current.profile,
     scratchDir,
     memory,
     summarizer,
     contextWindow,
-    temperature: override.temperature,
+    thinking,
+    temperature: current.override.temperature,
     wrapShell: opts.wrapShell,
     systemPrompt,
     ask: opts.ask,
@@ -188,8 +230,55 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
         }
       : undefined,
   });
+
+  const settings = (): ConversationSettings => ({
+    model: current.spec,
+    thinking,
+    contextWindow,
+    maxContextWindow: current.info.contextWindow,
+    supportsThinking: current.info.supportsThinking,
+    tier: current.profile.tier,
+    tierWhy: current.profile.why,
+  });
+
   return {
-    agent, profile, providerName, model, scratchDir, session, contextWindow, resumed, commands, mcp: mcp.status,
+    agent, scratchDir, session, resumed, commands, mcp: mcp.status, settings,
+    get profile() {
+      return current.profile;
+    },
+    get providerName() {
+      return current.providerName;
+    },
+    get model() {
+      return current.model;
+    },
+    get contextWindow() {
+      return contextWindow;
+    },
+    configure: async (update) => {
+      const userWindow = update.contextWindow ?? (session!.settings?.contextWindow);
+      if (update.model && update.model !== current.spec) {
+        current = await chooseModel(config, update.model);
+        // A window the person chose stays; otherwise the new model's own default applies.
+        contextWindow = userWindow ?? current.defaultWindow;
+        if (update.thinking === undefined && !session!.settings?.thinking) thinking = current.override.thinking;
+        agent.configure({ provider: current.provider, model: current.model, profile: current.profile, contextWindow });
+      }
+      if (update.contextWindow) {
+        if (!Number.isFinite(update.contextWindow) || update.contextWindow < 2048) throw new Error("The context window must be at least 2048 tokens.");
+        contextWindow = Math.round(update.contextWindow);
+      }
+      if (update.thinking !== undefined) thinking = update.thinking ?? undefined;
+      agent.configure({ contextWindow, thinking: thinking ?? null });
+      const keep: SessionSettings = {
+        ...(update.contextWindow || session!.settings?.contextWindow ? { contextWindow } : {}),
+        ...(thinking ? { thinking } : {}),
+      };
+      session!.settings = keep;
+      session!.model = current.spec;
+      store.setSettings(session!.id, current.spec, keep);
+      return settings();
+    },
     /** Change the mode for the rest of the session (saved with it). */
     setMode: (m: PermissionMode) => {
       agent.setMode(m);

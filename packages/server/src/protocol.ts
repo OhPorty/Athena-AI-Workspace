@@ -2,7 +2,7 @@
 // app). HTTP for sessions and history; one WebSocket per session for the live
 // stream, since permission and plan questions go both ways mid-turn.
 
-import type { AgentEvent, Message, PermissionMode, PermissionRequest, PlanStep } from "@athena/core";
+import type { AgentEvent, ConversationSettings, Message, PermissionMode, PermissionRequest, PlanStep, ThinkingLevel } from "@athena/core";
 
 export interface SessionSummary {
   id: string;
@@ -20,6 +20,13 @@ export interface SessionDetail extends SessionSummary {
   tier: string;
   tierWhy: string;
   contextWindow: number;
+  thinking?: ThinkingLevel;
+  /** The most the model can take, when known. */
+  maxContextWindow?: number;
+  /** False when the model doesn't think. */
+  supportsThinking?: boolean;
+  /** A settings change waiting for the running turn to end. */
+  pendingSettings?: SettingsUpdate;
   /** The full conversation, nothing shortened. */
   messages: Message[];
   /** Questions waiting for an answer (e.g. asked while no client was connected). */
@@ -37,6 +44,13 @@ export interface CreateSessionBody {
   mode?: PermissionMode;
   /** Continue a session: its id, or "latest" for the workspace's most recent one. */
   resume?: string;
+}
+
+/** What a conversation can change on the fly. */
+export interface SettingsUpdate {
+  model?: string;
+  thinking?: ThinkingLevel | null;
+  contextWindow?: number;
 }
 
 export type PendingQuestion =
@@ -59,6 +73,8 @@ export type ServerMessage =
   | { type: "question"; question: PendingQuestion }
   | { type: "question_closed"; id: string }
   | { type: "mode"; mode: PermissionMode }
+  /** The conversation's model, thinking level or context window changed (pending: applies after the running turn). */
+  | { type: "settings"; settings: ConversationSettings; pending?: boolean }
   | { type: "plan"; steps: PlanStep[] }
   /** Progress from inside a subagent (the task tool). */
   | { type: "subagent"; description: string; kind: string; event: AgentEvent }

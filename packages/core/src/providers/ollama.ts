@@ -29,6 +29,9 @@ export class OllamaProvider implements Provider {
   readonly id = "ollama";
   private baseUrl: string;
   private defaultContextWindow: number;
+  private infoCache = new Map<string, Promise<ModelInfo>>();
+  /** Models that only take think: true/false, not named levels. */
+  private booleanThink = new Set<string>();
 
   constructor(opts: OllamaOptions = {}) {
     this.baseUrl = (opts.baseUrl ?? "http://localhost:11434").replace(/\/$/, "");
@@ -36,6 +39,12 @@ export class OllamaProvider implements Provider {
   }
 
   async *chat(req: ChatRequest): AsyncIterable<StreamEvent> {
+    // Ollama rejects a think setting for models that can't think, so only send one when the model can.
+    let think: boolean | string | undefined;
+    if (req.thinking) {
+      const info = await this.cachedInfo(req.model);
+      if (info.supportsThinking) think = req.thinking === "off" ? false : this.booleanThink.has(req.model) ? true : req.thinking;
+    }
     const body = {
       model: req.model,
       stream: true,
@@ -48,8 +57,18 @@ export class OllamaProvider implements Provider {
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
         ...(req.maxOutputTokens !== undefined ? { num_predict: req.maxOutputTokens } : {}),
       },
+      ...(think !== undefined ? { think } : {}),
     };
-    const stream = await postStream(`${this.baseUrl}/api/chat`, body, {}, req.signal);
+    let stream: ReadableStream<Uint8Array>;
+    try {
+      stream = await postStream(`${this.baseUrl}/api/chat`, body, {}, req.signal);
+    } catch (err) {
+      // Most thinking models take only on/off; remember that and send "on" instead of a level.
+      if (typeof think === "string" && /think/i.test((err as Error).message)) {
+        this.booleanThink.add(req.model);
+        stream = await postStream(`${this.baseUrl}/api/chat`, { ...body, think: true }, {}, req.signal);
+      } else throw err;
+    }
     let sawToolCall = false;
     for await (const line of lines(stream)) {
       if (!line.trim()) continue;
@@ -107,6 +126,15 @@ export class OllamaProvider implements Provider {
     return unloaded;
   }
 
+  private cachedInfo(model: string): Promise<ModelInfo> {
+    let p = this.infoCache.get(model);
+    if (!p) {
+      p = this.describe(model);
+      this.infoCache.set(model, p);
+    }
+    return p;
+  }
+
   async describe(model: string): Promise<ModelInfo> {
     try {
       const show = await postJson<{
@@ -121,6 +149,7 @@ export class OllamaProvider implements Provider {
         parameterCount: info["general.parameter_count"] as number | undefined,
         supportsTools: show.capabilities?.includes("tools"),
         supportsVision: show.capabilities?.includes("vision"),
+        supportsThinking: show.capabilities?.includes("thinking"),
       };
     } catch {
       return { id: model };

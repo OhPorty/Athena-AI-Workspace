@@ -66,7 +66,7 @@ describe("terminal app", () => {
     const ui = render(<App client={client} session={session} resumed={false} />);
     await until(ui, "Message Athena");
     expect(ui.lastFrame()).toContain("ask before edits");
-    expect(ui.lastFrame()).toContain("context 0%");
+    expect(ui.lastFrame()).toContain("0% of 32k");
     for (const ch of "hi") ui.stdin.write(ch);
     await tick();
     ui.stdin.write("\r");

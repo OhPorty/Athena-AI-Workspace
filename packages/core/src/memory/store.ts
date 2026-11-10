@@ -50,6 +50,12 @@ export interface SessionInfo {
   mode?: string;
   /** The account that owns it (none for sessions from before accounts existed). */
   accountId?: string;
+  settings?: SessionSettings;
+}
+
+export interface SessionSettings {
+  thinking?: "off" | "low" | "medium" | "high";
+  contextWindow?: number;
 }
 
 export function workspaceHash(workspace: string): string {
@@ -111,6 +117,7 @@ export class MemoryStore {
     const cols = (this.db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes("mode")) this.db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT");
     if (!cols.includes("account_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN account_id TEXT");
+    if (!cols.includes("settings")) this.db.exec("ALTER TABLE sessions ADD COLUMN settings TEXT");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS snapshots (
         session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -135,6 +142,11 @@ export class MemoryStore {
 
   markUndone(sessionId: string, turn: number) {
     this.db.prepare("UPDATE snapshots SET undone = 1 WHERE session_id = ? AND turn = ?").run(sessionId, turn);
+  }
+
+  /** Per-conversation settings (thinking level, context window) and the model in use. */
+  setSettings(sessionId: string, model: string, settings: SessionSettings) {
+    this.db.prepare("UPDATE sessions SET model = ?, settings = ? WHERE id = ?").run(model, JSON.stringify(settings), sessionId);
   }
 
   setMode(sessionId: string, mode: string) {
@@ -252,6 +264,7 @@ function toSession(r: Record<string, any>): SessionInfo {
   return {
     id: r.id, workspace: r.workspace, workspaceHash: r.workspace_hash, model: r.model,
     createdAt: r.created_at, lastActive: r.last_active, title: r.title ?? undefined, mode: r.mode ?? undefined, accountId: r.account_id ?? undefined,
+    settings: r.settings ? (JSON.parse(r.settings) as SessionSettings) : undefined,
   };
 }
 

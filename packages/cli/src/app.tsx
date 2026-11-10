@@ -31,6 +31,7 @@ export interface AppProps {
 const HELP = [
   "Enter sends · end a line with \\ for a new line · ↑/↓ history",
   "Shift+Tab cycles the permission mode · Esc stops a turn · Ctrl+O shows thinking · Ctrl+C twice quits",
+  "/model [name]  /think [off|low|medium|high|default]  /ctx [size, e.g. 64k]",
   "/mode [name]  /undo  /clear  /help  /exit",
 ];
 
@@ -55,6 +56,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
     },
   ]);
   const [mode, setMode] = useState<PermissionMode>(initial.mode);
+  const [conv, setConv] = useState({ model: initial.model, thinking: initial.thinking as string | undefined, contextWindow: initial.contextWindow, max: initial.maxContextWindow, thinks: initial.supportsThinking });
   const [busy, setBusy] = useState(initial.busy);
   const [liveText, setLiveText] = useState("");
   const [thinking, setThinking] = useState("");
@@ -247,6 +249,43 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         else changeMode(want);
         return true;
       }
+      case "/model": {
+        if (!rest[0]) {
+          const list = await client.models().catch(() => ({ models: [] as string[] }));
+          add({ kind: "info", text: `Model: ${conv.model}\nAvailable: ${list.models.join(", ") || "(none found)"}\nChange with /model <name>`, tone: "dim" });
+          return true;
+        }
+        // "provider:model", or a bare name for an Ollama model; the server works out which.
+        await client.setSettings(session.id, { model: rest.join(" ") }).catch((e: Error) => add({ kind: "info", text: e.message, tone: "error" }));
+        return true;
+      }
+      case "/think": {
+        const v = rest[0];
+        if (!v) {
+          add({ kind: "info", text: `Thinking: ${conv.thinking ?? "default"}${conv.thinks === false ? " (this model doesn't think)" : ""}. Options: off, low, medium, high, default`, tone: "dim" });
+          return true;
+        }
+        if (!["off", "low", "medium", "high", "default"].includes(v)) {
+          add({ kind: "info", text: "Use /think off, low, medium, high or default.", tone: "error" });
+          return true;
+        }
+        await client.setSettings(session.id, { thinking: v === "default" ? null : (v as "off") }).catch((e: Error) => add({ kind: "info", text: e.message, tone: "error" }));
+        return true;
+      }
+      case "/ctx": {
+        const v = rest[0];
+        if (!v) {
+          add({ kind: "info", text: `Context window: ${Math.round(conv.contextWindow / 1024)}k${conv.max ? ` (this model takes up to ${Math.round(conv.max / 1024)}k)` : ""}. Change with /ctx 64k`, tone: "dim" });
+          return true;
+        }
+        const n = Math.round(parseFloat(v) * (/k$/i.test(v) ? 1024 : 1));
+        if (!Number.isFinite(n) || n < 2048) {
+          add({ kind: "info", text: "Give a size like /ctx 32k or /ctx 65536 (at least 2k).", tone: "error" });
+          return true;
+        }
+        await client.setSettings(session.id, { contextWindow: n }).catch((e: Error) => add({ kind: "info", text: e.message, tone: "error" }));
+        return true;
+      }
       case "/undo": {
         if (busy) {
           add({ kind: "info", text: "Stop the turn first (Esc), then undo.", tone: "error" });
@@ -367,7 +406,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
   });
 
   const elapsed = busy && startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0;
-  const pct = session.contextWindow ? Math.min(100, Math.round((contextUsed / session.contextWindow) * 100)) : 0;
+  const pct = conv.contextWindow ? Math.min(100, Math.round((contextUsed / conv.contextWindow) * 100)) : 0;
 
   return (
     <>
@@ -418,7 +457,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
           {busy && <Text color={theme.gold}>{`  ✻ working ${elapsed}s`}</Text>}
         </Text>
         <Text color={theme.dim}>
-          {session.model.replace(/^[^:]+:/, "")} · {session.tier} · context {pct}%
+          {conv.model.replace(/^[^:]+:/, "").replace(/^hf\.co\/[^/]+\//, "")} · think {conv.thinking ?? "default"} · {pct}% of {Math.round(conv.contextWindow / 1024)}k
         </Text>
       </Box>
     </>

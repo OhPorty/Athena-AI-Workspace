@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { PermissionMode } from "@athena/core";
+import type { PermissionMode, ThinkingLevel } from "@athena/core";
 import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
 import { api, ApiError, connect, type Folder, type Me } from "./api.ts";
-import { Composer, MODES, MODE_LABEL, Question, Thread } from "./Chat.tsx";
+import { Composer, MODES, MODE_LABEL, Question, Thread, type ComposerSettings } from "./Chat.tsx";
+import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
 import { AthenaMark, ChatsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
 
@@ -50,7 +51,7 @@ function ago(t: number): string {
 
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [models, setModels] = useState<{ defaultModel?: string }>({});
+  const [models, setModels] = useState<{ defaultModel?: string; models?: string[] }>({});
   const [current, setCurrent] = useState<string | undefined>(sessionFromPath());
   const [creating, setCreating] = useState(false);
   const [listOpen, setListOpen] = useState(false);
@@ -178,7 +179,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
           </aside>
 
           {current ? (
-            <Session key={current} id={current} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} />
+            <Session key={current} id={current} models={models.models ?? []} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} />
           ) : (
             <main className="card chat">
               <div className="empty">
@@ -213,8 +214,10 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   );
 }
 
-function Session({ id, detailsOpen, onCloseDetails, onChanged }: { id: string; detailsOpen: boolean; onCloseDetails: () => void; onChanged: () => void }) {
+function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: string; models: string[]; detailsOpen: boolean; onCloseDetails: () => void; onChanged: () => void }) {
   const [detail, setDetail] = useState<SessionDetail>();
+  const [settings, setSettings] = useState<ComposerSettings>();
+  const [pendingSettings, setPendingSettings] = useState(false);
   const [error, setError] = useState("");
   const [state, dispatch] = useReducer(reduce, { blocks: [], busy: false, contextUsed: 0, plan: [] } as LiveState);
   const [mode, setMode] = useState<PermissionMode>("ask");
@@ -233,6 +236,8 @@ function Session({ id, detailsOpen, onCloseDetails, onChanged }: { id: string; d
       .then((d) => {
         if (!alive) return;
         setDetail(d);
+        setSettings({ model: d.model, thinking: d.thinking, contextWindow: d.contextWindow, maxContextWindow: d.maxContextWindow, supportsThinking: d.supportsThinking });
+        setPendingSettings(!!d.pendingSettings);
         setMode(d.mode);
         setQuestion(d.pending[0]);
         dispatch({ type: "reset", blocks: fromHistory(d.messages), busy: d.busy });
@@ -262,6 +267,11 @@ function Session({ id, detailsOpen, onCloseDetails, onChanged }: { id: string; d
           break;
         case "mode":
           setMode(m.mode);
+          break;
+        case "settings":
+          setSettings({ ...m.settings });
+          setPendingSettings(!!m.pending);
+          setDetail((d) => (d ? { ...d, model: m.settings.model, tier: m.settings.tier, tierWhy: m.settings.tierWhy, contextWindow: m.settings.contextWindow } : d));
           break;
         case "plan":
           dispatch({ type: "plan", steps: m.steps });
@@ -299,6 +309,9 @@ function Session({ id, detailsOpen, onCloseDetails, onChanged }: { id: string; d
   const changeMode = (m: PermissionMode) => {
     setMode(m);
     api.setMode(id, m).catch((e: ApiError) => dispatch({ type: "note", text: `Couldn't change the mode: ${e.message}`, tone: "error" }));
+  };
+  const changeSettings = (update: { model?: string; thinking?: ThinkingLevel | null; contextWindow?: number }) => {
+    api.setSettings(id, update).catch((e: ApiError) => dispatch({ type: "note", text: `Couldn't change that: ${e.message}`, tone: "error" }));
   };
   const undo = async () => {
     try {
@@ -382,7 +395,19 @@ function Session({ id, detailsOpen, onCloseDetails, onChanged }: { id: string; d
               onPlan={(approved, feedback) => stream.current?.send({ type: "plan_answer", id: question.id, approved, feedback })}
             />
           )}
-          <Composer busy={state.busy} mode={mode} onSend={send} onStop={() => stream.current?.send({ type: "stop" })} onMode={changeMode} disabled={!detail} autoFocus />
+          <Composer
+            busy={state.busy}
+            mode={mode}
+            onSend={send}
+            onStop={() => stream.current?.send({ type: "stop" })}
+            onMode={changeMode}
+            settings={settings}
+            models={models}
+            onSettings={changeSettings}
+            pending={pendingSettings}
+            disabled={!detail}
+            autoFocus
+          />
         </div>
       </main>
 
@@ -541,26 +566,30 @@ function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose:
             {folder.dirs.length === 0 && <div className="muted pad">No folders inside.</div>}
           </div>
         )}
-        <label className="field">
+        <div className="field">
           <span className="label">Model</span>
-          <select id="model" value={model} onChange={(e) => setModel(e.target.value)}>
-            {models.map((m) => (
-              <option key={m} value={m}>
-                {modelName(m)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
+          <Menu
+            id="new-model"
+            label="Model"
+            className="field-menu"
+            value={model}
+            onChange={setModel}
+            options={models.map((m) => ({ value: m, label: modelName(m), hint: m.split(":")[0] }))}
+            trigger={<span className="field-value">{model ? modelName(model) : "Choose a model"}</span>}
+          />
+        </div>
+        <div className="field">
           <span className="label">Permission mode</span>
-          <select id="mode" value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
-            {MODES.map((m) => (
-              <option key={m} value={m}>
-                {MODE_LABEL[m]}
-              </option>
-            ))}
-          </select>
-        </label>
+          <Menu
+            id="new-mode"
+            label="Permission mode"
+            className="field-menu"
+            value={mode}
+            onChange={setMode}
+            options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m] }))}
+            trigger={<span className="field-value">{MODE_LABEL[mode]}</span>}
+          />
+        </div>
         {error && <p className="note error">{error}</p>}
         <div className="actions">
           <button className="btn" onClick={onClose}>

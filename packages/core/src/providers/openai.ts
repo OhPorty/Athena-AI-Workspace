@@ -30,6 +30,7 @@ export class OpenAICompatProvider implements Provider {
   readonly id: string;
   private baseUrl: string;
   private headers: Record<string, string>;
+  private noThinkingFields = new Set<string>();
 
   constructor(opts: OpenAICompatOptions) {
     this.id = opts.id ?? "openai-compat";
@@ -48,8 +49,19 @@ export class OpenAICompatProvider implements Provider {
         : undefined,
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
       ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
+      ...(this.noThinkingFields.has(req.model) ? {} : thinkingFields(req.thinking)),
     };
-    const stream = await postStream(`${this.baseUrl}/chat/completions`, body, this.headers, req.signal);
+    let stream: ReadableStream<Uint8Array>;
+    try {
+      stream = await postStream(`${this.baseUrl}/chat/completions`, body, this.headers, req.signal);
+    } catch (err) {
+      // A server that refuses the thinking fields gets the request again without them (and never again).
+      if (req.thinking && !this.noThinkingFields.has(req.model) && /reasoning|chat_template|unrecognized|unsupported|extra/i.test((err as Error).message)) {
+        this.noThinkingFields.add(req.model);
+        const { reasoning_effort: _r, chat_template_kwargs: _c, ...plain } = body as Record<string, unknown>;
+        stream = await postStream(`${this.baseUrl}/chat/completions`, plain, this.headers, req.signal);
+      } else throw err;
+    }
 
     const pending = new Map<number, { id?: string; name: string; args: string }>();
     let finish: string | null | undefined;
@@ -94,6 +106,17 @@ export class OpenAICompatProvider implements Provider {
       parameterCount: m.meta?.n_params,
     }));
   }
+}
+
+/**
+ * OpenAI-style servers spell this differently: reasoning_effort (OpenAI, vLLM,
+ * OpenRouter) and, for llama.cpp/Strata chat templates, enable_thinking.
+ * Servers ignore the fields they don't know.
+ */
+function thinkingFields(level: ChatRequest["thinking"]): Record<string, unknown> {
+  if (!level) return {};
+  if (level === "off") return { chat_template_kwargs: { enable_thinking: false }, reasoning_effort: "minimal" };
+  return { chat_template_kwargs: { enable_thinking: true }, reasoning_effort: level };
 }
 
 function mapFinish(finish: string | null | undefined, hadCalls: boolean): StopReason {

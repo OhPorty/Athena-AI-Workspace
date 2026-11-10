@@ -35,6 +35,7 @@ export class GeminiProvider implements Provider {
         ? [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description, parameters: cleanSchema(t.parameters) })) }]
         : undefined,
       generationConfig: {
+        ...(req.thinking ? { thinkingConfig: { thinkingBudget: { off: 0, low: 1024, medium: 8192, high: 24576 }[req.thinking], includeThoughts: req.thinking !== "off" } } : {}),
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
         ...(req.maxOutputTokens !== undefined ? { maxOutputTokens: req.maxOutputTokens } : {}),
       },

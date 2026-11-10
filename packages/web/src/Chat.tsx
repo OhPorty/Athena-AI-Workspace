@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
-import type { PermissionMode } from "@athena/core";
+import type { PermissionMode, ThinkingLevel } from "@athena/core";
+import { Menu } from "./Menu.tsx";
 import type { PendingQuestion } from "@athena/server";
 import type { Block } from "./chat.ts";
 import { describeTool, summarizeActivity } from "./describe.ts";
@@ -215,12 +216,28 @@ export function Question({
   );
 }
 
+export interface ComposerSettings {
+  model: string;
+  thinking?: ThinkingLevel;
+  contextWindow: number;
+  maxContextWindow?: number;
+  supportsThinking?: boolean;
+}
+
+const THINK_LABEL: Record<ThinkingLevel | "default", string> = { default: "Model default", off: "Off", low: "Low", medium: "Medium", high: "High" };
+const shortModel = (m: string) => m.replace(/^[^:]+:/, "").replace(/^hf\.co\/[^/]+\//, "");
+const k = (n: number) => (n >= 1024 ? `${Math.round(n / 1024)}k` : String(n));
+
 export function Composer({
   busy,
   mode,
   onSend,
   onStop,
   onMode,
+  settings,
+  models,
+  onSettings,
+  pending,
   disabled,
   autoFocus,
 }: {
@@ -229,10 +246,16 @@ export function Composer({
   onSend: (text: string) => void;
   onStop: () => void;
   onMode: (m: PermissionMode) => void;
+  settings?: ComposerSettings;
+  models: string[];
+  onSettings: (update: { model?: string; thinking?: ThinkingLevel | null; contextWindow?: number }) => void;
+  /** A settings change is waiting for the running reply to finish. */
+  pending?: boolean;
   disabled?: boolean;
   autoFocus?: boolean;
 }) {
   const [text, setText] = useState("");
+  const [customCtx, setCustomCtx] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -258,6 +281,14 @@ export function Composer({
       onStop();
     }
   };
+
+  const max = settings?.maxContextWindow;
+  const sizes = [8192, 16384, 32768, 65536, 131072, 262144].filter((n) => !max || n <= max);
+  if (settings && !sizes.includes(settings.contextWindow)) sizes.push(settings.contextWindow);
+  sizes.sort((a, b) => a - b);
+  const modelList = settings && !models.includes(settings.model) ? [settings.model, ...models] : models;
+  const thinkValue = settings?.thinking ?? "default";
+
   return (
     <div className={`composer ${busy ? "busy" : ""}`}>
       <textarea
@@ -273,17 +304,82 @@ export function Composer({
         aria-label="Message"
       />
       <div className="composer-row">
-        <label className="mode-select" data-mode={mode} title="Shift+Tab switches the mode">
-          <span className="mode-dot" />
-          <select id="mode-select" value={mode} onChange={(e) => onMode(e.target.value as PermissionMode)} aria-label="Permission mode">
-            {MODES.map((m) => (
-              <option key={m} value={m}>
-                {MODE_LABEL[m]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span className="spacer" />
+        <div className="controls">
+          <Menu
+            id="mode-menu"
+            label="Permission mode"
+            title="Permission mode (Shift+Tab switches)"
+            className="chip-menu"
+            value={mode}
+            onChange={onMode}
+            options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m], hint: MODE_HINT[m] }))}
+            trigger={
+              <span className="chip" data-mode={mode}>
+                <span className="mode-dot" />
+                {MODE_LABEL[mode]}
+              </span>
+            }
+          />
+          {settings && (
+            <>
+              <Menu
+                id="model-menu"
+                label="Model"
+                title="Model for this conversation"
+                className="chip-menu"
+                value={settings.model}
+                onChange={(m) => onSettings({ model: m })}
+                options={modelList.map((m) => ({ value: m, label: shortModel(m), hint: m.split(":")[0] }))}
+                trigger={<span className="chip">{shortModel(settings.model)}</span>}
+              />
+              <Menu
+                id="thinking-menu"
+                label="Thinking"
+                title={settings.supportsThinking === false ? "This model doesn't think" : "How much the model thinks before answering"}
+                className="chip-menu"
+                value={thinkValue}
+                onChange={(v) => onSettings({ thinking: v === "default" ? null : (v as ThinkingLevel) })}
+                options={(["default", "off", "low", "medium", "high"] as const).map((v) => ({
+                  value: v,
+                  label: THINK_LABEL[v],
+                  disabled: settings.supportsThinking === false && v !== "default",
+                  hint: v === "default" ? "let the model decide" : undefined,
+                }))}
+                trigger={<span className={`chip ${settings.supportsThinking === false ? "muted-chip" : ""}`}>Thinking: {THINK_LABEL[thinkValue]}</span>}
+              />
+              <Menu
+                id="context-menu"
+                label="Context window"
+                title={`Context window${max ? ` (this model takes up to ${k(max)})` : ""}`}
+                className="chip-menu"
+                value={String(settings.contextWindow)}
+                onChange={(v) => onSettings({ contextWindow: Number(v) })}
+                options={sizes.map((n) => ({ value: String(n), label: `${k(n)} tokens`, hint: n === max ? "the model's maximum" : undefined }))}
+                trigger={<span className="chip">{k(settings.contextWindow)} context</span>}
+                footer={(close) => (
+                  <form
+                    className="menu-custom"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const n = Math.round(Number(customCtx.replace(/k$/i, "")) * (/k$/i.test(customCtx) ? 1024 : 1));
+                      if (n >= 2048 && (!max || n <= max)) {
+                        onSettings({ contextWindow: n });
+                        setCustomCtx("");
+                        close();
+                      }
+                    }}
+                  >
+                    <input id="custom-context" inputMode="numeric" placeholder={`Custom, e.g. 48k${max ? ` (max ${k(max)})` : ""}`} value={customCtx} onChange={(e) => setCustomCtx(e.target.value)} />
+                    <button className="btn small" type="submit">
+                      Set
+                    </button>
+                  </form>
+                )}
+              />
+            </>
+          )}
+          {pending && <span className="pending-note">applies after this reply</span>}
+        </div>
         {busy ? (
           <button className="round-btn stop" onClick={onStop} aria-label="Stop" title="Stop (Esc)">
             <StopIcon />
@@ -297,3 +393,10 @@ export function Composer({
     </div>
   );
 }
+
+const MODE_HINT: Record<PermissionMode, string> = {
+  ask: "asks before changing files or running commands",
+  "auto-edit": "edits files freely, asks before commands",
+  "full-auto": "runs everything except risky actions",
+  plan: "looks around, then proposes a plan",
+};

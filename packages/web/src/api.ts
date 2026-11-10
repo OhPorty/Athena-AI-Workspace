@@ -1,7 +1,7 @@
 // Talking to the Athena server from the browser. Logins use an HttpOnly
 // cookie; every change carries x-athena-csrf, which other sites can't send.
 
-import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
+import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate } from "@athena/server";
 import type { PermissionMode } from "@athena/core";
 
 export class ApiError extends Error {
@@ -46,6 +46,7 @@ export const api = {
   session: (id: string) => call<SessionDetail>("GET", `/api/sessions/${id}`),
   open: (body: CreateSessionBody) => call<SessionDetail>("POST", "/api/sessions", body),
   setMode: (id: string, mode: PermissionMode) => call<SessionSummary>("PATCH", `/api/sessions/${id}`, { mode }),
+  setSettings: (id: string, update: SettingsUpdate) => call<SessionDetail & { applied: boolean }>("PATCH", `/api/sessions/${id}`, update),
   undo: (id: string) => call<{ undone: boolean; turn?: number; restored?: string[]; removed?: string[] }>("POST", `/api/sessions/${id}/undo`),
   models: () => call<{ defaultModel?: string; subagentModel?: string; models: string[] }>("GET", "/api/models"),
   folders: (path?: string) => call<Folder>("GET", `/api/fs${path ? `?path=${encodeURIComponent(path)}` : ""}`),

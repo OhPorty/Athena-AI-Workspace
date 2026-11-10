@@ -10,7 +10,7 @@ import type { Hooks } from "../extensions/hooks.ts";
 import { ConversationMemory, POLICIES } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
 import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
-import type { Message, Provider, StopReason, ToolCall, Usage } from "../providers/types.ts";
+import type { Message, Provider, StopReason, ThinkingLevel, ToolCall, Usage } from "../providers/types.ts";
 import {
   BackgroundJobs,
   PlanState,
@@ -53,6 +53,8 @@ export interface AgentOptions {
   scratchDir?: string;
   contextWindow?: number;
   temperature?: number;
+  /** Thinking level for models that think. Undefined leaves it to the model. */
+  thinking?: ThinkingLevel;
   /** Wraps every shell command (eval runs use this for a sandbox). */
   wrapShell?: (argv: string[]) => string[];
   /** Conversation memory (LCM). Defaults to an unsaved one sized for the profile's tier. */
@@ -78,7 +80,7 @@ const CHANGE_TOOLS = new Set(["write", "edit"]);
 
 export class Agent {
   readonly memory: ConversationMemory;
-  readonly profile: ModelProfile;
+  profile: ModelProfile;
   /** The session's permission mode; change it any time with setMode. */
   mode: PermissionMode;
   private readFiles = new Map<string, number>();
@@ -96,6 +98,7 @@ export class Agent {
     this.memory =
       opts.memory ?? new ConversationMemory({ systemPrompt: system, policy: POLICIES[this.profile.tier], contextWindow: opts.contextWindow ?? 32768 });
     this.memory.setSystemPrompt(system);
+    this.memory.setLimits(POLICIES[this.profile.tier], opts.contextWindow ?? 32768);
     this.toolsByName = new Map([...opts.tools, proposePlanTool].map((t) => [t.name, t]));
     this.monitor = new SessionMonitor(this.profile.thresholds);
   }
@@ -107,6 +110,30 @@ export class Agent {
 
   setMode(mode: PermissionMode) {
     this.mode = mode;
+  }
+
+  /** The settings a conversation can change between turns. */
+  get settings(): { model: string; contextWindow?: number; thinking?: ThinkingLevel } {
+    return { model: this.opts.model, contextWindow: this.opts.contextWindow, thinking: this.opts.thinking };
+  }
+
+  /**
+   * Switch model, thinking level or context window between turns. The
+   * conversation, its memory and everything read so far carry over; memory
+   * resizes to the new window, and a different-sized model gets its own help level.
+   */
+  configure(update: { provider?: Provider; model?: string; profile?: ModelProfile; contextWindow?: number; thinking?: ThinkingLevel | null }) {
+    if (update.provider) this.opts.provider = update.provider;
+    if (update.model) this.opts.model = update.model;
+    if (update.contextWindow) this.opts.contextWindow = update.contextWindow;
+    if (update.thinking !== undefined) this.opts.thinking = update.thinking ?? undefined;
+    if (update.profile) {
+      this.profile = update.profile;
+      this.monitor = new SessionMonitor(this.profile.thresholds);
+      const system = this.profile.textTools ? `${this.opts.systemPrompt}\n\n${describeToolsForText(this.opts.tools)}` : this.opts.systemPrompt;
+      this.memory.setSystemPrompt(system);
+    }
+    this.memory.setLimits(POLICIES[this.profile.tier], this.opts.contextWindow ?? 32768);
   }
 
   /** Something the model should know at the start of the next turn (e.g. the person undid its changes). */
@@ -173,6 +200,7 @@ export class Agent {
           tools: textMode ? undefined : toSchemas(tools),
           contextWindow: this.opts.contextWindow,
           temperature: this.opts.temperature,
+          thinking: this.opts.thinking,
           signal,
         })) {
           if (ev.type === "text") {
