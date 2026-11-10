@@ -658,3 +658,5 @@ code, pre { font-family: var(--mono); }
 .set-everyone > .muted { font-size: 12.5px; }
 .set-everyone > .menu { width: min(320px, 60%); }
 @media (max-width: 700px) { .set-everyone { justify-content: space-between; } .set-everyone > .menu { width: 60%; } }
+.details-btn { margin-left: auto; flex: none; }
+.details-btn.on { background: var(--teal-soft); color: var(--teal); }

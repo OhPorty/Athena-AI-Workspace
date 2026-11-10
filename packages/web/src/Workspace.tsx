@@ -109,12 +109,12 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
         <span className="rail-logo" title="Athena">
           <AthenaMark />
         </span>
+        <button className="rail-btn" aria-label="New conversation" title="New conversation" onClick={() => setCreating(true)}>
+          <PlusIcon />
+        </button>
         <button className={`rail-btn ${page ? "" : "active"}`} aria-label="Conversations" title="Conversations" onClick={() => (page ? go(undefined) : setListOpen(!listOpen))}>
           <ChatsIcon />
           {working > 0 && <span className="rail-badge">{working}</span>}
-        </button>
-        <button className="rail-btn" aria-label="New conversation" title="New conversation" onClick={() => setCreating(true)}>
-          <PlusIcon />
         </button>
         <button className={`rail-btn ${page === "tasks" ? "active" : ""}`} aria-label="Scheduled tasks" title="Scheduled tasks" onClick={() => goPage("tasks")}>
           <ClockIcon />
@@ -127,9 +127,6 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
         </button>
         <button className={`rail-btn ${page === "memory" ? "active" : ""}`} aria-label="Memory" title="Memory" onClick={() => goPage("memory")}>
           <MemoryIcon />
-        </button>
-        <button className="rail-btn" aria-label="Details" title="Details" onClick={() => setDetailsOpen(!detailsOpen)}>
-          <PanelIcon />
         </button>
         <span className="rail-spacer" />
         <button className={`rail-btn ${page === "settings" ? "active" : ""}`} aria-label="Settings" title="Settings" onClick={() => goPage("settings")}>
@@ -174,6 +171,12 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
               </div>
             )}
           </dl>
+          {/* Details belong to a conversation, so the button only shows when one is open. */}
+          {current && !page && (
+            <button className={`icon-btn details-btn ${detailsOpen ? "on" : ""}`} onClick={() => setDetailsOpen(!detailsOpen)} aria-label="Details" aria-pressed={detailsOpen} title="Details">
+              <PanelIcon />
+            </button>
+          )}
         </header>
 
         <div className={`cards ${detailsOpen && current ? "" : "no-details"} ${page === "notes" || page === "research" || page === "settings" ? "notes-mode" : ""}`}>
