@@ -38,7 +38,10 @@ export function Thread({ blocks }: { blocks: Block[] }) {
   let previousWasAthena = false;
   return (
     <div className="thread">
-      {items.map((item) => {
+      {items.map((item, index) => {
+        // Text that leads straight into tool work is narration ("I'll look at greet.py first"); the rest is an answer.
+        const next = items[index + 1];
+        const narration = item.kind === "block" && item.block.k === "assistant" && next?.kind === "activity";
         const isUser = item.kind === "block" && item.block.k === "user";
         const isNote = item.kind === "block" && item.block.k === "note";
         const showAvatar = !isUser && !isNote && !previousWasAthena;
@@ -61,7 +64,7 @@ export function Thread({ blocks }: { blocks: Block[] }) {
           case "assistant":
             return (
               <Row key={b.id} avatar={showAvatar}>
-                <div className="msg-assistant">
+                <div className={`msg-assistant ${narration ? "narration" : "bubble-athena"}`}>
                   <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}>
                     {b.text}
                   </Markdown>

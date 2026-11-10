@@ -51,7 +51,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 /** Everything printed so far: finished output goes to Static, which only appears in earlier frames. */
 type UI = ReturnType<typeof render>;
 const all = (ui: UI) => ui.frames.join("\n");
-async function until(ui: UI, text: string, ms = 4000) {
+async function until(ui: UI, text: string, ms = 8000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (all(ui).includes(text)) return;

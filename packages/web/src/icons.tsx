@@ -10,6 +10,16 @@ export const ChevronIcon = ({ open }: { open: boolean }) => (
     <path d="m9 6 6 6-6 6" />
   </svg>
 );
+export const ChatsIcon = () => (
+  <svg {...base}>
+    <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z" />
+  </svg>
+);
+export const LogoutIcon = () => (
+  <svg {...base}>
+    <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" />
+  </svg>
+);
 export const MenuIcon = () => (
   <svg {...base}>
     <path d="M4 7h16M4 12h16M4 17h16" />

@@ -26,7 +26,9 @@ export function Login({ setupNeeded, onLogin }: { setupNeeded: boolean; onLogin:
   return (
     <main className="login">
       <form onSubmit={submit}>
-        <AthenaMark className="hero" />
+        <span className="hero-mark">
+          <AthenaMark />
+        </span>
         <h1>Welcome back</h1>
         {setupNeeded ? (
           <p className="setup">

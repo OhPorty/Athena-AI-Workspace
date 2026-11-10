@@ -4,7 +4,7 @@ import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } fr
 import { api, ApiError, connect, type Folder, type Me } from "./api.ts";
 import { Composer, MODES, MODE_LABEL, Question, Thread } from "./Chat.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
-import { AthenaMark, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+import { AthenaMark, ChatsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
 
 type Theme = "system" | "light" | "dark";
 
@@ -27,18 +27,48 @@ export function applyTheme(t: Theme) {
 
 const sessionFromPath = () => location.pathname.match(/^\/s\/([\w-]+)/)?.[1];
 const base = (p: string) => p.split("/").filter(Boolean).at(-1) ?? p;
+const modelName = (m: string) => m.replace(/^[^:]+:/, "").replace(/^hf\.co\/[^/]+\//, "");
+
+/** A stable color per workspace, so its conversations are easy to spot. */
+const HUES = ["#2bb3a8", "#d9a62e", "#e0735a", "#5b8def", "#9b7be0", "#4cbf7f", "#d9628f"];
+function hueFor(s: string): string {
+  let h = 0;
+  for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return HUES[h % HUES.length]!;
+}
+function initials(s: string): string {
+  const words = base(s).replace(/[-_.]+/g, " ").trim().split(/\s+/);
+  return ((words[0]?.[0] ?? "?") + (words[1]?.[0] ?? "")).toUpperCase();
+}
+function ago(t: number): string {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
 
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [models, setModels] = useState<{ defaultModel?: string }>({});
   const [current, setCurrent] = useState<string | undefined>(sessionFromPath());
   const [creating, setCreating] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  // On wide screens the details card sits beside the conversation; on narrow ones it's a drawer, closed until asked for.
+  const wide = "(min-width: 1241px)";
+  const [detailsOpen, setDetailsOpen] = useState(() => matchMedia(wide).matches);
+  useEffect(() => {
+    const mq = matchMedia(wide);
+    const onChange = () => setDetailsOpen(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const [theme, setTheme] = useState<Theme>(readTheme());
 
   const refresh = useCallback(() => api.sessions().then((r) => setSessions(r.sessions)).catch(() => undefined), []);
   useEffect(() => {
     void refresh();
+    api.models().then(setModels).catch(() => undefined);
     const t = setInterval(refresh, 15_000);
     return () => clearInterval(t);
   }, [refresh]);
@@ -51,84 +81,122 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const go = (id: string | undefined) => {
     history.pushState(null, "", id ? `/s/${id}` : "/");
     setCurrent(id);
-    setSidebarOpen(false);
+    setListOpen(false);
   };
-
-  const groups = useMemo(() => {
-    const map = new Map<string, SessionSummary[]>();
-    for (const s of sessions) map.set(s.workspace, [...(map.get(s.workspace) ?? []), s]);
-    return [...map.entries()];
-  }, [sessions]);
-
   const cycleTheme = () => {
     const next: Theme = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
     setTheme(next);
     applyTheme(next);
   };
+  const working = sessions.filter((s) => s.busy).length;
+  const workspaces = useMemo(() => new Set(sessions.map((s) => s.workspace)).size, [sessions]);
 
   return (
-    <div className="shell">
-      {(sidebarOpen || panelOpen) && <div className="scrim" onClick={() => (setSidebarOpen(false), setPanelOpen(false))} />}
-      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`} aria-label="Conversations">
-        <header>
-          <span className="brand">
-            <AthenaMark /> Athena
-          </span>
-        </header>
-        <button className="btn new" onClick={() => setCreating(true)}>
-          <PlusIcon /> New conversation
+    <div className="app">
+      <nav className="rail" aria-label="Main">
+        <span className="rail-logo" title="Athena">
+          <AthenaMark />
+        </span>
+        <button className="rail-btn active" aria-label="Conversations" title="Conversations" onClick={() => setListOpen(!listOpen)}>
+          <ChatsIcon />
+          {working > 0 && <span className="rail-badge">{working}</span>}
         </button>
-        <nav>
-          {groups.length === 0 && <p className="muted" style={{ padding: "0 8px", fontSize: 14 }}>No conversations yet.</p>}
-          {groups.map(([ws, list]) => (
-            <div className="ws-group" key={ws}>
-              <h3 title={ws}>{base(ws)}</h3>
-              {list.map((s) => (
-                <button key={s.id} className={`session-link ${s.id === current ? "active" : ""}`} onClick={() => go(s.id)}>
+        <button className="rail-btn" aria-label="New conversation" title="New conversation" onClick={() => setCreating(true)}>
+          <PlusIcon />
+        </button>
+        <button className="rail-btn" aria-label="Details" title="Details" onClick={() => setDetailsOpen(!detailsOpen)}>
+          <PanelIcon />
+        </button>
+        <span className="rail-spacer" />
+        <button className="rail-btn" onClick={cycleTheme} aria-label={`Theme: ${theme}`} title={`Theme: ${theme}`}>
+          {theme === "light" ? <SunIcon /> : theme === "dark" ? <MoonIcon /> : <SystemIcon />}
+        </button>
+        {me.via === "cookie" && (
+          <button className="rail-btn" onClick={onLogout} aria-label="Log out" title={`Log out ${me.account.username}`}>
+            <LogoutIcon />
+          </button>
+        )}
+        <span className="rail-user" title={me.account.username}>
+          {me.account.username.slice(0, 1).toUpperCase()}
+        </span>
+      </nav>
+
+      <div className="stage">
+        <header className="appbar">
+          <button className="icon-btn only-narrow" onClick={() => setListOpen(true)} aria-label="Conversations">
+            <MenuIcon />
+          </button>
+          <h1>Athena</h1>
+          <dl className="stats">
+            <div>
+              <dt>Conversations</dt>
+              <dd>{sessions.length}</dd>
+            </div>
+            <div>
+              <dt>Working</dt>
+              <dd className={working ? "live" : ""}>{working}</dd>
+            </div>
+            <div className="wide-only">
+              <dt>Workspaces</dt>
+              <dd>{workspaces}</dd>
+            </div>
+            {models.defaultModel && (
+              <div className="wide-only">
+                <dt>Model</dt>
+                <dd className="small">{modelName(models.defaultModel)}</dd>
+              </div>
+            )}
+          </dl>
+        </header>
+
+        <div className={`cards ${detailsOpen && current ? "" : "no-details"}`}>
+          {listOpen && <div className="scrim" onClick={() => setListOpen(false)} />}
+          <aside className={`card list ${listOpen ? "open" : ""}`} aria-label="Conversations">
+            <div className="card-head">
+              <h2>Conversations</h2>
+              <button className="btn small primary" onClick={() => setCreating(true)}>
+                <PlusIcon /> New
+              </button>
+            </div>
+            <nav className="session-list">
+              {sessions.length === 0 && <p className="muted pad">Nothing yet. Start a conversation in one of your project folders.</p>}
+              {sessions.map((s) => (
+                <button key={s.id} className={`session ${s.id === current ? "active" : ""}`} onClick={() => go(s.id)}>
+                  <span className="session-avatar" style={{ background: hueFor(s.workspace) }}>
+                    {initials(s.workspace)}
+                  </span>
+                  <span className="session-text">
+                    <span className="session-title">{s.title || "New conversation"}</span>
+                    <span className="session-sub">
+                      {base(s.workspace)} · {ago(s.lastActive)}
+                    </span>
+                  </span>
                   {s.busy && <span className="dot" aria-label="working" />}
-                  <span className="title">{s.title || "New conversation"}</span>
                 </button>
               ))}
-            </div>
-          ))}
-        </nav>
-        <footer>
-          <span className="muted">{me.account.username}</span>
-          <span>
-            <button className="icon-btn" onClick={cycleTheme} aria-label={`Theme: ${theme}`} title={`Theme: ${theme}`}>
-              {theme === "light" ? <SunIcon /> : theme === "dark" ? <MoonIcon /> : <SystemIcon />}
-            </button>
-            {me.via === "cookie" && (
-              <button className="btn ghost" onClick={onLogout}>
-                Log out
-              </button>
-            )}
-          </span>
-        </footer>
-      </aside>
+            </nav>
+          </aside>
 
-      {current ? (
-        <Session key={current} id={current} onMenu={() => setSidebarOpen(true)} panelOpen={panelOpen} setPanelOpen={setPanelOpen} onChanged={refresh} />
-      ) : (
-        <main className="main">
-          <div className="topbar">
-            <button className="icon-btn only-narrow" onClick={() => setSidebarOpen(true)} aria-label="Conversations">
-              <MenuIcon />
-            </button>
-            <span className="title">Athena</span>
-          </div>
-          <div className="empty">
-            <div className="welcome">
-              <AthenaMark className="hero" />
-              <h2>Good to see you{me.account.username ? `, ${me.account.username}` : ""}</h2>
-              <p>Pick a project folder and Athena will get to work in it: building, fixing, explaining.</p>
-              <button className="btn primary" onClick={() => setCreating(true)}>
-                Start a conversation
-              </button>
-            </div>
-          </div>
-        </main>
-      )}
+          {current ? (
+            <Session key={current} id={current} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} />
+          ) : (
+            <main className="card chat">
+              <div className="empty">
+                <div className="welcome">
+                  <span className="hero-mark">
+                    <AthenaMark />
+                  </span>
+                  <h2>Good to see you, {me.account.username}</h2>
+                  <p>Pick a project folder and Athena will get to work in it: building, fixing and explaining.</p>
+                  <button className="btn primary" onClick={() => setCreating(true)}>
+                    Start a conversation
+                  </button>
+                </div>
+              </div>
+            </main>
+          )}
+        </div>
+      </div>
 
       {creating && (
         <NewSession
@@ -145,19 +213,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   );
 }
 
-function Session({
-  id,
-  onMenu,
-  panelOpen,
-  setPanelOpen,
-  onChanged,
-}: {
-  id: string;
-  onMenu: () => void;
-  panelOpen: boolean;
-  setPanelOpen: (open: boolean) => void;
-  onChanged: () => void;
-}) {
+function Session({ id, detailsOpen, onCloseDetails, onChanged }: { id: string; detailsOpen: boolean; onCloseDetails: () => void; onChanged: () => void }) {
   const [detail, setDetail] = useState<SessionDetail>();
   const [error, setError] = useState("");
   const [state, dispatch] = useReducer(reduce, { blocks: [], busy: false, contextUsed: 0, plan: [] } as LiveState);
@@ -191,7 +247,6 @@ function Session({
         case "turn_start":
           dispatch({ type: "turn_start" });
           setStarted(Date.now());
-          // The first message names the conversation.
           setDetail((d) => (d && !d.title ? { ...d, title: m.text.slice(0, 80) } : d));
           onChanged();
           break;
@@ -226,7 +281,6 @@ function Session({
     };
   }, [id, onChanged]);
 
-  // Keep the newest output in view unless the reader scrolled up.
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -261,9 +315,9 @@ function Session({
 
   if (error) {
     return (
-      <main className="main">
+      <main className="card chat">
         <div className="empty">
-          <div>
+          <div className="welcome">
             <h2>Can't open this conversation</h2>
             <p>{error}</p>
           </div>
@@ -272,26 +326,31 @@ function Session({
     );
   }
   const pct = detail?.contextWindow ? Math.min(100, Math.round((state.contextUsed / detail.contextWindow) * 100)) : 0;
+  const elapsed = Math.floor((Date.now() - (started || Date.now())) / 1000);
 
   return (
     <>
-      <main className="main">
-        <div className="topbar">
-          <button className="icon-btn only-narrow" onClick={onMenu} aria-label="Conversations">
-            <MenuIcon />
-          </button>
-          <span className="title">{detail?.title || "New conversation"}</span>
-          {!online && <span className="pill warn">Reconnecting…</span>}
+      <main className="card chat">
+        <div className="card-head chat-head">
           {detail && (
-            <span className="pill" title={`${detail.model} · ${detail.tier} model (${detail.tierWhy})`}>
-              {detail.model.replace(/^[^:]+:/, "").replace(/^hf\.co\/[^/]+\//, "")}
-              <span className="ring" style={{ ["--pct" as string]: `${pct}` }} aria-label={`context ${pct}% used`} />
+            <span className="session-avatar" style={{ background: hueFor(detail.workspace) }}>
+              {initials(detail.workspace)}
             </span>
           )}
-          <button className="icon-btn" onClick={() => setPanelOpen(!panelOpen)} aria-label="Details">
-            <PanelIcon />
-          </button>
+          <div className="chat-title">
+            <h2>{detail?.title || "New conversation"}</h2>
+            <span className="session-sub">
+              {detail ? base(detail.workspace) : ""}
+              {state.busy ? ` · working ${elapsed}s` : ""}
+              {!online ? " · reconnecting…" : ""}
+            </span>
+          </div>
+          <span className="pill" title={`${detail?.model ?? ""} · ${pct}% of the context window used`}>
+            <span className="ring" style={{ ["--pct" as string]: `${pct}` }} />
+            {pct}%
+          </span>
         </div>
+
         <div
           className="conversation"
           ref={scroller}
@@ -303,17 +362,18 @@ function Session({
           {state.blocks.length === 0 && !state.busy ? (
             <div className="empty">
               <div className="welcome">
-                <AthenaMark className="hero" />
+                <span className="hero-mark">
+                  <AthenaMark />
+                </span>
                 <h2>What are we working on?</h2>
-                <p>
-                  In <span className="folder-path">{detail?.workspace.split("/").filter(Boolean).at(-1)}</span>. Athena can read and change files here, run commands and check its work.
-                </p>
+                <p>Athena can read and change files in {detail ? <strong>{base(detail.workspace)}</strong> : "this folder"}, run commands and check its work.</p>
               </div>
             </div>
           ) : (
             <Thread blocks={state.blocks} />
           )}
         </div>
+
         <div className="composer-wrap">
           {question && (
             <Question
@@ -323,78 +383,85 @@ function Session({
             />
           )}
           <Composer busy={state.busy} mode={mode} onSend={send} onStop={() => stream.current?.send({ type: "stop" })} onMode={changeMode} disabled={!detail} autoFocus />
-          <div className="status">{state.busy ? `Working for ${Math.floor((Date.now() - (started || Date.now())) / 1000)}s · Esc stops` : "\u00a0"}</div>
         </div>
       </main>
-      <aside className={`panel ${panelOpen ? "open" : ""}`} aria-label="Details">
-        {detail && (
-          <section>
-            <h3>Session</h3>
-            <dl>
-              <dt>Model</dt>
-              <dd>{detail.model.replace(/^[^:]+:/, "")}</dd>
-              <dt>Size</dt>
-              <dd>
-                {detail.tier} <span className="muted">({detail.tierWhy})</span>
-              </dd>
-              <dt>Workspace</dt>
-              <dd className="folder-path">{detail.workspace}</dd>
-              <dt>Mode</dt>
-              <dd>{MODE_LABEL[mode]}</dd>
-              <dt>Context</dt>
-              <dd>
-                {pct}% of {Math.round(detail.contextWindow / 1024)}k
-                <div className="meter">
-                  <div style={{ width: `${pct}%` }} />
+
+      {detailsOpen && (
+        <>
+          <div className="scrim narrow-only" onClick={onCloseDetails} />
+          <aside className="card details" aria-label="Details">
+            {detail && (
+              <section className="section">
+                <h3>Session</h3>
+                <dl>
+                  <dt>Model</dt>
+                  <dd>{modelName(detail.model)}</dd>
+                  <dt>Size</dt>
+                  <dd>
+                    {detail.tier} <span className="muted">· {detail.tierWhy}</span>
+                  </dd>
+                  <dt>Folder</dt>
+                  <dd className="folder-path" title={detail.workspace}>
+                    {detail.workspace}
+                  </dd>
+                  <dt>Mode</dt>
+                  <dd>{MODE_LABEL[mode]}</dd>
+                  <dt>Context</dt>
+                  <dd>
+                    {pct}% of {Math.round(detail.contextWindow / 1024)}k
+                    <div className="meter">
+                      <div style={{ width: `${pct}%` }} />
+                    </div>
+                  </dd>
+                </dl>
+              </section>
+            )}
+            {state.plan.length > 0 && (
+              <section className="section">
+                <h3>Plan</h3>
+                <ul className="steps">
+                  {state.plan.map((s, i) => (
+                    <li key={i} className={s.status}>
+                      <span className="check">{s.status === "done" ? "✓" : s.status === "in_progress" ? "▸" : "○"}</span>
+                      <span className={s.status === "done" ? "done" : ""}>{s.text}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {state.helper && (
+              <section className="section">
+                <h3>Helper</h3>
+                <div className="helper">
+                  <strong>{state.helper.description}</strong>
+                  <div className="muted">
+                    {state.helper.kind === "explore" ? "Looking around" : "Working"} · {state.helper.calls} steps{state.helper.current ? ` · ${state.helper.current}` : ""}
+                  </div>
                 </div>
-              </dd>
-            </dl>
-          </section>
-        )}
-        {state.plan.length > 0 && (
-          <section>
-            <h3>Plan</h3>
-            <ul className="steps">
-              {state.plan.map((s, i) => (
-                <li key={i} className={s.status}>
-                  <span className="check">{s.status === "done" ? "✓" : s.status === "in_progress" ? "▸" : "○"}</span>
-                  <span className={s.status === "done" ? "done" : ""}>{s.text}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        {state.helper && (
-          <section>
-            <h3>Helper</h3>
-            <div className="helper">
-              <strong>{state.helper.description}</strong> <span className="muted">({state.helper.kind})</span>
-              <div className="muted">
-                {state.helper.calls} tool calls{state.helper.current ? ` · ${state.helper.current}` : ""}
-              </div>
-            </div>
-          </section>
-        )}
-        <section>
-          <h3>Actions</h3>
-          <button className="btn" onClick={undo} disabled={state.busy}>
-            <UndoIcon /> Undo last changes
-          </button>
-        </section>
-        {detail?.mcp.length ? (
-          <section>
-            <h3>MCP servers</h3>
-            <dl>
-              {detail.mcp.map((m) => (
-                <Fragment key={m.name}>
-                  <dt>{m.name}</dt>
-                  <dd>{m.ok ? `${m.tools} tools` : `not connected: ${m.error}`}</dd>
-                </Fragment>
-              ))}
-            </dl>
-          </section>
-        ) : null}
-      </aside>
+              </section>
+            )}
+            <section className="section">
+              <h3>Actions</h3>
+              <button className="btn" onClick={undo} disabled={state.busy}>
+                <UndoIcon /> Undo last changes
+              </button>
+            </section>
+            {detail?.mcp.length ? (
+              <section className="section">
+                <h3>Connected tools</h3>
+                <dl>
+                  {detail.mcp.map((m) => (
+                    <Fragment key={m.name}>
+                      <dt>{m.name}</dt>
+                      <dd>{m.ok ? `${m.tools} tools` : `not connected: ${m.error}`}</dd>
+                    </Fragment>
+                  ))}
+                </dl>
+              </section>
+            ) : null}
+          </aside>
+        </>
+      )}
     </>
   );
 }
@@ -444,13 +511,14 @@ function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose:
       <div className="dialog" role="dialog" aria-label="New conversation" onClick={(e) => e.stopPropagation()}>
         <h2>New conversation</h2>
         {recent.length > 0 && (
-          <div>
-            <div className="muted" style={{ fontSize: 13, marginBottom: 6 }}>
-              Recent workspaces
-            </div>
+          <div className="field">
+            <span className="label">Recent folders</span>
             <div className="recent">
               {recent.map((r) => (
-                <button key={r} onClick={() => (setWorkspace(r), setFolder(undefined))} title={r} style={r === workspace ? { borderColor: "var(--teal)" } : undefined}>
+                <button key={r} className={r === workspace ? "on" : ""} onClick={() => (setWorkspace(r), setFolder(undefined))} title={r}>
+                  <span className="session-avatar tiny" style={{ background: hueFor(r) }}>
+                    {initials(r)}
+                  </span>
                   {base(r)}
                 </button>
               ))}
@@ -458,10 +526,8 @@ function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose:
             </div>
           </div>
         )}
-        <div>
-          <div className="muted" style={{ fontSize: 13 }}>
-            Workspace
-          </div>
+        <div className="field">
+          <span className="label">Folder</span>
           <div className="folder-path">{workspace || "Choose a folder"}</div>
         </div>
         {folder && (
@@ -472,21 +538,21 @@ function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose:
                 {d.name}
               </button>
             ))}
-            {folder.dirs.length === 0 && <div className="muted" style={{ padding: 10, fontSize: 14 }}>No folders inside.</div>}
+            {folder.dirs.length === 0 && <div className="muted pad">No folders inside.</div>}
           </div>
         )}
-        <label>
-          Model
+        <label className="field">
+          <span className="label">Model</span>
           <select id="model" value={model} onChange={(e) => setModel(e.target.value)}>
             {models.map((m) => (
               <option key={m} value={m}>
-                {m.replace(/^ollama:/, "")}
+                {modelName(m)}
               </option>
             ))}
           </select>
         </label>
-        <label>
-          Permission mode
+        <label className="field">
+          <span className="label">Permission mode</span>
           <select id="mode" value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
             {MODES.map((m) => (
               <option key={m} value={m}>
