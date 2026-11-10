@@ -28,6 +28,8 @@ export interface PromptEnv {
   model: string;
   scratchDir?: string;
   date?: Date;
+  /** More sections to append (e.g. the list of skills). */
+  extra?: string[];
 }
 
 export async function buildSystemPrompt(env: PromptEnv): Promise<string> {
@@ -45,6 +47,7 @@ export async function buildSystemPrompt(env: PromptEnv): Promise<string> {
       env.scratchDir ? `\n- Scratch folder for throwaway scripts and experiments: ${env.scratchDir} (keep the workspace for the real work)` : ""
     }`,
   );
+  for (const section of env.extra ?? []) if (section) parts.push(section);
   const instructions = await readInstructions(env.cwd);
   if (instructions) parts.push(`Project instructions from ${INSTRUCTION_FILE} (follow these):\n\n${instructions}`);
   return parts.join("\n\n");

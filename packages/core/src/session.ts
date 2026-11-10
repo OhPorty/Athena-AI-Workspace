@@ -8,6 +8,7 @@ import { buildProfile, type ModelProfile } from "./adapt/profile.ts";
 import { CONFIG_DIR, loadConfig, type AthenaConfig } from "./config.ts";
 import { Agent, type AgentEvent } from "./loop/agent.ts";
 import { makeTaskTool, subScratch, type SubagentRun } from "./extensions/subagents.ts";
+import { describeSkills, loadCommands, loadSkills, makeSkillTool, type SlashCommand } from "./extensions/skills.ts";
 import { ConversationMemory, POLICIES } from "./memory/memory.ts";
 import { Snapshots } from "./memory/snapshots.ts";
 import { MemoryStore, workspaceHash, type SessionInfo } from "./memory/store.ts";
@@ -54,6 +55,8 @@ export interface AgentSession {
   contextWindow: number;
   resumed: boolean;
   setMode: (mode: PermissionMode) => void;
+  /** Custom slash commands from .athena/commands and ~/.athena/commands. */
+  commands: SlashCommand[];
   /** Put the workspace back to before the latest turn that changed it. */
   undo: () => Promise<{ turn: number; restored: string[]; removed: string[] } | undefined>;
 }
@@ -103,7 +106,9 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   store.setMode(session.id, mode);
   session.mode = mode;
 
-  const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: spec, scratchDir });
+  const skills = await loadSkills(opts.cwd);
+  const commands = await loadCommands(opts.cwd);
+  const systemPrompt = await buildSystemPrompt({ cwd: opts.cwd, model: spec, scratchDir, extra: [describeSkills(skills)] });
   const memory = new ConversationMemory({ systemPrompt, policy: POLICIES[profile.tier], contextWindow, store, sessionId: session.id });
 
   // Summaries come from the model in use unless config names another.
@@ -153,7 +158,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider,
     model,
-    tools: opts.tools ?? [...coreTools, taskTool],
+    tools: opts.tools ?? [...coreTools, taskTool, ...(skills.length ? [makeSkillTool(skills)] : [])],
     cwd: opts.cwd,
     profile,
     scratchDir,
@@ -173,7 +178,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
       : undefined,
   });
   return {
-    agent, profile, providerName, model, scratchDir, session, contextWindow, resumed,
+    agent, profile, providerName, model, scratchDir, session, contextWindow, resumed, commands,
     /** Change the mode for the rest of the session (saved with it). */
     setMode: (m: PermissionMode) => {
       agent.setMode(m);

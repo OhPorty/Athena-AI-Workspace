@@ -157,3 +157,41 @@ describe("server", () => {
     expect((await c2.openSession({ workspace, resume: "latest" })).id).toBe(s.id);
   });
 });
+
+describe("custom slash commands", () => {
+  it("expands a command from .athena/commands and rejects unknown ones", async () => {
+    const seen: string[] = [];
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-cmd-"));
+    const workspace = path.join(dir, "ws");
+    await fs.mkdir(path.join(workspace, ".athena/commands"), { recursive: true });
+    await fs.writeFile(path.join(workspace, ".athena/commands/greet.md"), "---\ndescription: Say hi\n---\nSay hello to $ARGUMENTS.");
+    const provider: Provider = {
+      id: "fake",
+      async *chat(req) {
+        seen.push(String(req.messages.at(-1)?.content));
+        yield { type: "text", text: "Hello!" };
+        yield { type: "done", stopReason: "end" };
+      },
+      async listModels() {
+        return [];
+      },
+    };
+    const server = await startServer({
+      config: { providers: { ollama: { type: "ollama" } }, defaultModel: "ollama:fake" },
+      port: 0, token: "secret", dbPath: path.join(dir, "a.db"),
+      factory: (o) => createAgent({ ...o, provider, snapshots: false }),
+    });
+    closers.push(server.close);
+    const client = new AthenaClient(server.url, "secret");
+    const s = await client.openSession({ workspace });
+    expect(s.commands).toEqual([{ name: "greet", description: "Say hi" }]);
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "/nope" });
+    expect(await box.wait((m) => m.type === "error")).toMatchObject({ message: "Unknown command /nope. Custom commands: /greet." });
+    stream.send({ type: "prompt", text: "/greet Ada" });
+    await box.wait(turnEnd);
+    expect(seen).toEqual(["Say hello to Ada."]);
+    stream.close();
+  });
+});

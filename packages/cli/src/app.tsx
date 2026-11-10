@@ -231,9 +231,11 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
       case "/quit":
         exit();
         return true;
-      case "/help":
-        add({ kind: "info", text: HELP.join("\n"), tone: "dim" });
+      case "/help": {
+        const custom = session.commands.length ? `\nCustom commands: ${session.commands.map((c) => `/${c.name} (${c.description})`).join(" · ")}` : "";
+        add({ kind: "info", text: HELP.join("\n") + custom, tone: "dim" });
         return true;
+      }
       case "/mode": {
         const want = rest[0] as PermissionMode | undefined;
         if (!want) add({ kind: "info", text: `Mode: ${MODE_LABELS[mode]}. Options: ${PERMISSION_MODES.join(", ")}`, tone: "dim" });
@@ -327,7 +329,10 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
       setEditor("");
       if (line.startsWith("/")) {
         void runCommand(line).then((handled) => {
-          if (!handled) add({ kind: "info", text: `Unknown command ${line.split(" ")[0]}. /help lists them.`, tone: "error" });
+          if (handled) return;
+          // Not built in: the server runs custom commands from .athena/commands.
+          if (busy) return add({ kind: "info", text: "A turn is running. Wait for it, or press Esc to stop it.", tone: "dim" });
+          send(line);
         });
         return;
       }

@@ -8,6 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
   createAgent,
+  expandCommand,
   openStore,
   storePath,
   type AgentSession,
@@ -91,6 +92,7 @@ export class LiveSession {
       contextWindow: this.agent.contextWindow,
       messages: this.agent.agent.messages,
       pending: this.pending(),
+      commands: this.agent.commands.map((c) => ({ name: c.name, description: c.description })),
     };
   }
 
@@ -102,6 +104,17 @@ export class LiveSession {
   /** Run one turn. Resolves when it ends; events go to every connected client. */
   async prompt(text: string): Promise<void> {
     if (this.busy) throw new Error("A turn is already running in this session.");
+    // Custom slash commands expand into their prompt; unknown ones are an error, not a message to the model.
+    const slash = text.match(/^\/([\w.-]+)(?:\s+([\s\S]*))?$/);
+    if (slash) {
+      const cmd = this.agent.commands.find((c) => c.name === slash[1]);
+      if (!cmd) {
+        const names = this.agent.commands.map((c) => `/${c.name}`).join(", ");
+        this.broadcast({ type: "error", message: `Unknown command /${slash[1]}.${names ? ` Custom commands: ${names}.` : ""}` });
+        return;
+      }
+      text = expandCommand(cmd, slash[2] ?? "");
+    }
     this.busy = true;
     this.controller = new AbortController();
     // Mirror what the store records, so summaries are current without re-reading it.

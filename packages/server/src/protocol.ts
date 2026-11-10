@@ -24,6 +24,8 @@ export interface SessionDetail extends SessionSummary {
   messages: Message[];
   /** Questions waiting for an answer (e.g. asked while no client was connected). */
   pending: PendingQuestion[];
+  /** Custom slash commands this session offers. */
+  commands: { name: string; description: string }[];
 }
 
 export interface CreateSessionBody {
