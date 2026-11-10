@@ -101,6 +101,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
   const { agent, profile } = await createAgent({
     longTermMemory: false,
     autoPages: false,
+    lsp: false,
     model: modelSpec,
     cwd: ws,
     scratchDir: scratch,

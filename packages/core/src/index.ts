@@ -34,3 +34,5 @@ export { makePageTool, pageName } from "./pages/tool.ts";
 export { renderKind, PAGE_KINDS, HELPERS, type PageKind } from "./pages/templates.ts";
 export { readRawConfig, writeRawConfig, redactConfig, applyPatch, touchesSecrets, checkPersonal, PERSONAL_KEYS, type PersonalSettings, type RawConfig, type Secret } from "./settings.ts";
 export { BUILTIN_SKILLS } from "./extensions/skills.ts";
+export { LanguageServers, shutdownLanguageServers } from "./lsp/manager.ts";
+export { builtinServers, lspDir } from "./lsp/servers.ts";

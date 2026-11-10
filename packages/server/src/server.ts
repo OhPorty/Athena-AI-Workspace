@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, OllamaProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, shutdownLanguageServers, OllamaProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -399,6 +399,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       new Promise((resolve) => {
         scheduler.stop();
         manager.shutdown();
+        void shutdownLanguageServers();
         void closeMcp();
         for (const c of wss.clients) c.terminate();
         server.close(() => resolve());

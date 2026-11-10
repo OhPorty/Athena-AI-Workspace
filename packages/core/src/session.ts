@@ -19,6 +19,8 @@ import type { Depth } from "./research/pipeline.ts";
 import { openResearch } from "./research/store.ts";
 import { makeResearchTool } from "./research/tool.ts";
 import { makePageTool } from "./pages/tool.ts";
+import { LanguageServers } from "./lsp/manager.ts";
+import { makeCodeTool, makeRenameTool } from "./lsp/tools.ts";
 import { fieldsFromAnswer, requestedKind, titleFrom, worthAPage } from "./pages/auto.ts";
 import { describeMemories, extractFacts, makeMemoryTool, openMemories, soundsLasting } from "./memory/facts.ts";
 import { Snapshots } from "./memory/snapshots.ts";
@@ -38,6 +40,8 @@ export interface CreateAgentOptions {
   ask: (req: PermissionRequest) => Promise<boolean>;
   config?: AthenaConfig;
   tools?: Tool[];
+  /** Language servers for code navigation and errors after edits. Default on; evals turn it off. */
+  lsp?: boolean;
   /** Turn long answers to review/comparison/explainer/report requests into pages. Default on; evals turn it off. */
   autoPages?: boolean;
   /** Long-term memory (facts kept across conversations). Default on; evals turn it off so runs don't affect each other. */
@@ -203,6 +207,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const memoryTool = makeMemoryTool(memories, { accountId: memoryOwner, workspace: opts.cwd });
   // Notes belong to the same person as the memory.
   const notesTool = makeNotesTool(openNotes(dbFile), { accountId: memoryOwner });
+  const lsp = opts.lsp === false || config.lsp?.enabled === false ? undefined : new LanguageServers(opts.cwd, config.lsp?.servers);
   const pageTool = makePageTool({ workspace: opts.cwd, large: current.profile.tier !== "small" });
   const researchTool = makeResearchTool({
     store: openResearch(dbFile),
@@ -273,13 +278,14 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
     memory,
     summarizer,
     onToolProgress: opts.onToolProgress,
+    lsp,
     autoPage: async (userText, answer) => {
       if ((opts.autoPages ?? config.autoPages) === false) return undefined;
       const kind = requestedKind(userText);

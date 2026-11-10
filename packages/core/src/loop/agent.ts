@@ -56,6 +56,8 @@ export interface RunOptions {
 }
 
 export interface AgentOptions {
+  /** The workspace's language servers: code navigation and errors after edits. */
+  lsp?: import("../lsp/manager.ts").LanguageServers;
   /** After a turn: turn a long answer to a page-kind request into a page, if the model didn't make one. */
   autoPage?: (userText: string, answer: string) => Promise<{ path: string; title: string; args: Record<string, unknown> } | undefined>;
   /** Progress from a long-running tool, as it happens (tools can't yield events mid-call). */
@@ -104,7 +106,7 @@ const DEFAULT_PROFILE: ModelProfile = { tier: "standard", textTools: false, thre
 const PLAN_NOTE =
   "[Plan mode: you can look around with read-only tools, but you cannot change anything yet. If the request needs changes, look at what you need to, then call propose_plan with the steps and wait for approval. If it needs no changes, just answer.]";
 
-const CHANGE_TOOLS = new Set(["write", "edit"]);
+const CHANGE_TOOLS = new Set(["write", "edit", "rename"]);
 
 export class Agent {
   readonly memory: ConversationMemory;
@@ -219,6 +221,7 @@ export class Agent {
       approvePlan: this.opts.approvePlan,
       memory: this.memory,
       background: this.background,
+      lsp: this.opts.lsp,
       plan,
       signal,
     };

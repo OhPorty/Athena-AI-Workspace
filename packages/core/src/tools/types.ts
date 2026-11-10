@@ -33,6 +33,8 @@ export interface ToolContext {
   background?: BackgroundJobs;
   /** This conversation's memory, for the recall tool. */
   memory?: RecallSource;
+  /** This workspace's language servers (code navigation, errors after edits). */
+  lsp?: import("../lsp/manager.ts").LanguageServers;
   /** Report progress of a long-running tool (shown under the running tool). */
   progress?: (text: string) => void;
   /** Ask the person. Resolves true when they allow it. */

@@ -45,6 +45,8 @@ export interface AthenaConfig {
   /** Server-wide defaults (each person can change their own in settings). */
   longTermMemory?: boolean;
   autoPages?: boolean;
+  /** Language servers: on unless enabled is false; servers adds or replaces them by name. */
+  lsp?: { enabled?: boolean; servers?: Record<string, { command: string[]; extensions: string[]; rootMarkers?: string[]; languageId?: string; initializationOptions?: unknown; disabled?: boolean }> };
   /** Skills and custom commands (by name) switched off. */
   disabledSkills?: string[];
   disabledCommands?: string[];
