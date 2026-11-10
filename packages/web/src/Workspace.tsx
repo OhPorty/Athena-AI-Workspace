@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { PermissionMode, ThinkingLevel } from "@athena/core";
 import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
 import { api, ApiError, connect, type Me } from "./api.ts";
@@ -9,7 +9,7 @@ import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
 import { MemoryPage } from "./MemoryPage.tsx";
 import { Tasks } from "./Tasks.tsx";
-import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, NotesIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
 
 type Theme = "system" | "light" | "dark";
 
@@ -31,8 +31,11 @@ export function applyTheme(t: Theme) {
 }
 
 const sessionFromPath = () => location.pathname.match(/^\/s\/([\w-]+)/)?.[1];
-type Page = "tasks" | "memory";
-const pageFromPath = (): Page | undefined => (location.pathname === "/tasks" ? "tasks" : location.pathname === "/memory" ? "memory" : undefined);
+type Page = "tasks" | "memory" | "notes";
+const pageFromPath = (): Page | undefined =>
+  location.pathname === "/tasks" ? "tasks" : location.pathname === "/memory" ? "memory" : location.pathname.startsWith("/notes") ? "notes" : undefined;
+// The notes editor is big; it loads when the Notes page opens.
+const NotesPage = lazy(() => import("./NotesPage.tsx"));
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [models, setModels] = useState<{ defaultModel?: string; models?: string[] }>({});
@@ -103,6 +106,9 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
         <button className={`rail-btn ${page === "tasks" ? "active" : ""}`} aria-label="Scheduled tasks" title="Scheduled tasks" onClick={() => goPage("tasks")}>
           <ClockIcon />
         </button>
+        <button className={`rail-btn ${page === "notes" ? "active" : ""}`} aria-label="Notes" title="Notes" onClick={() => goPage("notes")}>
+          <NotesIcon />
+        </button>
         <button className={`rail-btn ${page === "memory" ? "active" : ""}`} aria-label="Memory" title="Memory" onClick={() => goPage("memory")}>
           <MemoryIcon />
         </button>
@@ -151,7 +157,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
           </dl>
         </header>
 
-        <div className={`cards ${detailsOpen && current ? "" : "no-details"}`}>
+        <div className={`cards ${detailsOpen && current ? "" : "no-details"} ${page === "notes" ? "notes-mode" : ""}`}>
           {listOpen && <div className="scrim" onClick={() => setListOpen(false)} />}
           <aside className={`card list ${listOpen ? "open" : ""}`} aria-label="Conversations">
             <div className="card-head">
@@ -181,6 +187,10 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
           {page === "tasks" ? (
             <Tasks recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)} models={models.models ?? []} onOpen={go} />
+          ) : page === "notes" ? (
+            <Suspense fallback={<main className="card chat" />}>
+              <NotesPage />
+            </Suspense>
           ) : page === "memory" ? (
             <MemoryPage recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 12)} />
           ) : current ? (

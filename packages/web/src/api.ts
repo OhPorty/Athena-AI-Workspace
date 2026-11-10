@@ -2,7 +2,9 @@
 // cookie; every change carries x-athena-csrf, which other sites can't send.
 
 import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate, TaskInput, TaskView } from "@athena/server";
-import type { Fact, PermissionMode } from "@athena/core";
+import type { Fact, Note, NoteSummary, PermissionMode } from "@athena/core";
+
+type NoteView = Note & { access: NoteSummary["access"]; owner?: string; updatedByName?: string };
 
 export class ApiError extends Error {
   constructor(
@@ -53,6 +55,14 @@ export const api = {
   addMemory: (m: { scope: "user" | "project"; text: string; workspace?: string }) => call<Fact>("POST", "/api/memories", m),
   updateMemory: (id: string, text: string) => call<Fact>("PATCH", `/api/memories/${id}`, { text }),
   deleteMemory: (id: string) => call<{ deleted: boolean }>("DELETE", `/api/memories/${id}`),
+  notes: () => call<{ notes: (NoteSummary & { owner?: string })[] }>("GET", "/api/notes"),
+  note: (id: string) => call<NoteView>("GET", `/api/notes/${id}`),
+  createNote: (n: { title: string; html: string }) => call<Note>("POST", "/api/notes", n),
+  saveNote: (id: string, n: { title?: string; html?: string; baseVersion: number; force?: boolean }) => call<NoteView>("PATCH", `/api/notes/${id}`, n),
+  deleteNote: (id: string) => call<{ deleted: boolean }>("DELETE", `/api/notes/${id}`),
+  noteShares: (id: string) => call<{ shares: { accountId: string; canEdit: boolean; username?: string }[] }>("GET", `/api/notes/${id}/shares`),
+  setNoteShares: (id: string, shares: { accountId: string; canEdit: boolean }[]) => call<unknown>("PUT", `/api/notes/${id}/shares`, { shares }),
+  accounts: () => call<{ accounts: { id: string; username: string }[] }>("GET", "/api/accounts"),
   tasks: () => call<{ tasks: TaskView[] }>("GET", "/api/tasks"),
   createTask: (t: TaskInput) => call<TaskView>("POST", "/api/tasks", t),
   updateTask: (id: string, t: TaskInput) => call<TaskView>("PATCH", `/api/tasks/${id}`, t),
