@@ -1,0 +1,539 @@
+// The interactive terminal app. Finished output goes into the terminal's own
+// scrollback (Static); the bottom of the screen holds what's live: streaming
+// text, running tools, a question waiting for an answer, the input box and the
+// status line.
+
+import { Box, Static, Text, useApp, useInput, useStdout } from "ink";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { MODE_LABELS, PERMISSION_MODES, type AgentEvent, type PermissionMode, type PlanStep } from "@athena/core";
+import type { AthenaClient, ClientMessage, PendingQuestion, ServerMessage, SessionDetail, SessionStream } from "@athena/server";
+import { renderMarkdown } from "./markdown.ts";
+import { modeColor, theme } from "./theme.ts";
+
+type Item =
+  | { id: number; kind: "banner"; lines: string[] }
+  | { id: number; kind: "user"; text: string }
+  | { id: number; kind: "assistant"; text: string }
+  | { id: number; kind: "thinking"; text: string }
+  | { id: number; kind: "tool"; name: string; preview: string; result: string; more: number; error: boolean }
+  | { id: number; kind: "plan"; steps: PlanStep[] }
+  | { id: number; kind: "info"; text: string; tone?: "error" | "ok" | "dim" };
+
+type ItemInput = Item extends infer T ? (T extends Item ? Omit<T, "id"> : never) : never;
+
+export interface AppProps {
+  client: AthenaClient;
+  session: SessionDetail;
+  resumed: boolean;
+  initialPrompt?: string;
+}
+
+const HELP = [
+  "Enter sends · end a line with \\ for a new line · ↑/↓ history",
+  "Shift+Tab cycles the permission mode · Esc stops a turn · Ctrl+O shows thinking · Ctrl+C twice quits",
+  "/mode [name]  /undo  /clear  /help  /exit",
+];
+
+let nextId = 1;
+
+export function App({ client, session: initial, resumed, initialPrompt }: AppProps) {
+  const { exit } = useApp();
+  const { stdout } = useStdout();
+  const width = stdout.columns || 100;
+
+  const [session, setSession] = useState(initial);
+  const [items, setItems] = useState<Item[]>(() => [
+    {
+      id: nextId++,
+      kind: "banner",
+      lines: [
+        `${initial.model} · ${initial.tier} model (${initial.tierWhy}) · ${Math.round(initial.contextWindow / 1024)}k context`,
+        `${initial.workspace}`,
+        `${resumed ? "Continuing" : "New conversation"} ${initial.id.slice(0, 8)}${resumed && initial.title ? ` · ${initial.title}` : ""}`,
+      ],
+    },
+  ]);
+  const [mode, setMode] = useState<PermissionMode>(initial.mode);
+  const [busy, setBusy] = useState(initial.busy);
+  const [liveText, setLiveText] = useState("");
+  const [thinking, setThinking] = useState("");
+  const [showThinking, setShowThinking] = useState(false);
+  const [running, setRunning] = useState<{ id: string; name: string; preview: string }[]>([]);
+  const [question, setQuestion] = useState<PendingQuestion | undefined>(initial.pending[0]);
+  const [contextUsed, setContextUsed] = useState(0);
+  const [startedAt, setStartedAt] = useState(0);
+  const [, setTick] = useState(0);
+  // The input lives in a ref so keys arriving faster than the screen redraws are never lost.
+  const editor = useRef({ value: "", cursor: 0, history: [] as string[], historyIdx: -1 });
+  const [, redraw] = useState(0);
+  const setEditor = (value: string, cursor = value.length) => {
+    editor.current.value = value;
+    editor.current.cursor = cursor;
+    redraw((n) => n + 1);
+  };
+  const input = editor.current.value;
+  const cursor = editor.current.cursor;
+  const [ctrlC, setCtrlC] = useState(0);
+
+  const stream = useRef<SessionStream | undefined>(undefined);
+  // Messages sent before the live connection opens wait here.
+  const outbox = useRef<ClientMessage[]>([]);
+  const post = (msg: ClientMessage) => (stream.current ? stream.current.send(msg) : outbox.current.push(msg));
+  const textRef = useRef("");
+  const thinkingRef = useRef("");
+  const lastThinking = useRef("");
+
+  const add = useCallback((...more: ItemInput[]) => setItems((prev) => [...prev, ...more.map((m) => ({ ...m, id: nextId++ }) as Item)]), []);
+
+  const flushText = useCallback(() => {
+    if (thinkingRef.current) {
+      lastThinking.current = thinkingRef.current;
+      thinkingRef.current = "";
+      setThinking("");
+    }
+    const t = textRef.current.trim();
+    textRef.current = "";
+    setLiveText("");
+    if (t) add({ kind: "assistant", text: t });
+  }, [add]);
+
+  const onEvent = useCallback(
+    (ev: AgentEvent) => {
+      switch (ev.type) {
+        case "text":
+          textRef.current += ev.text;
+          setLiveText(textRef.current);
+          break;
+        case "thinking":
+          thinkingRef.current += ev.text;
+          setThinking(thinkingRef.current);
+          break;
+        case "tool_start":
+          flushText();
+          setRunning((r) => [...r, { id: ev.call.id, name: ev.call.name, preview: preview(ev.call.args) }]);
+          break;
+        case "tool_end": {
+          setRunning((r) => r.filter((x) => x.id !== ev.call.id));
+          if (ev.call.name === "todo" || ev.call.name === "propose_plan") break; // the plan item shows these
+          const lines = ev.result.content.split("\n");
+          add({ kind: "tool", name: ev.call.name, preview: preview(ev.call.args), result: lines[0]!.slice(0, width - 8), more: lines.length - 1, error: !!ev.result.isError });
+          break;
+        }
+        case "plan":
+          add({ kind: "plan", steps: ev.steps });
+          break;
+        case "mode":
+          add({ kind: "info", text: `${MODE_LABELS[ev.mode]}: ${ev.reason}`, tone: "dim" });
+          break;
+        case "round_end":
+          if (ev.usage?.inputTokens) setContextUsed(ev.usage.inputTokens + (ev.usage.outputTokens ?? 0));
+          flushText();
+          break;
+        case "turn_end":
+          flushText();
+          setRunning([]);
+          setBusy(false);
+          if (ev.reason === "aborted") add({ kind: "info", text: "Stopped.", tone: "dim" });
+          if (ev.reason === "error") add({ kind: "info", text: `Error: ${ev.error}`, tone: "error" });
+          break;
+      }
+    },
+    [add, flushText, width],
+  );
+
+  const onMessage = useCallback(
+    (msg: ServerMessage) => {
+      switch (msg.type) {
+        case "hello":
+          setBusy(msg.session.busy);
+          setMode(msg.session.mode);
+          if (msg.pending[0]) setQuestion(msg.pending[0]);
+          break;
+        case "turn_start":
+          setBusy(true);
+          setStartedAt(Date.now());
+          break;
+        case "event":
+          onEvent(msg.event);
+          break;
+        case "question":
+          setQuestion(msg.question);
+          break;
+        case "question_closed":
+          setQuestion((q) => (q?.id === msg.id ? undefined : q));
+          break;
+        case "mode":
+          setMode(msg.mode);
+          break;
+        case "error":
+          add({ kind: "info", text: msg.message, tone: "error" });
+          break;
+      }
+    },
+    [add, onEvent],
+  );
+
+  const connect = useCallback(
+    async (id: string) => {
+      stream.current?.close();
+      stream.current = undefined;
+      const s = await client.connect(id, onMessage);
+      stream.current = s;
+      for (const m of outbox.current.splice(0)) s.send(m);
+      stream.current.onClose(() => add({ kind: "info", text: "Lost the connection to the Athena server.", tone: "error" }));
+    },
+    [client, onMessage, add],
+  );
+
+  useEffect(() => {
+    void connect(initial.id).then(() => {
+      if (initialPrompt) send(initialPrompt);
+    });
+    return () => stream.current?.close();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Elapsed-time ticker while a turn runs.
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => setTick((n) => n + 1), 500);
+    return () => clearInterval(t);
+  }, [busy]);
+
+  const send = (text: string) => {
+    add({ kind: "user", text });
+    post({ type: "prompt", text });
+  };
+
+  const changeMode = (m: PermissionMode) => {
+    setMode(m);
+    client.setMode(session.id, m).catch((e: Error) => add({ kind: "info", text: `Couldn't change the mode: ${e.message}`, tone: "error" }));
+  };
+
+  const runCommand = async (line: string): Promise<boolean> => {
+    const [cmd, ...rest] = line.split(/\s+/);
+    switch (cmd) {
+      case "/exit":
+      case "/quit":
+        exit();
+        return true;
+      case "/help":
+        add({ kind: "info", text: HELP.join("\n"), tone: "dim" });
+        return true;
+      case "/mode": {
+        const want = rest[0] as PermissionMode | undefined;
+        if (!want) add({ kind: "info", text: `Mode: ${MODE_LABELS[mode]}. Options: ${PERMISSION_MODES.join(", ")}`, tone: "dim" });
+        else if (!PERMISSION_MODES.includes(want)) add({ kind: "info", text: `Unknown mode "${want}".`, tone: "error" });
+        else changeMode(want);
+        return true;
+      }
+      case "/undo": {
+        if (busy) {
+          add({ kind: "info", text: "Stop the turn first (Esc), then undo.", tone: "error" });
+          return true;
+        }
+        const res = await client.undo(session.id).catch((e: Error) => ({ undone: false, error: e.message }));
+        if ("error" in res) add({ kind: "info", text: `Undo failed: ${res.error}`, tone: "error" });
+        else if (!res.undone) add({ kind: "info", text: "Nothing to undo in this conversation.", tone: "dim" });
+        else {
+          const parts = [`Undid the changes from request ${res.turn}.`];
+          if (res.restored?.length) parts.push(`restored: ${res.restored.join(", ")}`);
+          if (res.removed?.length) parts.push(`removed: ${res.removed.join(", ")}`);
+          add({ kind: "info", text: parts.join("\n"), tone: "ok" });
+        }
+        return true;
+      }
+      case "/clear": {
+        const fresh = await client.openSession({ workspace: session.workspace, model: session.model, mode });
+        setSession(fresh);
+        await connect(fresh.id);
+        add({ kind: "info", text: `New conversation ${fresh.id.slice(0, 8)}. The previous one is saved (athena -c or --resume).`, tone: "dim" });
+        return true;
+      }
+    }
+    return false;
+  };
+
+  useInput((ch, key) => {
+    const ed = editor.current;
+    const input = ed.value;
+    const cursor = ed.cursor;
+    // A waiting question takes the keyboard first.
+    if (question) {
+      if (question.type === "ask") {
+        if (ch === "y" || ch === "Y") post({ type: "answer", id: question.id, allow: true });
+        else if (ch === "n" || ch === "N" || key.escape) post({ type: "answer", id: question.id, allow: false });
+        return;
+      }
+      // Plan: y / n, or type feedback and press Enter.
+      if (!input && (ch === "y" || ch === "Y")) return post({ type: "plan_answer", id: question.id, approved: true });
+      if (!input && (ch === "n" || ch === "N")) return post({ type: "plan_answer", id: question.id, approved: false });
+      if (key.return && input.trim()) {
+        post({ type: "plan_answer", id: question.id, approved: false, feedback: input.trim() });
+        setEditor("");
+        return;
+      }
+    }
+
+    if (key.ctrl && ch === "c") {
+      if (busy) {
+        post({ type: "stop" });
+        return;
+      }
+      if (input) {
+        setEditor("");
+        return;
+      }
+      if (ctrlC) return exit();
+      setCtrlC(1);
+      add({ kind: "info", text: "Press Ctrl+C again to quit.", tone: "dim" });
+      setTimeout(() => setCtrlC(0), 2000);
+      return;
+    }
+    if (key.escape && busy) return post({ type: "stop" });
+    if (key.ctrl && ch === "o") {
+      if (busy && thinkingRef.current) setShowThinking((s) => !s);
+      else if (lastThinking.current) add({ kind: "thinking", text: lastThinking.current });
+      else add({ kind: "info", text: "No thinking to show yet.", tone: "dim" });
+      return;
+    }
+    if (key.tab && key.shift) {
+      const next = PERMISSION_MODES[(PERMISSION_MODES.indexOf(mode) + 1) % PERMISSION_MODES.length]!;
+      return changeMode(next);
+    }
+    if (key.return) {
+      if (input.endsWith("\\")) {
+        setEditor(input.slice(0, -1) + "\n");
+        return;
+      }
+      const line = input.trim();
+      if (!line) return;
+      ed.history.push(line);
+      ed.historyIdx = -1;
+      setEditor("");
+      if (line.startsWith("/")) {
+        void runCommand(line).then((handled) => {
+          if (!handled) add({ kind: "info", text: `Unknown command ${line.split(" ")[0]}. /help lists them.`, tone: "error" });
+        });
+        return;
+      }
+      if (busy) return add({ kind: "info", text: "A turn is running. Wait for it, or press Esc to stop it.", tone: "dim" });
+      return send(line);
+    }
+    if (key.upArrow && !input.includes("\n")) {
+      if (!ed.history.length) return;
+      ed.historyIdx = ed.historyIdx < 0 ? ed.history.length - 1 : Math.max(0, ed.historyIdx - 1);
+      setEditor(ed.history[ed.historyIdx]!);
+      return;
+    }
+    if (key.downArrow && ed.historyIdx >= 0) {
+      ed.historyIdx++;
+      if (ed.historyIdx >= ed.history.length) ed.historyIdx = -1;
+      setEditor(ed.historyIdx < 0 ? "" : ed.history[ed.historyIdx]!);
+      return;
+    }
+    if (key.leftArrow) return setEditor(input, Math.max(0, cursor - 1));
+    if (key.rightArrow) return setEditor(input, Math.min(input.length, cursor + 1));
+    if (key.backspace || key.delete) {
+      if (cursor === 0) return;
+      setEditor(input.slice(0, cursor - 1) + input.slice(cursor), cursor - 1);
+      return;
+    }
+    if (key.ctrl && ch === "u") return setEditor("");
+    if (ch && !key.ctrl && !key.meta && !key.tab) setEditor(input.slice(0, cursor) + ch + input.slice(cursor), cursor + ch.length);
+  });
+
+  const elapsed = busy && startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0;
+  const pct = session.contextWindow ? Math.min(100, Math.round((contextUsed / session.contextWindow) * 100)) : 0;
+
+  return (
+    <>
+      <Static items={items}>{(item) => <ItemView key={item.id} item={item} width={width} />}</Static>
+
+      {thinking && (
+        <Box marginTop={1}>
+          {showThinking ? (
+            <Text color={theme.dim} italic>
+              {thinking}
+            </Text>
+          ) : (
+            <Text color={theme.dim}>✻ thinking… (ctrl+o to show)</Text>
+          )}
+        </Box>
+      )}
+      {liveText && (
+        <Box marginTop={1}>
+          <Text>{renderMarkdown(liveText, width)}</Text>
+        </Box>
+      )}
+      {running.map((r) => (
+        <Text key={r.id}>
+          <Text color={theme.gold}>● </Text>
+          <Text bold>{r.name}</Text>
+          <Text color={theme.dim}>({r.preview})</Text>
+        </Text>
+      ))}
+
+      {question && <QuestionView q={question} />}
+
+      <Box marginTop={1} borderStyle="round" borderColor={busy ? theme.gold : theme.teal} paddingX={1} flexDirection="column">
+        <InputLine value={input} cursor={cursor} placeholder={question?.type === "plan" ? "y approves · n declines · or type what to change and press Enter" : busy ? "Working… (Esc to stop)" : "Message Athena"} />
+      </Box>
+      <Box paddingX={1} justifyContent="space-between">
+        <Text>
+          <Text color={modeColor[mode]} bold>
+            {MODE_LABELS[mode]}
+          </Text>
+          <Text color={theme.dim}> (shift+tab)</Text>
+          {busy && <Text color={theme.gold}>{`  ✻ working ${elapsed}s`}</Text>}
+        </Text>
+        <Text color={theme.dim}>
+          {session.model.replace(/^[^:]+:/, "")} · {session.tier} · context {pct}%
+        </Text>
+      </Box>
+    </>
+  );
+}
+
+function ItemView({ item, width }: { item: Item; width: number }) {
+  switch (item.kind) {
+    case "banner":
+      return (
+        <Box flexDirection="column" marginBottom={1}>
+          <Text>
+            <Text color={theme.gold} bold>
+              ◆ Athena
+            </Text>
+          </Text>
+          {item.lines.map((l, i) => (
+            <Text key={i} color={theme.dim}>
+              {l}
+            </Text>
+          ))}
+          <Text color={theme.dim}>/help for keys and commands</Text>
+        </Box>
+      );
+    case "user":
+      return (
+        <Box marginTop={1}>
+          <Text color={theme.teal} bold>
+            {"> "}
+          </Text>
+          <Text>{item.text}</Text>
+        </Box>
+      );
+    case "assistant":
+      return (
+        <Box marginTop={1}>
+          <Text>{renderMarkdown(item.text, width)}</Text>
+        </Box>
+      );
+    case "thinking":
+      return (
+        <Box marginTop={1} borderStyle="single" borderColor={theme.dim} borderLeft borderRight={false} borderTop={false} borderBottom={false} paddingLeft={1}>
+          <Text color={theme.dim} italic>
+            {item.text}
+          </Text>
+        </Box>
+      );
+    case "tool":
+      return (
+        <Box flexDirection="column">
+          <Text>
+            <Text color={item.error ? theme.error : theme.teal}>● </Text>
+            <Text bold>{item.name}</Text>
+            <Text color={theme.dim}>({item.preview})</Text>
+          </Text>
+          <Text>
+            <Text color={theme.dim}>{"  ⎿ "}</Text>
+            <Text color={item.error ? theme.error : theme.dim}>{item.result}</Text>
+            {item.more > 0 && <Text color={theme.dim}>{` (+${item.more} lines)`}</Text>}
+          </Text>
+        </Box>
+      );
+    case "plan":
+      return (
+        <Box flexDirection="column" marginTop={1}>
+          {item.steps.map((s, i) => (
+            <Text key={i}>
+              <Text color={s.status === "done" ? theme.ok : s.status === "in_progress" ? theme.gold : theme.dim}>
+                {s.status === "done" ? "  ✔ " : s.status === "in_progress" ? "  ▸ " : "  ○ "}
+              </Text>
+              <Text color={s.status === "done" ? theme.dim : undefined} strikethrough={s.status === "done"}>
+                {s.text}
+              </Text>
+            </Text>
+          ))}
+        </Box>
+      );
+    case "info":
+      return (
+        <Text color={item.tone === "error" ? theme.error : item.tone === "ok" ? theme.ok : theme.dim}>{item.text}</Text>
+      );
+  }
+}
+
+function QuestionView({ q }: { q: PendingQuestion }) {
+  if (q.type === "ask") {
+    return (
+      <Box marginTop={1} borderStyle="round" borderColor={theme.gold} paddingX={1} flexDirection="column">
+        <Text color={theme.goldBright} bold>
+          Permission needed · {q.request.tool}
+        </Text>
+        <Text>{q.request.summary}</Text>
+        <Text color={theme.dim}>{q.request.reason}</Text>
+        <Text>
+          <Text color={theme.teal} bold>
+            y
+          </Text>
+          <Text> allow · </Text>
+          <Text color={theme.teal} bold>
+            n
+          </Text>
+          <Text> decline</Text>
+        </Text>
+      </Box>
+    );
+  }
+  return (
+    <Box marginTop={1} borderStyle="round" borderColor={theme.teal} paddingX={1} flexDirection="column">
+      <Text color={theme.tealBright} bold>
+        Plan · {q.plan.summary}
+      </Text>
+      {q.plan.steps.map((s, i) => (
+        <Text key={i}>{`  ${i + 1}. ${s}`}</Text>
+      ))}
+      <Text color={theme.dim}>y approve · n decline · or type what to change below and press Enter</Text>
+    </Box>
+  );
+}
+
+function InputLine({ value, cursor, placeholder }: { value: string; cursor: number; placeholder: string }) {
+  if (!value) {
+    return (
+      <Text>
+        <Text color={theme.teal}>{"> "}</Text>
+        <Text inverse> </Text>
+        <Text color={theme.dim}>{placeholder}</Text>
+      </Text>
+    );
+  }
+  const before = value.slice(0, cursor);
+  const at = value[cursor] ?? " ";
+  const after = value.slice(cursor + 1);
+  return (
+    <Text>
+      <Text color={theme.teal}>{"> "}</Text>
+      {before}
+      <Text inverse>{at === "\n" ? " \n" : at}</Text>
+      {after}
+    </Text>
+  );
+}
+
+function preview(args: Record<string, unknown>): string {
+  const main = args.command ?? args.path ?? args.pattern ?? args.query ?? args.id ?? args.summary ?? Object.values(args)[0];
+  const s = typeof main === "string" ? main : JSON.stringify(main ?? "");
+  const one = s.replace(/\s+/g, " ");
+  return one.length > 70 ? one.slice(0, 67) + "…" : one;
+}

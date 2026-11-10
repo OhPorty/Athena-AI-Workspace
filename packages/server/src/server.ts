@@ -21,6 +21,8 @@ export interface ServerOptions {
   token?: string;
   factory?: AgentFactory;
   dbPath?: string;
+  /** Called on POST /api/shutdown; without it the route is unavailable. */
+  onShutdown?: () => void;
 }
 
 /** The server's access token, created on first use. */
@@ -60,6 +62,11 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     try {
       if (url.pathname === "/api/health") return send(200, { ok: true, name: "athena" });
       if (!authed(req, url)) return send(401, { error: "Missing or wrong token. It is in ~/.athena/server-token." });
+      if (url.pathname === "/api/shutdown" && req.method === "POST" && opts.onShutdown) {
+        send(200, { ok: true });
+        setImmediate(opts.onShutdown);
+        return;
+      }
       const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : undefined;
       const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo))?$/);
       if (!m) return send(404, { error: "Not found." });

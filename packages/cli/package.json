@@ -11,6 +11,15 @@
   },
   "dependencies": {
     "@athena/core": "*",
-    "@athena/server": "*"
+    "@athena/server": "*",
+    "chalk": "^5.6.2",
+    "ink": "^6.8.0",
+    "marked": "^15.0.12",
+    "marked-terminal": "^7.3.1",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "ink-testing-library": "^4.0.0"
   }
 }

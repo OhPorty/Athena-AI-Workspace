@@ -1,28 +1,26 @@
-// `athena` — the terminal app. For now it runs the engine in-process; once the
-// server exists (phase 7) it talks to the same engine over the API instead.
+// `athena` — the terminal app, a client of the Athena server (started in the
+// background when it isn't running).
+//
+//   athena [prompt]          interactive app
+//   athena -p "prompt"       answer once, plain output, then exit
+//   athena serve | stop      run or stop the server
 
 import path from "node:path";
-import readline from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { createAgent, loadConfig, MODE_LABELS, PERMISSION_MODES, type AgentEvent, type PermissionMode, type PermissionRequest, type PlanDecision, type PlanStep } from "@athena/core";
-
-const color = process.stdout.isTTY && !process.env.NO_COLOR;
-const paint = (open: string, close: string) => (s: string) => (color ? `\x1b[${open}m${s}\x1b[${close}m` : s);
-const c = {
-  dim: paint("2", "22"),
-  bold: paint("1", "22"),
-  red: paint("31", "39"),
-  green: paint("32", "39"),
-  yellow: paint("33", "39"),
-  cyan: paint("36", "39"),
-};
+import { loadConfig, MODE_LABELS, PERMISSION_MODES, type PermissionMode } from "@athena/core";
+import type { AthenaClient, ServerMessage, SessionDetail, SessionStream } from "@athena/server";
+import chalk from "chalk";
+import { ensureServer, SERVER_LOG, stopServer } from "./connect.ts";
+import { renderMarkdown } from "./markdown.ts";
+import { theme } from "./theme.ts";
 
 const HELP = `Usage: athena [options] [prompt]
-       athena serve [--port <n>]     Start the Athena server (the web app and clients connect to it)
+       athena serve [--port <n>]   Run the Athena server in this terminal
+       athena stop                 Stop the background server
 
 Options:
   -m, --model <provider:model>  Model to use, e.g. ollama:qwen3.5:4b
-  -p, --print                   Answer the prompt once and exit (no chat)
+  -p, --print                   Answer the prompt once and exit (plain output)
   -C, --cwd <dir>               Workspace folder (default: current folder)
   -c, --continue                Continue this workspace's last conversation
       --resume <session-id>     Continue a specific conversation
@@ -31,14 +29,13 @@ Options:
                                   auto-edit  file changes run; other commands ask
                                   full-auto  everything runs except deletes and other risky actions
                                   plan       read-only until you approve a plan
-      --ctx <tokens>            Context window for engines that need one set
   -h, --help                    Show this help
 
-Chat commands:
-  /mode [name]   show or change this session's permission mode
-  /undo          put files back as they were before the last request that changed them
-  /clear         start a new conversation (the old one stays saved)
-  /exit, /help`;
+In the app: Shift+Tab cycles the mode, Esc stops a turn, /help lists commands.
+With -p nobody can answer questions: permission requests are declined and plans approved.`;
+
+const err = (s: string) => console.error(chalk.hex(theme.error)(s));
+const dim = chalk.hex(theme.dim);
 
 async function serve(argv: string[]) {
   const { values } = parseArgs({ args: argv, options: { port: { type: "string" }, host: { type: "string" } } });
@@ -46,20 +43,27 @@ async function serve(argv: string[]) {
   const config = await loadConfig();
   const host = values.host ?? "127.0.0.1";
   if (host !== "127.0.0.1" && host !== "localhost") {
-    console.log(c.yellow(`Listening on ${host}: anyone who can reach it and has the token can use Athena on this computer.`));
+    console.log(chalk.hex(theme.gold)(`Listening on ${host}: anyone who can reach it and has the token can use Athena on this computer.`));
   }
-  const server = await startServer({ config, host, port: values.port ? Number(values.port) : DEFAULT_PORT });
-  console.log(`${c.bold("Athena server")} ${c.dim(`· ${server.url} · token in ${TOKEN_PATH}`)}`);
+  let close: (() => Promise<void>) | undefined;
   const shutdown = async () => {
-    await server.close();
+    await close?.();
     process.exit(0);
   };
+  const server = await startServer({ config, host, port: values.port ? Number(values.port) : DEFAULT_PORT, onShutdown: shutdown });
+  close = server.close;
+  console.log(`${chalk.hex(theme.gold).bold("Athena server")} ${dim(`· ${server.url} · token in ${TOKEN_PATH} · started ${new Date().toISOString()}`)}`);
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }
 
 async function main() {
   if (process.argv[2] === "serve") return serve(process.argv.slice(3));
+  if (process.argv[2] === "stop") {
+    console.log((await stopServer()) ? "Stopped the Athena server." : "The Athena server isn't running.");
+    return;
+  }
+
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -69,199 +73,114 @@ async function main() {
       continue: { type: "boolean", short: "c" },
       resume: { type: "string" },
       mode: { type: "string" },
-      ctx: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) return console.log(HELP);
+  if (values.mode && !PERMISSION_MODES.includes(values.mode as PermissionMode)) {
+    err(`Unknown mode "${values.mode}". Choose one of: ${PERMISSION_MODES.join(", ")}.`);
+    process.exit(2);
+  }
 
   const config = await loadConfig();
-  const spec = values.model ?? process.env.ATHENA_MODEL ?? config.defaultModel;
-  if (!spec) {
-    console.error(`No model chosen. Pass --model ollama:<name>, set ATHENA_MODEL, or set "defaultModel" in ~/.athena/config.json.`);
-    process.exit(2);
-  }
-  if (values.mode && !PERMISSION_MODES.includes(values.mode as PermissionMode)) {
-    console.error(`Unknown mode "${values.mode}". Choose one of: ${PERMISSION_MODES.join(", ")}.`);
-    process.exit(2);
-  }
-  const cliMode = values.mode as PermissionMode | undefined;
-  const cwd = path.resolve(values.cwd ?? process.cwd());
-  if (values.ctx) config.contextWindow = Number(values.ctx);
-
-  const interactive = !values.print && process.stdin.isTTY;
-  const rl = process.stdin.isTTY ? readline.createInterface({ input: process.stdin, output: process.stdout }) : undefined;
-
-  const ask = async (req: PermissionRequest): Promise<boolean> => {
-    process.stdout.write(`\n${c.yellow("⚠ Permission needed")} ${c.dim(`(${req.tool})`)}\n  ${req.summary}\n  ${c.dim(req.reason)}\n`);
-    if (!rl) {
-      process.stdout.write(c.dim("  No one to ask (not a terminal), so declined.\n"));
-      return false;
-    }
-    const answer = (await rl.question("  Allow? [y/N] ")).trim().toLowerCase();
-    return answer === "y" || answer === "yes";
-  };
-
-  const approvePlan = async (plan: { summary: string; steps: string[] }): Promise<PlanDecision> => {
-    process.stdout.write(`\n${c.cyan("◆ Plan")} ${plan.summary}\n${plan.steps.map((st, i) => `  ${i + 1}. ${st}`).join("\n")}\n`);
-    if (!rl) {
-      process.stdout.write(c.dim("  Approved automatically (no one to ask).\n"));
-      return { approved: true };
-    }
-    const answer = (await rl.question("  Approve? [y = yes / n = no / or type what to change] ")).trim();
-    if (/^(y|yes)$/i.test(answer)) return { approved: true };
-    if (/^(n|no)?$/i.test(answer)) return { approved: false };
-    return { approved: false, feedback: answer };
-  };
-
+  const model = values.model ?? process.env.ATHENA_MODEL ?? config.defaultModel;
   const resume = values.resume ?? (values.continue ? "latest" : undefined);
-  let { agent, profile, providerName, model, session, contextWindow, resumed, setMode, undo } = await createAgent({
-    model: spec, cwd, ask, approvePlan, config, resume, mode: cliMode,
-  });
+  if (!model && !resume) {
+    err(`No model chosen. Pass --model ollama:<name>, set ATHENA_MODEL, or set "defaultModel" in ~/.athena/config.json.`);
+    process.exit(2);
+  }
+  const workspace = path.resolve(values.cwd ?? process.cwd());
+  const interactive = !values.print && process.stdin.isTTY && process.stdout.isTTY;
 
-  const runTurn = async (prompt: string) => {
-    const controller = new AbortController();
-    const onSigint = () => controller.abort();
-    process.on("SIGINT", onSigint);
-    rl?.on("SIGINT", onSigint);
-    try {
-      await render(agent.run(prompt, controller.signal));
-    } finally {
-      process.off("SIGINT", onSigint);
-      rl?.off("SIGINT", onSigint);
-    }
-  };
+  const client = await ensureServer(undefined, () => {
+    if (interactive) console.log(dim("Starting the Athena server…"));
+  });
+  let session: SessionDetail;
+  try {
+    session = await client.openSession({ workspace, model, mode: values.mode as PermissionMode | undefined, resume });
+  } catch (e) {
+    err((e as Error).message);
+    err(`Server log: ${SERVER_LOG}`);
+    process.exit(1);
+  }
 
   const first = positionals.join(" ").trim();
   if (!interactive) {
     const prompt = first || (await readStdin());
     if (!prompt) {
-      console.error("Nothing to do: give a prompt.");
+      err("Nothing to do: give a prompt.");
       process.exit(2);
     }
-    await runTurn(prompt);
-    rl?.close();
-    return;
+    process.exit(await printOnce(client, session, prompt));
   }
 
-  console.log(`${c.bold("Athena")} ${c.dim(`· ${providerName}:${model} (${profile.tier}: ${profile.why}, ${Math.round(contextWindow / 1024)}k context) · ${cwd}`)}`);
-  console.log(c.dim(`${resumed ? "Continuing" : "Session"} ${session.id}${resumed && session.title ? ` · ${session.title}` : ""}`));
-  console.log(c.dim(`Mode: ${MODE_LABELS[agent.mode]}${profile.tier === "small" ? " · small model: plans first and waits for your approval" : ""} (/mode to change)`));
-  console.log(c.dim("Type a message. /help for commands, Ctrl+C stops a turn, /exit quits.\n"));
-  if (first) await runTurn(first);
-  while (true) {
-    let line: string;
-    try {
-      line = (await rl!.question(c.cyan("> "))).trim();
-    } catch {
-      break; // Ctrl+D / closed
-    }
-    if (!line) continue;
-    if (line === "/exit" || line === "/quit") break;
-    if (line === "/help") {
-      console.log(HELP);
-      continue;
-    }
-    if (line === "/mode" || line.startsWith("/mode ")) {
-      const want = line.slice(5).trim() as PermissionMode;
-      if (!want) {
-        console.log(`Mode: ${agent.mode} (${MODE_LABELS[agent.mode]}). Options: ${PERMISSION_MODES.join(", ")}.`);
-      } else if (!PERMISSION_MODES.includes(want)) {
-        console.log(c.red(`Unknown mode "${want}". Choose one of: ${PERMISSION_MODES.join(", ")}.`));
-      } else {
-        setMode(want);
-        console.log(c.dim(`Mode for this session: ${MODE_LABELS[want]}.`));
-      }
-      continue;
-    }
-    if (line === "/undo") {
-      try {
-        const res = await undo();
-        if (!res) console.log(c.dim("Nothing to undo in this conversation."));
-        else {
-          console.log(c.green(`Undid the changes from request ${res.turn}.`));
-          if (res.restored.length) console.log(c.dim(`  restored: ${res.restored.join(", ")}`));
-          if (res.removed.length) console.log(c.dim(`  removed (created by that request): ${res.removed.join(", ")}`));
-          console.log(c.dim("  Run /undo again to go back further."));
-        }
-      } catch (err) {
-        console.log(c.red(`Undo failed: ${(err as Error).message}`));
-      }
-      continue;
-    }
-    if (line === "/clear") {
-      ({ agent, session, setMode, undo } = await createAgent({ model: spec, cwd, ask, approvePlan, config, mode: agent.mode }));
-      console.log(c.dim(`New conversation ${session.id}. The previous one is saved; continue it with --resume.`));
-      continue;
-    }
-    await runTurn(line);
-  }
-  rl?.close();
+  const { render } = await import("ink");
+  const React = await import("react");
+  const { App } = await import("./app.tsx");
+  const app = render(React.createElement(App, { client, session, resumed: !!resume, initialPrompt: first || undefined }), { exitOnCtrlC: false });
+  await app.waitUntilExit();
+  process.exit(0);
 }
 
-async function render(events: AsyncIterable<AgentEvent>) {
-  let inThinking = false;
-  let atLineStart = true;
-  const write = (s: string) => {
-    process.stdout.write(s);
-    if (s.length) atLineStart = s.endsWith("\n");
+/** One prompt, plain output. Nobody can answer questions, so asks are declined and plans approved. */
+async function printOnce(client: AthenaClient, session: SessionDetail, prompt: string): Promise<number> {
+  let stream: SessionStream | undefined;
+  let text = "";
+  let code = 0;
+  const flush = () => {
+    if (text.trim()) process.stdout.write(renderMarkdown(text.trim()) + "\n");
+    text = "";
   };
-  const newline = () => {
-    if (!atLineStart) write("\n");
-  };
-  for await (const ev of events) {
-    switch (ev.type) {
-      case "thinking":
-        if (!inThinking) {
-          newline();
-          write(c.dim("✻ thinking…\n"));
-          inThinking = true;
+  return new Promise((resolve) => {
+    const onMessage = (msg: ServerMessage) => {
+      if (msg.type === "question") {
+        const q = msg.question;
+        if (q.type === "ask") {
+          process.stdout.write(dim(`[declined, no one to ask: ${q.request.summary} (${q.request.reason})]\n`));
+          stream?.send({ type: "answer", id: q.id, allow: false });
+        } else {
+          process.stdout.write(dim(`[plan approved automatically: ${q.plan.summary}]\n${q.plan.steps.map((s, i) => `  ${i + 1}. ${s}`).join("\n")}\n`));
+          stream?.send({ type: "plan_answer", id: q.id, approved: true });
         }
-        break;
-      case "text":
-        inThinking = false;
-        write(ev.text);
-        break;
-      case "tool_start":
-        inThinking = false;
-        newline();
-        write(`${c.green("●")} ${c.bold(ev.call.name)}${c.dim(`(${preview(ev.call.args)})`)}\n`);
-        break;
-      case "tool_end": {
-        const lines = ev.result.content.split("\n");
-        const head = lines[0]!.slice(0, 160);
-        const more = lines.length > 1 ? c.dim(` (+${lines.length - 1} lines)`) : "";
-        write(`  ${c.dim("⎿")} ${ev.result.isError ? c.red(head) : c.dim(head)}${more}\n`);
-        break;
+        return;
       }
-      case "plan":
-        newline();
-        write(renderPlan(ev.steps));
-        break;
-      case "mode":
-        newline();
-        write(c.dim(`[${MODE_LABELS[ev.mode]}: ${ev.reason}]\n`));
-        break;
-      case "turn_end":
-        newline();
-        if (ev.reason === "aborted") write(c.yellow("Stopped.\n"));
-        if (ev.reason === "error") write(c.red(`Error: ${ev.error}\n`));
-        write("\n");
-        break;
-    }
-  }
-}
-
-function renderPlan(steps: PlanStep[]): string {
-  const mark = (st: PlanStep["status"]) => (st === "done" ? c.green("✔") : st === "in_progress" ? c.yellow("▸") : c.dim("○"));
-  return steps.map((st) => `  ${mark(st.status)} ${st.status === "done" ? c.dim(st.text) : st.text}`).join("\n") + "\n";
-}
-
-function preview(args: Record<string, unknown>): string {
-  const main = args.command ?? args.path ?? args.pattern ?? Object.values(args)[0];
-  const s = typeof main === "string" ? main : JSON.stringify(main ?? "");
-  const one = s.replace(/\s+/g, " ");
-  return one.length > 80 ? one.slice(0, 77) + "…" : one;
+      if (msg.type === "error") {
+        process.stderr.write(chalk.hex(theme.error)(msg.message) + "\n");
+        code = 1;
+        return;
+      }
+      if (msg.type !== "event") return;
+      const ev = msg.event;
+      if (ev.type === "text") text += ev.text;
+      else if (ev.type === "tool_start") {
+        flush();
+        process.stdout.write(`${chalk.hex(theme.teal)("●")} ${chalk.bold(ev.call.name)}${dim(`(${JSON.stringify(ev.call.args).slice(0, 80)})`)}\n`);
+      } else if (ev.type === "tool_end") {
+        const line = ev.result.content.split("\n")[0]!.slice(0, 120);
+        process.stdout.write(`  ${dim("⎿")} ${ev.result.isError ? chalk.hex(theme.error)(line) : dim(line)}\n`);
+      } else if (ev.type === "mode") process.stdout.write(dim(`[${MODE_LABELS[ev.mode]}: ${ev.reason}]\n`));
+      else if (ev.type === "round_end") flush();
+      else if (ev.type === "turn_end") {
+        flush();
+        if (ev.reason === "error") {
+          process.stderr.write(chalk.hex(theme.error)(`Error: ${ev.error}`) + "\n");
+          code = 1;
+        }
+        stream?.close();
+        resolve(code);
+      }
+    };
+    client
+      .connect(session.id, onMessage)
+      .then((s) => {
+        stream = s;
+        s.send({ type: "prompt", text: prompt });
+      })
+      .catch((e: Error) => {
+        err(e.message);
+        resolve(1);
+      });
+  });
 }
 
 async function readStdin(): Promise<string> {
@@ -271,7 +190,7 @@ async function readStdin(): Promise<string> {
   return data.trim();
 }
 
-main().catch((err) => {
-  console.error(c.red(`athena: ${(err as Error).message}`));
+main().catch((e) => {
+  err(`athena: ${(e as Error).message}`);
   process.exit(1);
 });
