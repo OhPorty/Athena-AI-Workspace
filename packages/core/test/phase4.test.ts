@@ -95,7 +95,8 @@ describe("small models plan first", () => {
       [call("1", "write", { path: "a.txt", content: "x" }), done()], // refused: plan mode
       [call("2", "propose_plan", { summary: "Create a.txt", steps: ["Write a.txt", "Check it"] }), done()],
       [call("3", "write", { path: "a.txt", content: "x" }), done()],
-      [{ type: "text", text: "Done." }, done("end")], // steps still open -> one reminder
+      [{ type: "text", text: "Done." }, done("end")], // a.txt changed, nothing ran -> one reminder
+      [{ type: "text", text: "Nothing to run for a text file." }, done("end")], // steps still open -> one reminder
       [{ type: "text", text: "Stopping here on purpose." }, done("end")],
     ]);
     const approvals: string[][] = [];
@@ -116,7 +117,8 @@ describe("small models plan first", () => {
     expect(provider.requests[2]!.tools!.map((t) => t.name)).toContain("write");
     expect(await fs.readFile(path.join(dir, "a.txt"), "utf8")).toBe("x");
     expect(events.filter((e) => e.type === "mode").map((e) => (e as { mode: string }).mode)).toEqual(["plan", "full-auto"]);
-    expect(provider.requests[4]!.messages.at(-1)!.content).toContain("not marked done");
+    expect(provider.requests[4]!.messages.at(-1)!.content).toContain("You changed a.txt and nothing has run successfully since");
+    expect(provider.requests[5]!.messages.at(-1)!.content).toContain("not marked done");
     expect(events.at(-1)).toEqual({ type: "turn_end", reason: "done" });
   });
 

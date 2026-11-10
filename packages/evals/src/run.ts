@@ -2,6 +2,8 @@
 // fixture, then grades the result with checks the model never saw.
 //
 //   npm run evals -- [--model small|mid|<provider:model>]... [--task id]... [--runs n] [--timeout minutes]
+//                   [--max-temp 80] [--resume-temp 70] [--pause 15]
+// Defaults are deliberately light (1 run, 15 min per task, cooling pauses): long runs heat the GPU.
 
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
@@ -178,17 +180,50 @@ async function onlyThisModelLoaded(modelSpec: string | undefined) {
   }
 }
 
+function gpuTemp(): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    const child = spawn("nvidia-smi", ["--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"]);
+    let out = "";
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    child.on("close", () => {
+      const t = Math.max(...out.split("\n").filter(Boolean).map(Number));
+      resolve(Number.isFinite(t) ? t : undefined);
+    });
+    child.on("error", () => resolve(undefined));
+  });
+}
+
+/**
+ * Be gentle with the GPU: pause between runs, and when it is at or above
+ * maxTemp, wait until it has cooled to resumeTemp before starting the next run.
+ */
+async function coolDown(maxTemp: number, resumeTemp: number, pauseSeconds: number) {
+  await new Promise((r) => setTimeout(r, pauseSeconds * 1000));
+  let t = await gpuTemp();
+  if (t === undefined || t < maxTemp) return;
+  process.stdout.write(`(GPU at ${t}°C, cooling to ${resumeTemp}°C … `);
+  const started = Date.now();
+  while (t !== undefined && t > resumeTemp) {
+    await new Promise((r) => setTimeout(r, 10_000));
+    t = await gpuTemp();
+  }
+  console.log(`${Math.round((Date.now() - started) / 1000)}s)`);
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
       model: { type: "string", multiple: true },
       task: { type: "string", multiple: true },
       runs: { type: "string", default: "1" },
-      timeout: { type: "string", default: "20" },
+      timeout: { type: "string", default: "15" },
+      "max-temp": { type: "string", default: "80" },
+      "resume-temp": { type: "string", default: "70" },
+      pause: { type: "string", default: "15" },
     },
   });
   const aliases = JSON.parse(await fs.readFile(path.join(ROOT, "models.json"), "utf8")) as Record<string, string>;
-  const models = (values.model?.length ? values.model : Object.keys(aliases)).map((m) => aliases[m] ?? m);
+  const models = (values.model?.length ? values.model : ["small"]).map((m) => aliases[m] ?? m); // one model unless asked
   const tasks = await loadTasks(values.task ?? []);
   const runs = Number(values.runs);
   const probe = await sh("bwrap --dev-bind / / --tmpfs /tmp true", ROOT);
@@ -202,6 +237,7 @@ async function main() {
     await onlyThisModelLoaded(model);
     for (const task of tasks) {
       for (let i = 0; i < runs; i++) {
+        await coolDown(Number(values["max-temp"]), Number(values["resume-temp"]), Number(values.pause));
         process.stdout.write(`${model}  ${task.id}${runs > 1 ? ` #${i + 1}` : ""} … `);
         const r = await runOne(task, model, Number(values.timeout), outDir, i + 1);
         results.push(r);

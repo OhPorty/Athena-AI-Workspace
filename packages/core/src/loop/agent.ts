@@ -129,6 +129,7 @@ export class Agent {
     const textMode = this.profile.textTools;
     let emptyInARow = 0;
     let remindedUnfinished = false;
+    let remindedUnchecked = false;
     try {
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
@@ -184,6 +185,15 @@ export class Agent {
         }
         emptyInARow = 0;
         if (!calls.length) {
+          // Small models: changed files that nothing has run since get one reminder (done means seen working).
+          if (plan.requireProof && plan.changedSinceRun.length && !remindedUnchecked) {
+            remindedUnchecked = true;
+            this.memory.add({
+              role: "user",
+              content: `[You changed ${plan.changedSinceRun.join(", ")} and nothing has run successfully since. Run the tests or the program and check the output before you finish, or say why it can't be run.]`,
+            });
+            continue;
+          }
           // One reminder when an approved plan still has open steps; after that the model's answer stands.
           const open = plan.unfinished();
           if (open.length && !remindedUnfinished) {

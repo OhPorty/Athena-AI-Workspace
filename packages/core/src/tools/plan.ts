@@ -26,14 +26,21 @@ export class PlanState {
   steps: PlanStep[] = [];
   private tick = 0;
   private lastRun = -1;
+  /** Files changed since the last successful run. */
+  changedSinceRun: string[] = [];
 
   constructor(readonly requireProof: boolean) {}
 
   /** Call after every tool call. */
   record(kind: "change" | "run" | "other", file?: string) {
     this.tick++;
-    if (kind === "run") this.lastRun = this.tick;
+    if (kind === "run") {
+      this.lastRun = this.tick;
+      this.changedSinceRun = [];
+    }
     if (kind === "change") {
+      const name = file || "a file";
+      if (!this.changedSinceRun.includes(name)) this.changedSinceRun.push(name);
       const step = this.steps.find((s) => s.status === "in_progress") ?? this.steps.find((s) => s.status === "pending");
       if (step) {
         step.changedAt = this.tick;
