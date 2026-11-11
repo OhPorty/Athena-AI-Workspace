@@ -19,6 +19,10 @@ import type { Depth } from "./research/pipeline.ts";
 import { openResearch } from "./research/store.ts";
 import { makeResearchTool } from "./research/tool.ts";
 import { makePageTool } from "./pages/tool.ts";
+import type { RemoteHost } from "./remote/host.ts";
+import { remoteTools } from "./remote/tools.ts";
+import { recallTool } from "./tools/recall.ts";
+import { todoTool } from "./tools/plan.ts";
 import { LanguageServers } from "./lsp/manager.ts";
 import { makeCodeTool, makeRenameTool } from "./lsp/tools.ts";
 import { fieldsFromAnswer, requestedKind, titleFrom, worthAPage } from "./pages/auto.ts";
@@ -40,6 +44,11 @@ export interface CreateAgentOptions {
   ask: (req: PermissionRequest) => Promise<boolean>;
   config?: AthenaConfig;
   tools?: Tool[];
+  /**
+   * The workspace is a folder on another computer, reached through athena-connect. `cwd` is then only a
+   * name for it (e.g. "remote:work-pc:C:\\code\\app"); nothing is read from or written to this computer's disk for it.
+   */
+  remote?: RemoteHost;
   /** Language servers for code navigation and errors after edits. Default on; evals turn it off. */
   lsp?: boolean;
   /** Turn long answers to review/comparison/explainer/report requests into pages. Default on; evals turn it off. */
@@ -198,8 +207,11 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const mcp = await mcpTools(config.mcpServers);
   // Small models get the top pages read for them along with search results.
   const webTools = makeWebTools({ searchUrl: config.search?.url, autoRead: current.profile.tier === "small" ? 3 : 0 });
-  const skills = (await loadSkills(opts.cwd, undefined, { builtin: current.profile.tier !== "small" })).filter((s) => !config.disabledSkills?.includes(s.name));
-  const commands = (await loadCommands(opts.cwd)).filter((c) => !config.disabledCommands?.includes(c.name));
+  const remote = opts.remote;
+  // Project-level skills and commands live in the folder on the other computer; only the person's own and Athena's apply there.
+  const skillsFrom = remote ? path.join(os.tmpdir(), "athena-no-project") : opts.cwd;
+  const skills = (await loadSkills(skillsFrom, undefined, { builtin: current.profile.tier !== "small" })).filter((s) => !config.disabledSkills?.includes(s.name));
+  const commands = (await loadCommands(skillsFrom)).filter((c) => !config.disabledCommands?.includes(c.name));
   // Long-term memory belongs to the conversation's account (a resumed one keeps its own).
   const memories = openMemories(dbFile);
   const memoryOwner = session.accountId ?? opts.accountId ?? opts.memoryAccountId;
@@ -207,18 +219,22 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const memoryTool = makeMemoryTool(memories, { accountId: memoryOwner, workspace: opts.cwd });
   // Notes belong to the same person as the memory.
   const notesTool = makeNotesTool(openNotes(dbFile), { accountId: memoryOwner });
-  const lsp = opts.lsp === false || config.lsp?.enabled === false ? undefined : new LanguageServers(opts.cwd, config.lsp?.servers);
+  const lsp = remote || opts.lsp === false || config.lsp?.enabled === false ? undefined : new LanguageServers(opts.cwd, config.lsp?.servers);
   const pageTool = makePageTool({ workspace: opts.cwd, large: current.profile.tier !== "small" });
   const researchTool = makeResearchTool({
     store: openResearch(dbFile),
     accountId: memoryOwner,
-    workspace: opts.cwd,
+    workspace: remote ? undefined : opts.cwd,
     config,
     current: () => ({ provider: current.provider, model: current.model, spec: current.spec, contextWindow }),
     startInBackground: opts.startResearch,
     inBackground: opts.researchInBackground,
   });
+  // ATHENA.md for a remote folder comes through the connector.
+  let remoteInstructions: string | undefined;
+  if (remote) remoteInstructions = await remote.request<{ text?: string }>("read", { path: "ATHENA.md" }).then((r) => r.text, () => undefined);
   const systemPrompt = await buildSystemPrompt({
+    remote: remote ? { ...remote.info, instructions: remoteInstructions } : undefined,
     cwd: opts.cwd,
     model: current.spec,
     scratchDir,
@@ -273,12 +289,16 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     },
   });
 
-  const snaps = opts.snapshots === false ? undefined : new Snapshots(path.join(CONFIG_DIR, "snapshots", `${workspaceHash(opts.cwd)}.git`), opts.cwd);
+  // A folder on another computer: its own file and command tools, and only tools that don't touch this computer's disk.
+  const remoteToolset = remote
+    ? [...remoteTools(remote), recallTool, todoTool, ...webTools, githubRepoTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])]
+    : undefined;
+  const snaps = remote || opts.snapshots === false ? undefined : new Snapshots(path.join(CONFIG_DIR, "snapshots", `${workspaceHash(opts.cwd)}.git`), opts.cwd);
 
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
@@ -287,7 +307,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     onToolProgress: opts.onToolProgress,
     lsp,
     autoPage: async (userText, answer) => {
-      if ((opts.autoPages ?? config.autoPages) === false) return undefined;
+      if (remote || (opts.autoPages ?? config.autoPages) === false) return undefined;
       const kind = requestedKind(userText);
       if (!kind || !worthAPage(answer)) return undefined;
       const complete = async (prompt: string) => {
@@ -330,7 +350,8 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     wrapShell: opts.wrapShell,
     systemPrompt,
     ask: opts.ask,
-    hooks: config.hooks ? new Hooks(config.hooks, opts.cwd) : undefined,
+    // Hooks are commands on this computer; they don't run for a folder on another one.
+    hooks: config.hooks && !remote ? new Hooks(config.hooks, opts.cwd) : undefined,
     approvePlan: opts.approvePlan,
     mode,
     snapshot: snaps

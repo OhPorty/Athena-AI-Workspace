@@ -150,7 +150,7 @@ export const editTool: Tool = {
 };
 
 /** When old_text misses, show the file lines that look most like its first line. */
-function closestHint(text: string, oldText: string): string {
+export function closestHint(text: string, oldText: string): string {
   const first = oldText.split("\n").find((l) => l.trim()) ?? "";
   const needle = first.trim();
   if (!needle) return "";

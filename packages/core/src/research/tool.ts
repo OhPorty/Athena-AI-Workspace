@@ -72,7 +72,8 @@ export function researchResult(run: ResearchRun, file?: string): { content: stri
 export function makeResearchTool(opts: {
   store: ResearchStore;
   accountId?: string;
-  workspace: string;
+  /** Where to save the report file; none for folders on another computer (the report stays on the Research page). */
+  workspace?: string;
   config: AthenaConfig;
   /** The conversation's current model (it can change mid-conversation). */
   current: () => { provider: Provider; model: string; spec: string; contextWindow: number };
@@ -120,7 +121,7 @@ export function makeResearchTool(opts: {
       });
       await runResearch(run, deps);
       let file: string | undefined;
-      if (run.status === "done") {
+      if (run.status === "done" && opts.workspace) {
         file = await saveReportFile(run, opts.workspace);
         run.reportFile = file;
         opts.store.save(run);

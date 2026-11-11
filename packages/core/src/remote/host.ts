@@ -1,0 +1,53 @@
+// A folder on another computer that Athena has been given access to, through
+// athena-connect. Every request goes to the connector, which resolves paths
+// itself and refuses anything outside the folder; commands run in its
+// sandbox. Athena never sees or reasons about the other computer's paths
+// beyond what the connector reports.
+
+export interface MachineInfo {
+  /** The computer's name, e.g. "work-pc". */
+  machine: string;
+  /** "linux" | "windows" | "macos" */
+  os: string;
+  /** The shell commands run in, e.g. "bash" or "powershell". */
+  shell: string;
+  /** The folder's full path on that computer (for showing only). */
+  folder: string;
+  /** Whether commands can run there (only when they can be confined to the folder). */
+  commands: boolean;
+  /** Why commands are off, when they are. */
+  commandsOff?: string;
+  version: string;
+}
+
+export interface StatResult {
+  path: string;
+  exists: boolean;
+  dir: boolean;
+  size: number;
+  mtime: number;
+}
+
+export interface ReadResult {
+  path: string;
+  text?: string;
+  binary: boolean;
+  size: number;
+  mtime: number;
+}
+
+export interface ExecResult {
+  code: number | null;
+  output: string;
+  timedOut: boolean;
+}
+
+/** Talks to the connector. Requests fail with the connector's reason (e.g. "outside the folder"). */
+export interface RemoteHost {
+  readonly info: MachineInfo;
+  request<T>(op: string, args: Record<string, unknown>, timeoutMs?: number): Promise<T>;
+  /** False once the connector has gone away. */
+  readonly connected: boolean;
+}
+
+export class RemoteError extends Error {}

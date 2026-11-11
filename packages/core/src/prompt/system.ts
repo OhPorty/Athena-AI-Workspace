@@ -30,11 +30,23 @@ export interface PromptEnv {
   date?: Date;
   /** More sections to append (e.g. the list of skills). */
   extra?: string[];
+  /** The workspace is a folder on another computer (athena-connect): nothing here is read from this computer's disk. */
+  remote?: { machine: string; os: string; shell: string; folder: string; commands: boolean; commandsOff?: string; instructions?: string };
 }
 
 export async function buildSystemPrompt(env: PromptEnv): Promise<string> {
   const parts = [BASE];
   const date = (env.date ?? new Date()).toISOString().slice(0, 10);
+  if (env.remote) {
+    const r = env.remote;
+    parts.push(
+      `Environment:\n- Workspace: the folder ${r.folder} on ${r.machine} (${r.os}), which the person gave you access to. You can only reach that folder: paths are relative to it, and anything outside it is refused.\n` +
+        `- Commands: ${r.commands ? `run with ${r.shell} in that folder` : `not available on that computer (${r.commandsOff ?? "they can't be confined to the folder there"}); you can read, search and edit files`}\n- Today: ${date}\n- Model: ${env.model}`,
+    );
+    for (const section of env.extra ?? []) if (section) parts.push(section);
+    if (r.instructions?.trim()) parts.push(`Project instructions from ${INSTRUCTION_FILE} (follow these):\n\n${r.instructions.trim()}`);
+    return parts.join("\n\n");
+  }
   let isGit = false;
   try {
     await fs.stat(path.join(env.cwd, ".git"));

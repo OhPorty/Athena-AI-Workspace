@@ -37,3 +37,5 @@ export { BUILTIN_SKILLS } from "./extensions/skills.ts";
 export { LanguageServers, shutdownLanguageServers } from "./lsp/manager.ts";
 export { builtinServers, lspDir } from "./lsp/servers.ts";
 export { extendPath } from "./env.ts";
+export { remoteTools } from "./remote/tools.ts";
+export { RemoteError, type RemoteHost, type MachineInfo } from "./remote/host.ts";
