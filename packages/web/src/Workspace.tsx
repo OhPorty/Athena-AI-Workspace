@@ -333,6 +333,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
   const stream = useRef<ReturnType<typeof connect> | undefined>(undefined);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const joinedMidReply = useRef(false);
 
   useEffect(() => {
     let alive = true;
@@ -347,6 +348,8 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
         setControl(d.control);
         setQuestion(d.pending[0]);
         dispatch({ type: "reset", blocks: fromHistory(d.messages), busy: d.busy });
+        // Opened in the middle of a reply: what it wrote before now arrives with the saved history once it ends.
+        joinedMidReply.current = d.busy;
       })
       .catch((e: ApiError) => setError(e.message));
     const onMessage = (m: ServerMessage) => {
@@ -364,7 +367,13 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
           break;
         case "event":
           dispatch({ type: "event", event: m.event });
-          if (m.event.type === "turn_end") onChanged();
+          if (m.event.type === "turn_end") {
+            onChanged();
+            if (joinedMidReply.current) {
+              joinedMidReply.current = false;
+              api.session(id).then((d) => alive && dispatch({ type: "reset", blocks: fromHistory(d.messages), busy: false }), () => undefined);
+            }
+          }
           break;
         case "question":
           setQuestion(m.question);
