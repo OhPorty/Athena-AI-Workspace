@@ -22,7 +22,7 @@ export async function editDiagnostics(ctx: ToolContext, file: string, text: stri
   const since = Date.now();
   r.client.sync(file, text);
   r.client.saved(file);
-  const diags = r.client.pullsDiagnostics ? await r.client.pullDiagnostics(file, r.spec.diagnosticsMs) : await r.client.diagnosticsAfter(file, since, r.spec.diagnosticsMs);
+  const diags = r.client.pullsDiagnostics ? await r.client.pullDiagnostics(file, r.spec.diagnosticsMs) : await r.client.diagnosticsAfter(file, since, r.spec.diagnosticsMs, r.spec.settleMs);
   if (diags === undefined) return `\n(The ${r.spec.label} checker hadn't finished; errors, if any, show on the next edit.)`;
   const errors = diags.filter((d) => severityName(d) === "error");
   const warnings = diags.filter((d) => severityName(d) === "warning");

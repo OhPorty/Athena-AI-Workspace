@@ -88,3 +88,20 @@ describe.skipIf(!have)("real language servers", () => {
     expect(asks.length).toBeLessThanOrEqual(1);
   }, 60_000);
 });
+
+describe("servers that keep checking after a save (like rust-analyzer's cargo check)", () => {
+  it("wait for the check to finish and report its errors, not the quick ones before it", async () => {
+    const { LspClient } = await import("../src/lsp/client.ts");
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "athena-lsp-fake-"));
+    const file = path.join(cwd, "main.rs");
+    writeFileSync(file, "fn main() {}\n");
+    const c = new LspClient("fake", [process.execPath, path.join(import.meta.dirname, "fixtures/fake-lsp.mjs")], cwd, () => "rust");
+    await c.initialize();
+    const since = Date.now();
+    c.sync(file);
+    c.saved(file);
+    const d = await c.diagnosticsAfter(file, since, 10_000, 600);
+    expect(d?.map((x) => x.message)).toEqual(["mismatched types: expected `u32`, found `&str`", "borrow of moved value: `cart`"]);
+    await c.shutdown();
+  }, 20_000);
+});

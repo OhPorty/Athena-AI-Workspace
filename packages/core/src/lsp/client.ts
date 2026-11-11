@@ -41,6 +41,8 @@ export class LspClient {
   private open = new Map<string, { version: number; text: string }>();
   private diagnostics = new Map<string, { at: number; items: Diagnostic[] }>();
   private waiters = new Set<() => void>();
+  /** Work the server has said it's doing and hasn't finished (progress tokens). */
+  private busy = new Set<string>();
   private dead?: string;
   capabilities: Record<string, unknown> = {};
   lastUsed = Date.now();
@@ -124,6 +126,14 @@ export class LspClient {
       this.send({ id: msg.id, result });
       return;
     }
+    if (msg.method === "$/progress") {
+      const token = String(msg.params?.token);
+      const kind = msg.params?.value?.kind;
+      if (kind === "begin") this.busy.add(token);
+      if (kind === "end") this.busy.delete(token);
+      for (const w of this.waiters) w();
+      return;
+    }
     if (msg.method === "textDocument/publishDiagnostics") {
       const file = fromUri(msg.params.uri);
       this.diagnostics.set(file, { at: Date.now(), items: msg.params.diagnostics ?? [] });
@@ -176,7 +186,8 @@ export class LspClient {
             documentSymbol: { hierarchicalDocumentSymbolSupport: true },
             rename: { prepareSupport: false },
           },
-          window: { workDoneProgress: false },
+          // Progress lets Athena tell when a server is still checking (rust-analyzer's cargo check).
+          window: { workDoneProgress: true },
         },
       },
       120_000,
@@ -221,10 +232,11 @@ export class LspClient {
     while (!this.dead) {
       const d = this.diagnostics.get(file);
       const now = Date.now();
-      if (d && d.at >= since) {
+      // While the server reports work in progress (a cargo check, an index), later diagnostics are still coming.
+      if (d && d.at >= since && !this.busy.size) {
         if (!settleUntil) settleUntil = now + settleMs;
         if (now >= settleUntil) return d.items;
-      }
+      } else if (this.busy.size) settleUntil = 0;
       if (now >= deadline) return d && d.at >= since ? d.items : undefined;
       await new Promise<void>((resolve) => {
         const done = () => {

@@ -111,3 +111,11 @@ describe("gh", () => {
     }
   });
 });
+
+describe("rust", () => {
+  it("builds and tests freely; rustup and cargo install change the user's toolchain, so they ask", async () => {
+    const { classifyCommand } = await import("../src/permissions/commands.ts");
+    for (const c of ["cargo build", "cargo test", "cargo clippy", "cargo fmt", "cargo add serde", "rustup show", "rustup --version"]) expect([c, classifyCommand(c, "/w").ask]).toEqual([c, false]);
+    for (const c of ["cargo install ripgrep", "rustup component add clippy", "rustup toolchain install nightly", "rustup update", "rustup self uninstall", "rustup target add wasm32-unknown-unknown"]) expect([c, classifyCommand(c, "/w").ask]).toEqual([c, true]);
+  });
+});

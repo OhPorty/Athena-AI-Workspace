@@ -194,6 +194,13 @@ function installOutsideProject(name: string, args: string[], exe: string, roots:
     if (process.env.VIRTUAL_ENV && isInsideAny(process.env.VIRTUAL_ENV, roots)) return undefined;
     return reason;
   }
+  // rustup changes the toolchains for the whole user account.
+  if (name === "rustup") {
+    if (["install", "update", "uninstall", "default"].includes(sub ?? "")) return reason;
+    if ((sub === "toolchain" || sub === "component" || sub === "target") && args.some((a) => ["install", "add", "remove", "uninstall"].includes(a))) return reason;
+    if (sub === "self") return reason;
+    return undefined;
+  }
   if (name === "uv") {
     if (sub === "tool" && args.includes("install")) return reason;
     if (sub === "pip" && args.includes("--system")) return reason;

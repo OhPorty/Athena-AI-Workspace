@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, shutdownLanguageServers, OllamaProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, extendPath, shutdownLanguageServers, OllamaProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -87,6 +87,8 @@ const MIME: Record<string, string> = {
 };
 
 export async function startServer(opts: ServerOptions): Promise<{ url: string; port: number; close: () => Promise<void>; manager: SessionManager; accounts: Accounts }> {
+  // Per-user tool folders (~/.cargo/bin for Rust) even when started by systemd.
+  extendPath();
   const token = opts.token ?? (await loadOrCreateToken());
   // eslint-disable-next-line prefer-const -- the manager's tools need the scheduler, which needs the manager
   let scheduler: Scheduler;

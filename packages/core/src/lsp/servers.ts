@@ -25,6 +25,8 @@ export interface ServerSpec {
   install?: { description: string; steps: string[][]; needs?: string };
   /** How long to wait for diagnostics after an edit. */
   diagnosticsMs?: number;
+  /** How long diagnostics must stay quiet before they count as final. */
+  settleMs?: number;
 }
 
 const ext = (f: string) => path.extname(f).toLowerCase();
@@ -69,8 +71,11 @@ export function builtinServers(): ServerSpec[] {
       languageId: () => "rust",
       // rust-analyzer comes with the Rust toolchain; rustup adds it.
       install: { description: "rust-analyzer (rustup component add rust-analyzer)", steps: [[existsSync(path.join(cargoBin, "rustup")) ? path.join(cargoBin, "rustup") : "rustup", "component", "add", "rust-analyzer"]], needs: "rustup" },
-      // rust-analyzer's own diagnostics come quickly; cargo check's follow later and show on the next edit.
-      diagnosticsMs: 10_000,
+      // rust-analyzer's quick diagnostics come first; cargo check's (types, borrows) follow once it finishes.
+      // The first check of a project compiles its dependencies, so allow time; later ones are quick.
+      diagnosticsMs: 45_000,
+      // Its quick diagnostics can arrive just before it reports starting cargo check.
+      settleMs: 1500,
     },
   ];
 }
