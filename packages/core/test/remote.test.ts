@@ -79,7 +79,8 @@ describe("a folder on another computer", () => {
     expect(tools).toEqual(expect.arrayContaining(["read", "write", "edit", "glob", "grep", "bash", "bash_output", "kill_shell", "todo", "recall"]));
     for (const local of ["make_file", "page", "task", "code", "rename"]) expect(tools).not.toContain(local);
     const system = seen[0]!.messages[0]!.content;
-    expect(system).toContain("the folder /home/sam/app on work-pc (linux)");
+    expect(system).toContain("a folder on another computer, work-pc (linux)");
+    expect(system).toContain("The folder is /home/sam/app.");
     expect(system).toContain("Use tabs.");
     expect(files.get("src/app.py")!.text).toBe("print('hello')\n");
     expect(results).toEqual(["ok 1\tprint('hi')", "ok Edited src/app.py.", "ERR that path is outside the folder Athena was given access to", "ok ran: pytest -q"]);
@@ -107,5 +108,22 @@ describe("a folder on another computer", () => {
     for await (const _ of s.agent.run("hi"));
     expect(seen[0]!.tools!.map((t) => t.name)).not.toContain("bash");
     expect(seen[0]!.messages[0]!.content).toContain("not available on that computer (Windows confinement isn't built yet)");
+  });
+
+  it("takes paths that name the folder in full, or nothing, as paths inside it", async () => {
+    const { host, calls } = fakeHost({ os: "windows", folder: "H:\\CLAUDE PROJ\\ATHENS\\Discord", machine: "PORTYPC" });
+    const { remoteTools } = await import("../src/remote/tools.ts");
+    const tools = new Map(remoteTools(host).map((t) => [t.name, t]));
+    const ctx = { readFiles: new Map(), ask: async () => true } as unknown as Parameters<NonNullable<ReturnType<typeof tools.get>>["run"]>[1];
+    const read = (p: unknown) => tools.get("read")!.run({ path: p }, ctx);
+    // The folder's full name in another case and with forward slashes, the folder with "on PORTYPC" after it, and the folder itself.
+    expect((await read("h:/claude proj/athens/discord/src/app.py")).content).toContain("print('hi')");
+    expect((await read("H:\\CLAUDE PROJ\\ATHENS\\Discord on PORTYPC\\src\\app.py")).isError).toBe(true); // not a real path: still refused
+    await tools.get("glob")!.run({ pattern: "*", path: "" }, ctx).catch(() => undefined);
+    await tools.get("glob")!.run({ pattern: "*", path: "H:\\CLAUDE PROJ\\ATHENS\\Discord on PORTYPC" }, ctx).catch(() => undefined);
+    expect(calls).toContain("read src/app.py");
+    expect(calls.filter((c) => c === "glob .")).toHaveLength(2);
+    // Anything else goes to the connector as written, which refuses it.
+    expect((await read("C:\\Users\\sam\\.ssh\\id_ed25519")).isError).toBe(true);
   });
 });

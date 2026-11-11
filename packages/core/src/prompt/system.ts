@@ -40,7 +40,7 @@ export async function buildSystemPrompt(env: PromptEnv): Promise<string> {
   if (env.remote) {
     const r = env.remote;
     parts.push(
-      `Environment:\n- Workspace: the folder ${r.folder} on ${r.machine} (${r.os}), which the person gave you access to. You can only reach that folder: paths are relative to it, and anything outside it is refused.\n` +
+      `Environment:\n- Workspace: a folder on another computer, ${r.machine} (${r.os}), which the person gave you access to. The folder is ${r.folder}. Use paths relative to it, like src/main.rs ("." is the folder itself); anything outside it is refused.\n` +
         `- Commands: ${r.commands ? `run with ${r.shell} in that folder` : `not available on that computer (${r.commandsOff ?? "they can't be confined to the folder there"}); you can read, search and edit files`}\n- Today: ${date}\n- Model: ${env.model}`,
     );
     for (const section of env.extra ?? []) if (section) parts.push(section);

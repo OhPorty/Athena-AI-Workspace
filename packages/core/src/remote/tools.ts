@@ -39,6 +39,25 @@ export function remoteTools(host: RemoteHost): Tool[] {
   const where = `${host.info.machine}'s folder`;
   const shell = host.info.shell;
 
+  /**
+   * A path as the model wrote it, made relative to the folder: empty means the folder itself, and the folder's
+   * full name (or a path inside it written in full) becomes relative. The connector still checks every path.
+   */
+  const place = (value: unknown): string => {
+    let p = String(value ?? "").trim().replace(/^["'`]+|["'`]+$/g, "");
+    const suffix = ` on ${host.info.machine}`;
+    if (p.toLowerCase().endsWith(suffix.toLowerCase())) p = p.slice(0, -suffix.length).trim();
+    if (!p) return ".";
+    const windows = host.info.os === "windows";
+    const slashes = (s: string) => s.replace(/\\/g, "/").replace(/\/+$/, "");
+    const same = (s: string) => (windows ? s.toLowerCase() : s);
+    const folder = slashes(host.info.folder);
+    const path = slashes(p);
+    if (same(path) === same(folder)) return ".";
+    if (same(path).startsWith(same(folder) + "/")) return path.slice(folder.length + 1) || ".";
+    return p;
+  };
+
   const read: Tool = {
     name: "read",
     description: `Read a file in ${where}. Returns numbered lines (number, tab, text). Reads up to 2000 lines; use offset and limit for a part of a longer file. Read a file before editing or overwriting it.`,
@@ -53,7 +72,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
       required: ["path"],
     },
     async run(args, ctx) {
-      const r = await call<ReadResult>(host, "read", { path: String(args.path) });
+      const r = await call<ReadResult>(host, "read", { path: place(args.path) });
       if (isErr(r)) return fail(r);
       if (r.binary) return fail(`${r.path} is a binary file (${r.size} bytes).`);
       ctx.readFiles.set(key(r.path), r.mtime);
@@ -82,7 +101,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
       required: ["path", "content"],
     },
     async run(args, ctx) {
-      const st = await call<StatResult>(host, "stat", { path: String(args.path) });
+      const st = await call<StatResult>(host, "stat", { path: place(args.path) });
       if (isErr(st)) return fail(st);
       if (st.dir) return fail(`${st.path} is a folder.`);
       if (st.exists) {
@@ -91,7 +110,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
         if (readAt !== st.mtime) return fail(`${st.path} changed since you read it. Read it again first.`);
       }
       const content = String(args.content ?? "");
-      const w = await call<{ path: string; mtime: number }>(host, "write", { path: String(args.path), text: content });
+      const w = await call<{ path: string; mtime: number }>(host, "write", { path: place(args.path), text: content });
       if (isErr(w)) return fail(w);
       ctx.readFiles.set(key(w.path), w.mtime);
       const lines = content === "" ? 0 : content.replace(/\n$/, "").split("\n").length;
@@ -118,8 +137,8 @@ export function remoteTools(host: RemoteHost): Tool[] {
       const newText = String(args.new_text ?? "");
       if (oldText === "") return fail("old_text is empty. Give the exact text to replace.");
       if (oldText === newText) return fail("old_text and new_text are the same, so nothing would change.");
-      const r = await call<ReadResult>(host, "read", { path: String(args.path) });
-      if (isErr(r)) return fail(/no such|not found|doesn't exist/i.test(r) ? `No file at ${String(args.path)}. Use write to create it.` : r);
+      const r = await call<ReadResult>(host, "read", { path: place(args.path) });
+      if (isErr(r)) return fail(/no such|not found|doesn't exist/i.test(r) ? `No file at ${place(args.path)}. Use write to create it.` : r);
       if (r.binary) return fail(`${r.path} is a binary file.`);
       const readAt = ctx.readFiles.get(key(r.path));
       if (readAt === undefined) return fail(`Read ${r.path} first, then edit it.`);
@@ -146,7 +165,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
       required: ["pattern"],
     },
     async run(args) {
-      const r = await call<{ matches: string[]; total: number }>(host, "glob", { pattern: String(args.pattern ?? ""), path: String(args.path ?? ".") });
+      const r = await call<{ matches: string[]; total: number }>(host, "glob", { pattern: String(args.pattern ?? ""), path: place(args.path) });
       if (isErr(r)) return fail(r);
       if (!r.matches.length) return ok("No files matched.");
       return ok(r.matches.join("\n") + (r.total > r.matches.length ? `\n[${r.total - r.matches.length} more not shown. Narrow the pattern.]` : ""));
@@ -172,7 +191,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
     async run(args) {
       const r = await call<{ lines: string[]; total: number }>(host, "grep", {
         pattern: String(args.pattern ?? ""),
-        path: String(args.path ?? "."),
+        path: place(args.path),
         glob: args.glob ? String(args.glob) : undefined,
         output: String(args.output ?? "files"),
         ignoreCase: !!args.ignore_case,
