@@ -55,6 +55,13 @@ export class LiveSession {
   private pendingSettings?: SettingsUpdate;
   busy = false;
   agent!: AgentSession;
+  /** The athena-connect connection giving it its folder now, if any. */
+  remoteLink?: { connected: boolean };
+
+  /** Whether a computer is connected to this conversation's folder right now. */
+  connectedRemotely(): boolean {
+    return !!this.remoteLink?.connected;
+  }
 
   get id(): string {
     return this.agent.session.id;
@@ -373,20 +380,43 @@ export class SessionManager {
    * A connector gave Athena access to a folder on its computer: a new conversation there, under remote
    * control while it stays connected. The connector's terminal sees the conversation and can type in it.
    */
-  async openRemote(link: ConnectorLink, account: { id: string; owner: boolean }): Promise<LiveSession> {
+  async openRemote(link: ConnectorLink, account: { id: string; owner: boolean }, fresh = false): Promise<{ live: LiveSession; resumed: boolean }> {
     const mine = this.opts.personal?.(account.id) ?? {};
-    const model = mine.defaultModel ?? this.opts.config.defaultModel;
-    if (!model) throw new HttpError(400, 'No model set on the Athena server ("defaultModel").');
-    const live = await this.start({ model, cwd: `remote:${link.info.machine}:${link.info.folder}`, accountId: account.id, remote: link, mode: mine.defaultMode });
+    const workspace = `remote:${link.info.machine}:${link.info.folder}`;
+    const viewer: Viewer = { accountId: account.id, owner: account.owner };
+    // The latest conversation in this folder on this computer, unless asked for a new one, or another terminal has it now.
+    const latest = fresh ? undefined : this.list(workspace, viewer).find((s) => s.workspace === workspace);
+    const running = latest && this.live.get(latest.id);
+    let live: LiveSession;
+    let resumed = false;
+    if (latest && !(running && (running.busy || running.connectedRemotely()))) {
+      if (running) {
+        // Open somewhere (e.g. the website) since its terminal closed: rebuild its tools around this connection in place,
+        // so whoever is watching stays with it.
+        running.agent.agent.background.stopAll();
+        running.agent = await this.build(running, { model: running.agent.settings().model, cwd: workspace, resume: latest.id, accountId: account.id, remote: link });
+        live = running;
+      } else {
+        live = await this.start({ model: latest.model, cwd: workspace, resume: latest.id, accountId: account.id, remote: link });
+      }
+      resumed = true;
+    } else {
+      const model = mine.defaultModel ?? this.opts.config.defaultModel;
+      if (!model) throw new HttpError(400, 'No model set on the Athena server ("defaultModel").');
+      live = await this.start({ model, cwd: workspace, accountId: account.id, remote: link, mode: mine.defaultMode });
+    }
+    live.remoteLink = link;
     live.setControl("remote");
     live.remoteControl(link, true);
     live.listeners.add(link.listener);
     link.onClose(() => {
       live.listeners.delete(link.listener);
+      if (live.remoteLink === link) live.remoteLink = undefined;
       live.stop();
       live.disconnected(link);
     });
-    return live;
+    if (resumed) live.broadcast({ type: "hello", session: live.summary(), pending: live.pending() });
+    return { live, resumed };
   }
 
   /**
@@ -422,12 +452,20 @@ export class SessionManager {
     return this.start({ model: info.model, cwd: info.workspace, resume: id, accountId: info.accountId });
   }
 
-  private async start(o: { model: string; cwd: string; resume?: string; mode?: PermissionMode; accountId?: string; remote?: RemoteHost }): Promise<LiveSession> {
+  private async start(o: StartOptions): Promise<LiveSession> {
     const live = new LiveSession();
+    live.agent = await this.build(live, o);
+    live.store = this.store;
+    this.live.set(live.id, live);
+    return live;
+  }
+
+  /** The conversation's agent: its model, tools and memory (rebuilt in place when its computer reconnects). */
+  private async build(live: LiveSession, o: StartOptions): Promise<AgentSession> {
     // A folder on another computer: reopened without its connector, every request says it isn't connected.
     const remote = o.remote ?? (o.cwd.startsWith("remote:") ? disconnectedHost(o.cwd) : undefined);
     try {
-      live.agent = await this.factory({
+      return await this.factory({
         model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath, accountId: o.accountId, remote,
         memoryAccountId: o.accountId ? undefined : this.opts.ownerAccountId?.(),
         ...(() => {
@@ -460,10 +498,16 @@ export class SessionManager {
     } catch (err) {
       throw new HttpError(400, (err as Error).message);
     }
-    live.store = this.store;
-    this.live.set(live.id, live);
-    return live;
   }
+}
+
+interface StartOptions {
+  model: string;
+  cwd: string;
+  resume?: string;
+  mode?: PermissionMode;
+  accountId?: string;
+  remote?: RemoteHost;
 }
 
 export class HttpError extends Error {

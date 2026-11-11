@@ -394,8 +394,11 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     ws.once("message", async (raw) => {
       clearTimeout(timer);
       let info;
+      let fresh = false;
       try {
-        info = readHello(JSON.parse(String(raw)));
+        const hello = JSON.parse(String(raw));
+        info = readHello(hello);
+        fresh = hello?.fresh === true;
       } catch {
         info = undefined;
       }
@@ -405,9 +408,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       }
       const link = new ConnectorLink(ws, info, device.name);
       try {
-        const live = await manager.openRemote(link, { id: device.account.id, owner: device.account.role === "owner" });
+        const { live, resumed } = await manager.openRemote(link, { id: device.account.id, owner: device.account.role === "owner" }, fresh);
         const origin = opts.config.server?.publicOrigin?.replace(/\/$/, "") ?? localAddress(opts.config, settings.port);
-        link.send({ type: "ready", session: { id: live.id, url: `${origin}/s/${live.id}` } });
+        const summary = live.summary();
+        link.send({ type: "ready", session: { id: live.id, url: `${origin}/s/${live.id}`, resumed, title: summary.title, lastActive: summary.lastActive } });
         link.listener.send({ type: "hello", session: live.summary(), pending: live.pending() });
         link.onClient = (msg) => handleClientMessage(live, link.listener, msg, "device");
         const entry = { link, session: live.id };

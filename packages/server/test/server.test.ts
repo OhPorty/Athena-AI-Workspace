@@ -238,6 +238,54 @@ describe("settings during a reply", () => {
   });
 });
 
+describe("athena-connect reconnecting", () => {
+  it("continues the folder's latest conversation, starts a new one with fresh or when another terminal has it", async () => {
+    const { server, dbPath } = await setup([end("one"), end("two"), end("three"), end("four")]);
+    const { Accounts, newTotpSecret, totpCode } = await import("../src/index.ts");
+    const secret = newTotpSecret();
+    await new Accounts(dbPath).create("me", "violet harbor lanterns drift", secret, "owner");
+    const pair = (await (await fetch(`${server.url}/api/connect/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "me", password: "violet harbor lanterns drift", code: totpCode(secret), machine: "pc" }) })).json()) as { key: string };
+    const { WebSocket } = await import("ws");
+    const connect = async (folder: string, fresh = false) => {
+      const ws = new WebSocket(`${server.url.replace("http", "ws")}/api/connect`, { headers: { authorization: `Bearer ${pair.key}` } });
+      const got: any[] = [];
+      ws.on("message", (raw) => {
+        const m = JSON.parse(String(raw));
+        got.push(m);
+        if (m.type === "request") ws.send(JSON.stringify({ type: "response", id: m.id, ok: false, error: "No file." }));
+      });
+      await new Promise((r) => ws.once("open", r));
+      ws.send(JSON.stringify({ type: "hello", info: { machine: "pc", os: "linux", shell: "bash", folder, commands: false, version: "0.2.1" }, fresh }));
+      for (let i = 0; i < 150 && !got.some((m) => m.type === "ready"); i++) await new Promise((r) => setTimeout(r, 20));
+      const ready = got.find((m) => m.type === "ready")!.session;
+      const close = async () => {
+        ws.close();
+        await new Promise((r) => ws.once("close", r));
+        await new Promise((r) => setTimeout(r, 50));
+      };
+      return { ready, close };
+    };
+    const a = await connect("/home/sam/app");
+    expect(a.ready.resumed).toBe(false);
+    // Another terminal in the same folder while the first is connected: its own conversation.
+    const b = await connect("/home/sam/app");
+    expect(b.ready.id).not.toBe(a.ready.id);
+    await b.close();
+    await a.close();
+    // Reconnecting continues the latest one (b's); a different folder starts its own; fresh starts a new one.
+    const c = await connect("/home/sam/app");
+    expect(c.ready).toMatchObject({ id: b.ready.id, resumed: true });
+    const d = await connect("/home/sam/other");
+    expect(d.ready.resumed).toBe(false);
+    await c.close();
+    const e = await connect("/home/sam/app", true);
+    expect(e.ready.resumed).toBe(false);
+    expect([a.ready.id, b.ready.id]).not.toContain(e.ready.id);
+    await d.close();
+    await e.close();
+  }, 20_000);
+});
+
 describe("plan mode", () => {
   it("a plan written as a reply is put to the person, and approving it takes the conversation out of plan mode", async () => {
     const { client, workspace } = await setup([
