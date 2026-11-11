@@ -27,6 +27,10 @@ export interface ServerSpec {
   diagnosticsMs?: number;
   /** How long diagnostics must stay quiet before they count as final. */
   settleMs?: number;
+  /** The server reports when it has loaded the project; wait for that before queries. */
+  reportsStatus?: boolean;
+  /** It answers diagnostic requests and also pushes more of its own (rust-analyzer: cargo check's). Use both. */
+  pushesToo?: boolean;
 }
 
 const ext = (f: string) => path.extname(f).toLowerCase();
@@ -76,6 +80,8 @@ export function builtinServers(): ServerSpec[] {
       diagnosticsMs: 45_000,
       // Its quick diagnostics can arrive just before it reports starting cargo check.
       settleMs: 1500,
+      reportsStatus: true,
+      pushesToo: true,
     },
   ];
 }

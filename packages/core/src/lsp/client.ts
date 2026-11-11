@@ -43,6 +43,8 @@ export class LspClient {
   private waiters = new Set<() => void>();
   /** Work the server has said it's doing and hasn't finished (progress tokens). */
   private busy = new Set<string>();
+  /** rust-analyzer says when it has loaded and indexed the project ("quiescent"); undefined for servers that don't. */
+  private quiescent?: boolean;
   private dead?: string;
   capabilities: Record<string, unknown> = {};
   lastUsed = Date.now();
@@ -126,6 +128,11 @@ export class LspClient {
       this.send({ id: msg.id, result });
       return;
     }
+    if (msg.method === "experimental/serverStatus") {
+      this.quiescent = !!msg.params?.quiescent;
+      for (const w of this.waiters) w();
+      return;
+    }
     if (msg.method === "$/progress") {
       const token = String(msg.params?.token);
       const kind = msg.params?.value?.kind;
@@ -188,6 +195,8 @@ export class LspClient {
           },
           // Progress lets Athena tell when a server is still checking (rust-analyzer's cargo check).
           window: { workDoneProgress: true },
+          // rust-analyzer: report when the project is loaded, so queries don't come back empty while it indexes.
+          experimental: { serverStatusNotification: true },
         },
       },
       120_000,
@@ -249,6 +258,26 @@ export class LspClient {
       });
     }
     return undefined;
+  }
+
+  /**
+   * Wait until the server has loaded the project, for servers that say so
+   * (rust-analyzer). Others are taken as ready. Gives up after `timeoutMs`.
+   */
+  async ready(timeoutMs = 120_000, expectStatus = false): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    // A server that will report its status may not have sent the first report yet.
+    while (!this.dead && Date.now() < deadline && (this.quiescent === false || (expectStatus && this.quiescent === undefined))) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          this.waiters.delete(done);
+          clearTimeout(t);
+          resolve();
+        };
+        const t = setTimeout(done, 200);
+        this.waiters.add(done);
+      });
+    }
   }
 
   /** Whether the server answers diagnostic requests (LSP 3.17 "pull"), rather than only pushing them. */

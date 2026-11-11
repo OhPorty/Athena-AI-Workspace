@@ -105,3 +105,41 @@ describe("servers that keep checking after a save (like rust-analyzer's cargo ch
     await c.shutdown();
   }, 20_000);
 });
+
+const cargoBin = path.join(os.homedir(), ".cargo", "bin");
+const haveRust = existsSync(path.join(cargoBin, "rust-analyzer")) && existsSync(path.join(cargoBin, "cargo"));
+
+describe.skipIf(!haveRust)("rust-analyzer", () => {
+  afterAll(() => shutdownLanguageServers());
+
+  it("navigates a cargo project, reports cargo check's borrow errors after an edit, and renames", async () => {
+    const { extendPath } = await import("../src/env.ts");
+    extendPath();
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "athena-lsp-rs-real-"));
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(path.join(cwd, "src"));
+    writeFileSync(path.join(cwd, "Cargo.toml"), '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n');
+    writeFileSync(path.join(cwd, "src/cart.rs"), "pub struct Cart {\n    pub items: Vec<u32>,\n}\n\npub fn total(cart: &Cart) -> u32 {\n    cart.items.iter().sum()\n}\n");
+    writeFileSync(path.join(cwd, "src/main.rs"), "mod cart;\nuse cart::{total, Cart};\n\nfn main() {\n    let c = Cart { items: vec![1, 2, 3] };\n    println!(\"{}\", total(&c));\n}\n");
+    const ctx: ToolContext = { cwd, readFiles: new Map(), allowedRoots: [], ask: async () => false, lsp: new LanguageServers(cwd) };
+    const code = makeCodeTool();
+    const def = await code.run({ action: "definition", path: "src/main.rs", symbol: "total", line: 6 }, ctx);
+    expect(def.content).toContain("src/cart.rs:5: pub fn total(cart: &Cart) -> u32 {");
+    const hover = await code.run({ action: "hover", path: "src/main.rs", symbol: "total", line: 6 }, ctx);
+    expect(hover.content).toContain("pub fn total(cart: &Cart) -> u32");
+    const refs = await code.run({ action: "references", path: "src/cart.rs", symbol: "total" }, ctx);
+    expect(refs.content).toMatch(/uses of total in 2 files/);
+    const outline = await code.run({ action: "outline", path: "src/cart.rs" }, ctx);
+    expect(outline.content).toMatch(/struct Cart[\s\S]*function total/);
+
+    await readTool.run({ path: "src/main.rs" }, ctx);
+    const broken = await editTool.run({ path: "src/main.rs", old_text: '    println!("{}", total(&c));', new_text: '    let moved = c;\n    println!("{} {}", total(&c), moved.items.len());' }, ctx);
+    expect(broken.content).toMatch(/Rust errors in this file now[\s\S]*borrow of moved value: `c`/);
+    const fixed = await editTool.run({ path: "src/main.rs", old_text: "    let moved = c;\n", new_text: "    let moved = &c;\n" }, ctx);
+    expect(fixed.content).toContain("no errors in this file");
+
+    const renamed = await makeRenameTool().run({ path: "src/cart.rs", symbol: "total", new_name: "sum_items" }, ctx);
+    expect(renamed.content).toMatch(/Renamed total to sum_items: \d+ changes in 2 files/);
+    expect(readFileSync(path.join(cwd, "src/main.rs"), "utf8")).toContain("sum_items(&c)");
+  }, 240_000);
+});

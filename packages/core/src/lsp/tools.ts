@@ -70,7 +70,10 @@ async function serverFor(ctx: ToolContext, file: string): Promise<LspClient | st
   if (!ctx.lsp) return "Code navigation isn't available here.";
   try {
     const r = await ctx.lsp.forFile(file, ctx.ask);
-    if ("client" in r) return r.client;
+    if ("client" in r) {
+      await r.client.ready(120_000, r.spec.reportsStatus);
+      return r.client;
+    }
     return "missing" in r ? r.note : `There's no language server for ${path.extname(file) || "these"} files. Use grep and read.`;
   } catch (e) {
     return (e as Error).message;
