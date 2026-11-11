@@ -89,6 +89,7 @@ export const api = {
   start2fa: (password: string) => call<{ secret: string; uri: string; qr: string }>("POST", "/api/settings/2fa/start", { password }),
   confirm2fa: (code: string) => call<{ ok: boolean }>("POST", "/api/settings/2fa/confirm", { code }),
   signOutOthers: () => call<{ ok: boolean }>("POST", "/api/settings/signout-others"),
+  restartServer: () => call<{ restarting: boolean }>("POST", "/api/settings/restart"),
   testMcp: (name: string) => call<{ name: string; ok: boolean; tools: number; error?: string }>("POST", "/api/settings/mcp-test", { name }),
   readExtension: (kind: "skills" | "commands", name: string) => call<{ name: string; text: string; builtin: boolean }>("GET", `/api/settings/${kind}/${name}`),
   saveExtension: (kind: "skills" | "commands", name: string, text: string) => call<{ ok: boolean }>("PUT", `/api/settings/${kind}/${name}`, { text }),

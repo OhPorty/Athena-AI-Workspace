@@ -109,7 +109,14 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   scheduler = new Scheduler(new TaskStore(storePath(opts.config, opts.dbPath)), manager, opts.config.defaultModel, opts.schedulerIntervalMs);
   scheduler.start();
   const accounts = new Accounts(storePath(opts.config, opts.dbPath));
-  const settings = new SettingsService(accounts, opts.config, opts.configPath ?? CONFIG_PATH, opts.userDir);
+  const settings = new SettingsService(
+    accounts,
+    opts.config,
+    opts.configPath ?? CONFIG_PATH,
+    opts.userDir,
+    // Under systemd (which sets INVOCATION_ID), exiting with an error code makes the service start it again.
+    process.env.INVOCATION_ID && opts.onShutdown ? () => process.exit(75) : undefined,
+  );
   const blobs = openBlobs(storePath(opts.config, opts.dbPath));
   const trustProxy = !!opts.config.server?.trustProxy;
   const webDir = opts.webDir ?? DEFAULT_WEB_DIR;

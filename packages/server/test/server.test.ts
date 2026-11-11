@@ -528,6 +528,14 @@ describe("settings", () => {
     expect(made.uri).toMatch(/^otpauth:\/\/totp\//);
     expect((await ann("DELETE", `/api/settings/accounts/${made.account.id}`)).status).toBe(200);
 
+    // Network: links fall back to this computer's address; restarting needs the service.
+    const net = ((await (await ann("GET", "/api/settings")).json()) as any).network;
+    expect(net.localAddress).toMatch(/^http:\/\/[\d.]+:\d+$/);
+    expect(net.canRestart).toBe(false);
+    expect((await ann("POST", "/api/settings/restart")).status).toBe(400);
+    expect((await ann("PATCH", "/api/settings/server", { server: { publicOrigin: "https://athena.example.com" } })).status).toBe(200);
+    expect(config.server?.publicOrigin).toBe("https://athena.example.com");
+
     // A skill written from settings, then switched off.
     expect((await ann("PUT", "/api/settings/skills/release", { text: "---\nname: release\ndescription: How we release\n---\nSteps." })).status).toBe(200);
     expect(await fs.readFile(path.join(dir, "skills/release/SKILL.md"), "utf8")).toContain("How we release");

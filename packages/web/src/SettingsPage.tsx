@@ -102,7 +102,7 @@ export default function SettingsPage({ models }: { models: string[] }) {
               {section === "you" && <You s={s} models={models} onSaved={load} onError={setError} save={server} />}
               {section === "account" && <Account s={s} onError={setError} onNote={setNote} />}
               {section === "models" && <Models s={s} models={models} save={server} />}
-              {section === "behaviour" && <Behaviour s={s} models={models} save={server} />}
+              {section === "behaviour" && <Behaviour s={s} models={models} save={server} guarded={guarded} />}
               {section === "accounts" && <Accounts s={s} guarded={guarded} />}
               {section === "extensions" && <Extensions s={s} save={server} guarded={guarded} />}
             </div>
@@ -533,12 +533,15 @@ function Provider({ name, p, secure, save }: { name: string; p: any; secure: boo
   );
 }
 
-function Behaviour({ s, models, save }: { s: Settings; models: string[]; save: (p: Record<string, unknown>, done?: string) => Promise<void> }) {
+function Behaviour({ s, models, save, guarded }: { s: Settings; models: string[]; save: (p: Record<string, unknown>, done?: string) => Promise<void>; guarded: (fn: () => Promise<unknown>, done?: string) => Promise<void> }) {
   const c = s.server;
   const [search, setSearch] = useState(c.search?.url ?? "");
   return (
     <>
       <p className="muted">Settings for the server itself. Model, mode, memory, pages and research defaults are under You.</p>
+      <h3>Reaching Athena</h3>
+      <Website s={s} save={save} guarded={guarded} />
+      <h3>Running</h3>
       <Row label="Start at login" hint="The server runs as a service: starts at boot, keeps running when you log out. Takes effect the next time `athena serve` runs.">
         <Toggle label="Start at login" on={c.server?.startAtLogin !== false} onChange={(v) => save({ server: { startAtLogin: v } })} />
       </Row>
@@ -554,6 +557,64 @@ function Behaviour({ s, models, save }: { s: Settings; models: string[]; save: (
       <Row label="Research embeddings" hint="An embedding model on any engine that serves them (Ollama, llama.cpp, LM Studio, vLLM, Gemini). Without one, research matches words instead.">
         <ModelPick id="s-emb" value={c.research?.embedModel} models={models} emptyLabel="ollama:embeddinggemma (default)" onChange={(v) => save({ research: { embedModel: v } })} />
       </Row>
+    </>
+  );
+}
+
+/** Where Athena is reached from other devices, and how it listens. */
+function Website({ s, save, guarded }: { s: Settings; save: (p: Record<string, unknown>, done?: string) => Promise<void>; guarded: (fn: () => Promise<unknown>, done?: string) => Promise<void> }) {
+  const srv = s.server.server ?? {};
+  const [origin, setOrigin] = useState(srv.publicOrigin ?? "");
+  const [port, setPort] = useState(String(srv.port ?? ""));
+  const [restarting, setRestarting] = useState(false);
+  const shared = srv.host === "0.0.0.0" || srv.host === "::";
+  const restart = () =>
+    guarded(async () => {
+      await api.restartServer();
+      setRestarting(true);
+      // It goes away and comes back: wait, then reload the page.
+      await new Promise((r) => setTimeout(r, 1500));
+      for (let i = 0; i < 60; i++) {
+        if (await fetch("/api/health").then((r) => r.ok, () => false)) return location.reload();
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      setRestarting(false);
+    }, "Restarting…");
+  return (
+    <>
+      <Row
+        label="Website address"
+        hint={
+          <>
+            The address people open Athena at, e.g. https://athena.example.com through your reverse proxy. Conversation links (athena rc) use it. Empty: links use{" "}
+            <code>{s.network.localAddress}</code>, which works {shared ? "on this network only" : "on this computer only"}.
+          </>
+        }
+      >
+        <form className="inline-form" onSubmit={(e) => (e.preventDefault(), save({ server: { publicOrigin: origin.trim().replace(/\/$/, "") || null } }, origin.trim() ? "Website address saved." : "Website address cleared."))}>
+          <input className="text-input" value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder={s.network.localAddress} inputMode="url" />
+          <button className="btn small">Save</button>
+        </form>
+      </Row>
+      <Row label="Behind a reverse proxy" hint="Turn on when a proxy with HTTPS (Caddy, nginx, Cloudflare) sits in front, so Athena sees real addresses and marks logins secure. Needs a restart.">
+        <Toggle label="Behind a reverse proxy" on={!!srv.trustProxy} onChange={(v) => save({ server: { trustProxy: v } }, "Saved. Restart the server to apply it.")} />
+      </Row>
+      <Row label="Reachable from other devices" hint="Off: only this computer can open Athena. On: other devices on the network (and your proxy) can reach it; they still need to sign in. Needs a restart.">
+        <Toggle label="Reachable from other devices" on={shared} onChange={(v) => save({ server: { host: v ? "0.0.0.0" : null } }, "Saved. Restart the server to apply it.")} />
+      </Row>
+      <Row label="Port" hint="Needs a restart.">
+        <form className="inline-form" onSubmit={(e) => (e.preventDefault(), save({ server: { port: port ? Number(port) : null } }, "Saved. Restart the server to apply it."))}>
+          <input className="text-input" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="9500" />
+          <button className="btn small">Save</button>
+        </form>
+      </Row>
+      {s.network.canRestart ? (
+        <button className="btn small" disabled={restarting} onClick={restart}>
+          {restarting ? "Restarting…" : "Restart server"}
+        </button>
+      ) : (
+        <p className="field-help">To apply changes that need a restart, run athena stop and then athena serve on this computer.</p>
+      )}
     </>
   );
 }

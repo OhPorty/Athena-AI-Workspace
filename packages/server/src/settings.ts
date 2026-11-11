@@ -12,6 +12,7 @@
 
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import QRCode from "qrcode";
 import {
@@ -61,6 +62,8 @@ export class SettingsService {
     private config: AthenaConfig,
     private configPath: string,
     private userDir = CONFIG_DIR,
+    /** Restart the server (only when systemd will bring it back). */
+    private restart?: () => void,
   ) {}
 
   /** Whose personal settings apply: the account, or the owner for this computer's own clients. */
@@ -131,6 +134,11 @@ export class SettingsService {
           elevated: this.isElevated(c),
           secure: c.secure,
           personal: this.personalFor(c.accountId),
+          network: {
+            // Where links point when no website address is set: this computer on its network.
+            localAddress: localAddress(this.config),
+            canRestart: !!this.restart,
+          },
           defaults: {
             defaultModel: this.config.defaultModel,
             defaultMode: this.config.defaultMode ?? "ask",
@@ -216,6 +224,14 @@ export class SettingsService {
         return send(200, { server: redactConfig(next), note: "Saved. New conversations use it; open ones keep what they started with." });
       }
 
+      if (section === "restart" && method === "POST") {
+        if (needElevated()) return;
+        if (!this.restart) return send(400, { error: "Athena isn't running as a service here, so restart it with athena stop and athena serve." });
+        send(200, { restarting: true });
+        setTimeout(() => this.restart!(), 200);
+        return;
+      }
+
       if (section === "mcp-test" && method === "POST") {
         const cfg = this.config.mcpServers?.[String(b.name)];
         if (!cfg) return send(404, { error: "No such MCP server." });
@@ -268,4 +284,15 @@ export class SettingsService {
       return send(400, { error: (e as Error).message });
     }
   }
+}
+
+/** This computer's address for other devices on its network (or this computer only, when Athena listens only here). */
+export function localAddress(config: AthenaConfig): string {
+  const port = config.server?.port ?? 9500;
+  const host = config.server?.host ?? "127.0.0.1";
+  if (host !== "0.0.0.0" && host !== "::") return `http://${host === "localhost" ? "127.0.0.1" : host}:${port}`;
+  const lan = Object.values(os.networkInterfaces())
+    .flat()
+    .find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+  return `http://${lan ?? "127.0.0.1"}:${port}`;
 }
