@@ -380,6 +380,13 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     wss.handleUpgrade(req, socket, head, (ws) => attach(ws, live, who.via));
   });
 
+  /** Each paired computer's open connections, so removing the computer ends them and settings can show them. */
+  const connections = new Map<string, Set<{ link: ConnectorLink; session: string }>>();
+  settings.connections = (deviceId) => [...(connections.get(deviceId) ?? [])].map((c) => ({ folder: c.link.info.folder, session: c.session }));
+  settings.onDeviceRemoved = (deviceId) => {
+    for (const c of connections.get(deviceId) ?? []) c.link.end("This computer was removed in Athena's settings, so its key no longer works.");
+  };
+
   /** A connector said hello: start a conversation for its folder and wire it up. */
   function connectorConnected(ws: WebSocket, device: { id: string; name: string; account: Account }) {
     const timer = setTimeout(() => ws.close(4000, "no hello"), 10_000);
@@ -402,6 +409,13 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         link.send({ type: "ready", session: { id: live.id, url: `${origin}/s/${live.id}` } });
         link.listener.send({ type: "hello", session: live.summary(), pending: live.pending() });
         link.onClient = (msg) => handleClientMessage(live, link.listener, msg, "device");
+        const entry = { link, session: live.id };
+        const open = connections.get(device.id) ?? new Set();
+        connections.set(device.id, open.add(entry));
+        link.onClose(() => {
+          open.delete(entry);
+          if (!open.size) connections.delete(device.id);
+        });
       } catch (e) {
         ws.send(JSON.stringify({ type: "refused", message: (e as Error).message }));
         ws.close();

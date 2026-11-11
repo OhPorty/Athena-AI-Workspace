@@ -88,6 +88,8 @@ export const api = {
   changePassword: (current: string, next: string) => call<{ ok: boolean }>("POST", "/api/settings/password", { current, next }),
   start2fa: (password: string) => call<{ secret: string; uri: string; qr: string }>("POST", "/api/settings/2fa/start", { password }),
   confirm2fa: (code: string) => call<{ ok: boolean }>("POST", "/api/settings/2fa/confirm", { code }),
+  devices: () => call<{ devices: PairedComputer[] }>("GET", "/api/settings/devices"),
+  removeDevice: (id: string) => call<{ removed: boolean }>("DELETE", `/api/settings/devices/${id}`),
   signOutOthers: () => call<{ ok: boolean }>("POST", "/api/settings/signout-others"),
   restartServer: () => call<{ restarting: boolean }>("POST", "/api/settings/restart"),
   testMcp: (name: string) => call<{ name: string; ok: boolean; tools: number; error?: string }>("POST", "/api/settings/mcp-test", { name }),
@@ -132,4 +134,13 @@ export function connect(id: string, onMessage: (m: ServerMessage) => void, onSta
       ws?.close();
     },
   };
+}
+
+/** A computer paired with athena-connect, and the folders it's connected with right now. */
+export interface PairedComputer {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastSeen?: number;
+  connected: { folder: string; session: string }[];
 }

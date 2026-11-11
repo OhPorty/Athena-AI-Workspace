@@ -68,6 +68,10 @@ export class SettingsService {
 
   /** The port the server listens on, once it does. */
   port?: number;
+  /** The folders a paired computer is connected with right now. */
+  connections?: (deviceId: string) => { folder: string; session: string }[];
+  /** A paired computer was removed: end its open connections. */
+  onDeviceRemoved?: (deviceId: string) => void;
 
   /** Whose personal settings apply: the account, or the owner for this computer's own clients. */
   personalFor(accountId: string | undefined): PersonalSettings {
@@ -212,8 +216,12 @@ export class SettingsService {
       if (section === "devices") {
         const owner = c.accountId ?? this.accounts.owner()?.id;
         if (!owner) return send(400, { error: "There's no account to pair computers with." });
-        if (method === "GET") return send(200, { devices: this.accounts.devices(owner) });
-        if (method === "DELETE" && name) return send(this.accounts.removeDevice(owner, name) ? 200 : 404, { removed: true });
+        if (method === "GET") return send(200, { devices: this.accounts.devices(owner).map((d) => ({ ...d, connected: this.connections?.(d.id) ?? [] })) });
+        if (method === "DELETE" && name) {
+          if (!this.accounts.removeDevice(owner, name)) return send(404, { error: "There's no such computer." });
+          this.onDeviceRemoved?.(name);
+          return send(200, { removed: true });
+        }
       }
       if (section === "signout-others" && method === "POST") {
         if (!c.accountId || !c.loginToken) return send(400, { error: "There's no login on this computer's own connection." });

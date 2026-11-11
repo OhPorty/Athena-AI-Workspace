@@ -97,6 +97,13 @@ export class ConnectorLink implements RemoteHost {
     for (const fn of this.closeHandlers) fn();
   }
 
+  /** End the connection from this side, telling the terminal why. */
+  end(message: string) {
+    if (!this.open) return;
+    this.send({ type: "refused", message });
+    this.ws.close(4001, "ended");
+  }
+
   /** As a listener of the conversation: its updates go to the terminal. */
   readonly listener = { send: (m: ServerMessage) => this.send({ type: "session", msg: m }) };
 }

@@ -662,6 +662,10 @@ describe("athena-connect", () => {
     const list = (await (await fetch(`${server.url}/api/sessions`, { headers: token })).json()) as { sessions: any[] };
     expect(list.sessions.find((s) => s.id === ready.session.id)).toMatchObject({ control: "remote", workspace: "remote:work-pc:/home/sam/notes" });
 
+    // Settings show the computer, connected with that folder right now.
+    const devices = (await (await fetch(`${server.url}/api/settings/devices`, { headers: token })).json()) as { devices: any[] };
+    expect(devices.devices).toEqual([expect.objectContaining({ id: pair.device.id, name: "work-pc", connected: [{ folder: "/home/sam/notes", session: ready.session.id }] })]);
+
     // The connector goes away: remote control ends, and the conversation can't reach the folder any more.
     ws.close();
     await until(() => (list.sessions = []) && true);
@@ -672,10 +676,23 @@ describe("athena-connect", () => {
     }
     expect(((await (await fetch(`${server.url}/api/sessions/${ready.session.id}`, { headers: token })).json()) as { control: string }).control).toBe("ended");
 
-    // A removed computer can't connect again.
-    const acc = new Accounts(dbPath);
-    expect(acc.devices(acc.owner()!.id).map((d) => d.name)).toEqual(["work-pc"]);
-    acc.removeDevice(acc.owner()!.id, pair.device.id);
+    // Removing the computer in settings ends its open connection, saying why, and its key stops working.
+    const ws2 = new WebSocket(`${server.url.replace("http", "ws")}/api/connect`, { headers: { authorization: `Bearer ${pair.key}` } });
+    const got2: any[] = [];
+    let closed2 = false;
+    ws2.on("message", (raw) => {
+      const m = JSON.parse(String(raw));
+      got2.push(m);
+      if (m.type === "request") ws2.send(JSON.stringify({ type: "response", id: m.id, ok: false, error: `No file at ${m.args.path}.` }));
+    });
+    ws2.on("close", () => (closed2 = true));
+    await new Promise((r) => ws2.once("open", r));
+    ws2.send(JSON.stringify({ type: "hello", info: { machine: "work-pc", os: "linux", shell: "bash", folder: "/home/sam/other", commands: true, version: "0.1.0" } }));
+    await until(() => got2.some((m) => m.type === "ready"));
+    expect((await fetch(`${server.url}/api/settings/devices/${pair.device.id}`, { method: "DELETE", headers: token })).status).toBe(200);
+    await until(() => closed2);
+    expect(got2.find((m) => m.type === "refused")?.message).toMatch(/removed in Athena's settings/);
+    expect(((await (await fetch(`${server.url}/api/settings/devices`, { headers: token })).json()) as { devices: any[] }).devices).toEqual([]);
     const again = new WebSocket(`${server.url.replace("http", "ws")}/api/connect`, { headers: { authorization: `Bearer ${pair.key}` } });
     const status = await new Promise<number>((res) => again.on("unexpected-response", (_q, r) => res(r.statusCode ?? 0)));
     expect(status).toBe(401);

@@ -604,6 +604,10 @@ code, pre { font-family: var(--mono); }
 .set-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
 .set-card-head .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; font-size: 13px; }
 .set-list { display: grid; gap: 8px; }
+ul.set-list { list-style: none; margin: 0; padding: 0; }
+.computer-info { display: grid; gap: 4px; font-size: 13px; min-width: 0; }
+.set-live { color: var(--teal-2); text-decoration: none; overflow-wrap: anywhere; }
+.set-live:hover { text-decoration: underline; }
 .set-form { display: grid; gap: 8px; max-width: 460px; }
 .set-form .btn { justify-self: start; }
 .inline-form { display: flex; gap: 8px; align-items: center; min-width: 0; }

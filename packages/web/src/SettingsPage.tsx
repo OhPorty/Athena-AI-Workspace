@@ -3,7 +3,7 @@
 // API keys are never shown, only whether they're set.
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError } from "./api.ts";
+import { api, ApiError, type PairedComputer } from "./api.ts";
 import { Menu } from "./Menu.tsx";
 import { MODES, MODE_LABEL } from "./Chat.tsx";
 import { ago, modelName } from "./util.ts";
@@ -301,7 +301,13 @@ function Account({ s, onError, onNote }: { s: Settings; onError: (m: string) => 
   const [pw2, setPw2] = useState("");
   const [totp, setTotp] = useState<{ secret: string; uri: string; qr: string }>();
   const [code, setCode] = useState("");
-  if (s.me.local) return <p className="muted">You're using Athena on this computer, without a login. Accounts and two-factor codes apply to logins from the web.</p>;
+  if (s.me.local)
+    return (
+      <>
+        <p className="muted">You're using Athena on this computer, without a login. Accounts and two-factor codes apply to logins from the web.</p>
+        <Computers onError={onError} onNote={onNote} />
+      </>
+    );
   return (
     <>
       <p className="muted">
@@ -372,6 +378,62 @@ function Account({ s, onError, onNote }: { s: Settings; onError: (m: string) => 
       <button className="btn small" onClick={() => api.signOutOthers().then(() => onNote("Signed out everywhere else."), (e: Error) => onError(e.message))}>
         Sign out all other devices
       </button>
+      <Computers onError={onError} onNote={onNote} />
+    </>
+  );
+}
+
+/** Computers paired with athena-connect: each can give Athena one of its folders while its terminal is open. */
+function Computers({ onError, onNote }: { onError: (m: string) => void; onNote: (m: string) => void }) {
+  const [list, setList] = useState<PairedComputer[]>();
+  const load = useCallback(() => api.devices().then((r) => setList(r.devices), (e: Error) => onError(e.message)), [onError]);
+  useEffect(() => void load(), [load]);
+  const remove = async (c: PairedComputer) => {
+    const live = c.connected.length ? ` Its open connection${c.connected.length > 1 ? "s" : ""} will end now.` : "";
+    if (!confirm(`Remove ${c.name}? It won't be able to give Athena access to its folders until it's paired again.${live}`)) return;
+    try {
+      await api.removeDevice(c.id);
+      onNote(`Removed ${c.name}.`);
+      await load();
+    } catch (e) {
+      onError((e as Error).message);
+    }
+  };
+  return (
+    <>
+      <h3>Computers with athena-connect</h3>
+      <p className="field-help">
+        Run <code>athena-connect</code> in a folder on another computer to give Athena access to that folder only, until its terminal closes. Pair a computer once with <code>athena-connect login {location.origin}</code>.
+      </p>
+      {!list ? (
+        <p className="muted">Loading…</p>
+      ) : !list.length ? (
+        <p className="muted">No computers paired yet.</p>
+      ) : (
+        <ul className="set-list">
+          {list.map((c) => (
+            <li key={c.id} className="set-card">
+              <div className="set-card-head">
+                <strong className="ellipsis">{c.name}</strong>
+                <button className="btn small" onClick={() => remove(c)}>
+                  Remove
+                </button>
+              </div>
+              <div className="computer-info">
+                <span className="muted">
+                  Paired {ago(c.createdAt)}
+                  {c.lastSeen ? ` · last connected ${ago(c.lastSeen)}` : " · never connected"}
+                </span>
+                {c.connected.map((x) => (
+                  <a key={x.session} className="set-live" href={`/s/${x.session}`}>
+                    ● Connected now: {x.folder}
+                  </a>
+                ))}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }
