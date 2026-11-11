@@ -3,7 +3,7 @@
 // same screenshot sent twice is stored once.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
@@ -31,6 +31,12 @@ export class BlobStore {
     if (!/^[0-9a-f]{64}\.(png|jpg|webp|gif)$/.test(ref)) return undefined;
     const f = path.join(this.dir, ref);
     return existsSync(f) ? f : undefined;
+  }
+
+  /** Remove a stored file (when nothing refers to it any more). */
+  remove(ref: string) {
+    const f = this.file(ref);
+    if (f) rmSync(f, { force: true });
   }
 
   base64(ref: string): string | undefined {

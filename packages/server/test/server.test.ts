@@ -291,6 +291,36 @@ describe("images", () => {
     stream.close();
   });
 
+  it("go when the last conversation using them is deleted; deleting tells whoever is watching", async () => {
+    const { server, client, workspace } = await visionServer(true);
+    const send = async () => {
+      const s = await client.openSession({ workspace });
+      const box = inbox();
+      const stream = await client.connect(s.id, box.push);
+      stream.send({ type: "prompt", text: "what is this?", images: [{ mediaType: "image/png", data: png }] });
+      const start = (await box.wait((m) => m.type === "turn_start")) as Extract<ServerMessage, { type: "turn_start" }>;
+      await box.wait(turnEnd);
+      return { id: s.id, box, stream, ref: start.images![0]!.ref! };
+    };
+    const a = await send();
+    const b = await send();
+    expect(b.ref).toBe(a.ref);
+    const blob = () => fetch(`${server.url}/api/blobs/${a.ref}`, { headers: { authorization: "Bearer secret" } }).then((r) => r.status);
+    const del = (id: string) => fetch(`${server.url}/api/sessions/${id}`, { method: "DELETE", headers: { authorization: "Bearer secret" } });
+
+    expect((await (await del(a.id)).json()).deleted).toBe(true);
+    await a.box.wait((m) => m.type === "deleted");
+    expect((await client.listSessions()).sessions.map((s) => s.id)).toEqual([b.id]);
+    expect((await fetch(`${server.url}/api/sessions/${a.id}`, { headers: { authorization: "Bearer secret" } })).status).toBe(404);
+    expect(await blob()).toBe(200); // the other conversation still uses it
+
+    await del(b.id);
+    expect(await blob()).toBe(404);
+    expect((await del(b.id)).status).toBe(404);
+    a.stream.close();
+    b.stream.close();
+  });
+
   it("are refused for a model that can't see", async () => {
     const { client, workspace, seen } = await visionServer(false);
     const s = await client.openSession({ workspace });

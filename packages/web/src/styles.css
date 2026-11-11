@@ -209,12 +209,18 @@ code, pre { font-family: var(--mono); }
 .composer-wrap { padding: 10px 16px 14px; border-top: 1px solid var(--line); background: var(--card); }
 .question { max-width: 780px; margin: 0 auto 10px; width: 100%; border-radius: 16px; border: 1px solid rgb(227 185 74 / 0.6); background: var(--gold-soft); padding: 13px 15px; display: grid; gap: 9px; }
 .question.plan { border-color: rgb(43 192 180 / 0.6); background: var(--teal-soft); }
+/* A long plan scrolls inside the box, so its buttons stay on screen. */
+.question { min-width: 0; overflow-wrap: anywhere; max-height: 65dvh; }
+.question.plan { grid-template-rows: auto minmax(0, 1fr) auto; }
+.question-code { max-height: 30dvh; overflow-y: auto; }
+.question-head > :not(.avatar) { min-width: 0; }
+.question .plan-list { overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
 .question-head { display: flex; align-items: center; gap: 10px; }
 .question-code { display: block; background: var(--card); border-radius: 10px; padding: 8px 12px; font-size: 13px; overflow-wrap: anywhere; }
 .question p { margin: 0; font-size: 14px; }
 .plan-list { margin: 0; padding-left: 22px; display: grid; gap: 3px; }
 .question .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.question input { flex: 1; min-width: 160px; border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 14px; }
+.question input { flex: 1 1 160px; min-width: 0; border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 14px; }
 
 .composer { max-width: 780px; margin: 0 auto; border: 1px solid var(--line); background: var(--sunken); border-radius: 18px; transition: border-color 0.2s, box-shadow 0.2s; }
 .composer:focus-within { border-color: var(--teal); box-shadow: 0 0 0 3px rgb(43 192 180 / 0.15); }
@@ -386,6 +392,8 @@ code, pre { font-family: var(--mono); }
 .task-last-text { min-width: 0; overflow-wrap: anywhere; }
 .task-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.btn.danger-outline { color: var(--danger); border-color: rgb(220 80 60 / 0.45); }
+.btn.danger-outline:hover { background: rgb(220 80 60 / 0.08); }
 .btn.danger { background: var(--danger); border-color: transparent; color: #fff; font-weight: 600; }
 
 .text-input { width: 100%; border: 1px solid var(--line); background: var(--sunken); border-radius: 12px; padding: 9px 12px; color: var(--fg); font: inherit; resize: vertical; }

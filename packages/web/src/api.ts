@@ -62,6 +62,7 @@ export const api = {
   open: (body: CreateSessionBody) => call<SessionDetail>("POST", "/api/sessions", body),
   setMode: (id: string, mode: PermissionMode) => call<SessionSummary>("PATCH", `/api/sessions/${id}`, { mode }),
   setSettings: (id: string, update: SettingsUpdate) => call<SessionDetail & { applied: boolean }>("PATCH", `/api/sessions/${id}`, update),
+  deleteSession: (id: string) => call<{ deleted: boolean }>("DELETE", `/api/sessions/${id}`),
   undo: (id: string) => call<{ undone: boolean; turn?: number; restored?: string[]; removed?: string[] }>("POST", `/api/sessions/${id}/undo`),
   models: () => call<{ defaultModel?: string; subagentModel?: string; models: string[] }>("GET", "/api/models"),
   memories: () => call<{ memories: Fact[] }>("GET", "/api/memories"),

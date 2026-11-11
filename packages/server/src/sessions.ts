@@ -144,6 +144,11 @@ export class LiveSession {
     }
   }
 
+  /** End every connection holding remote control that can be ended (athena-connect), telling it why. */
+  endRemote(message: string) {
+    for (const h of this.remoteHolders) (h as { end?: (m: string) => void }).end?.(message);
+  }
+
   /** A connection closed: if it held remote control and nothing else does, end it soon. */
   disconnected(holder: object) {
     if (!this.remoteHolders.delete(holder) || this.remoteHolders.size) return;
@@ -380,6 +385,30 @@ export class SessionManager {
       live.disconnected(link);
     });
     return live;
+  }
+
+  /**
+   * Delete a conversation for good. A running one is stopped first; whoever is watching is told,
+   * and a computer connected with athena-connect for it is disconnected.
+   */
+  async delete(id: string, viewer: Viewer = LOCAL_OWNER, blobs?: { remove(ref: string): void }): Promise<boolean> {
+    const info = this.store.getSession(id);
+    if (!info || !this.canSee(info, viewer)) throw new HttpError(404, `No session ${id}.`);
+    const l = this.live.get(id);
+    if (l) {
+      l.stop();
+      l.agent.agent.background.stopAll();
+      // Let a stopped turn finish writing before its conversation goes.
+      for (let i = 0; i < 200 && l.busy; i++) await new Promise((r) => setTimeout(r, 50));
+      if (l.busy) throw new HttpError(409, "The running turn didn't stop; try again in a moment.");
+      l.endRemote("This conversation was deleted, so Athena no longer has access to this folder.");
+      l.broadcast({ type: "deleted" });
+      l.listeners.clear();
+      this.live.delete(id);
+    }
+    const r = this.store.deleteSession(id);
+    for (const ref of r.unusedImages) blobs?.remove(ref);
+    return r.deleted;
   }
 
   /** A session by id, loading it from the database if it isn't running. */

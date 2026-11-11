@@ -208,6 +208,12 @@ export function App({ client, session: initial, resumed, initialPrompt, remoteCo
         case "question_closed":
           setQuestion((q) => (q?.id === msg.id ? undefined : q));
           break;
+        case "deleted":
+          setBusy(false);
+          setQuestion(undefined);
+          add({ kind: "info", text: "This conversation was deleted (from the website or another terminal). Start a new one with athena.", tone: "error" });
+          setTimeout(exit, 100);
+          break;
         case "mode":
           setMode(msg.mode);
           break;

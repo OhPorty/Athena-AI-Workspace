@@ -226,7 +226,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
           ) : page === "memory" ? (
             <MemoryPage recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 12)} />
           ) : current ? (
-            <Session key={current} id={current} models={models.models ?? []} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} remoteOrigin={me.publicOrigin} />
+            <Session key={current} id={current} models={models.models ?? []} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} onDeleted={() => (go(undefined), refresh())} remoteOrigin={me.publicOrigin} />
           ) : (
             <main className="card chat">
               <div className="empty">
@@ -317,7 +317,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   );
 }
 
-function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOrigin }: { id: string; models: string[]; detailsOpen: boolean; onCloseDetails: () => void; onChanged: () => void; remoteOrigin?: string }) {
+function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted, remoteOrigin }: { id: string; models: string[]; detailsOpen: boolean; onCloseDetails: () => void; onChanged: () => void; onDeleted: () => void; remoteOrigin?: string }) {
   const [detail, setDetail] = useState<SessionDetail>();
   const [settings, setSettings] = useState<ComposerSettings>();
   const [pendingSettings, setPendingSettings] = useState(false);
@@ -379,6 +379,9 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
           setControl(m.control);
           onChanged();
           break;
+        case "deleted":
+          onDeleted();
+          break;
         case "settings":
           setSettings({ ...m.settings });
           setPendingSettings(!!m.pending);
@@ -428,6 +431,18 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
   const changeSettings = (update: { model?: string; thinking?: ThinkingLevel | null; contextWindow?: number }) => {
     api.setSettings(id, update).catch((e: ApiError) => dispatch({ type: "note", text: `Couldn't change that: ${e.message}`, tone: "error" }));
   };
+  const remove = async () => {
+    const running = state.busy ? " Its running turn will be stopped." : "";
+    const remote = control === "remote" ? " The computer connected with athena-connect will lose access to its folder." : "";
+    if (!confirm(`Delete this conversation for good? Its messages and summaries are removed and can't be brought back. Files in the folder stay as they are.${running}${remote}`)) return;
+    try {
+      await api.deleteSession(id);
+      onDeleted();
+    } catch (e) {
+      dispatch({ type: "note", text: `Couldn't delete it: ${(e as Error).message}`, tone: "error" });
+    }
+  };
+
   const undo = async () => {
     try {
       const r = await api.undo(id);
@@ -600,6 +615,9 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
               <h3>Actions</h3>
               <button className="btn" onClick={undo} disabled={state.busy}>
                 <UndoIcon /> Undo last changes
+              </button>
+              <button className="btn danger-outline" onClick={remove}>
+                Delete conversation
               </button>
             </section>
             {detail?.mcp.length ? (

@@ -313,6 +313,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       if (!id && req.method === "GET") return send(200, { sessions: manager.list(url.searchParams.get("workspace") ?? undefined, who.viewer) });
       if (!id && req.method === "POST") return send(200, (await manager.open(body as CreateSessionBody, who.viewer)).detail());
       if (!id) return send(405, { error: "Method not allowed." });
+      if (!action && req.method === "DELETE") return send(200, { deleted: await manager.delete(id, who.viewer, blobs) });
 
       const live = await manager.get(id, who.viewer);
       if (who.via === "cookie" && !live.webMayDrive && (req.method === "PATCH" || action === "undo")) {

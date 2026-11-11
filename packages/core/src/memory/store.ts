@@ -210,6 +210,29 @@ export class MemoryStore {
     return row ? toSession(row) : undefined;
   }
 
+  /**
+   * Delete a conversation for good: its messages, summaries and undo records.
+   * Returns the images it used that no other conversation uses (the caller removes their files).
+   */
+  deleteSession(sessionId: string): { deleted: boolean; unusedImages: string[] } {
+    const refs = new Set<string>();
+    for (const r of this.db.prepare("SELECT images FROM messages WHERE session_id = ? AND images IS NOT NULL").all(sessionId) as { images: string }[]) {
+      for (const im of JSON.parse(r.images) as { ref?: string }[]) if (im.ref) refs.add(im.ref);
+    }
+    let deleted = false;
+    this.db.exec("BEGIN");
+    try {
+      for (const table of ["messages", "nodes", "snapshots"]) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId);
+      deleted = Number(this.db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId).changes) > 0;
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+    const stillUsed = this.db.prepare("SELECT 1 FROM messages WHERE images LIKE ? LIMIT 1");
+    return { deleted, unusedImages: [...refs].filter((ref) => !stillUsed.get(`%${ref}%`)) };
+  }
+
   setTitle(sessionId: string, title: string) {
     this.db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(title, sessionId);
   }

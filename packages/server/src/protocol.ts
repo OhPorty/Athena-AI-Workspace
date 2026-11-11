@@ -97,4 +97,6 @@ export type ServerMessage =
   | { type: "plan"; steps: PlanStep[] }
   /** Progress from inside a subagent (the task tool). */
   | { type: "subagent"; description: string; kind: string; event: AgentEvent }
+  /** The conversation was deleted: nothing more will come. */
+  | { type: "deleted" }
   | { type: "error"; message: string };
