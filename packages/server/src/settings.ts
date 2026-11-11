@@ -66,6 +66,9 @@ export class SettingsService {
     private restart?: () => void,
   ) {}
 
+  /** The port the server listens on, once it does. */
+  port?: number;
+
   /** Whose personal settings apply: the account, or the owner for this computer's own clients. */
   personalFor(accountId: string | undefined): PersonalSettings {
     return this.accounts.personal(accountId ?? this.accounts.owner()?.id) as PersonalSettings;
@@ -136,7 +139,7 @@ export class SettingsService {
           personal: this.personalFor(c.accountId),
           network: {
             // Where links point when no website address is set: this computer on its network.
-            localAddress: localAddress(this.config),
+            localAddress: localAddress(this.config, this.port),
             canRestart: !!this.restart,
           },
           defaults: {
@@ -294,8 +297,9 @@ export class SettingsService {
 }
 
 /** This computer's address for other devices on its network (or this computer only, when Athena listens only here). */
-export function localAddress(config: AthenaConfig): string {
-  const port = config.server?.port ?? 9500;
+/** This computer's address on its network. `port`: the one the server really listens on (it can differ from the config's, e.g. --port). */
+export function localAddress(config: AthenaConfig, listening?: number): string {
+  const port = listening ?? config.server?.port ?? 9500;
   const host = config.server?.host ?? "127.0.0.1";
   if (host !== "0.0.0.0" && host !== "::") return `http://${host === "localhost" ? "127.0.0.1" : host}:${port}`;
   const lan = Object.values(os.networkInterfaces())

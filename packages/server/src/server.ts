@@ -398,7 +398,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       const link = new ConnectorLink(ws, info, device.name);
       try {
         const live = await manager.openRemote(link, { id: device.account.id, owner: device.account.role === "owner" });
-        const origin = opts.config.server?.publicOrigin?.replace(/\/$/, "") ?? localAddress(opts.config);
+        const origin = opts.config.server?.publicOrigin?.replace(/\/$/, "") ?? localAddress(opts.config, settings.port);
         link.send({ type: "ready", session: { id: live.id, url: `${origin}/s/${live.id}` } });
         link.listener.send({ type: "hello", session: live.summary(), pending: live.pending() });
         link.onClient = (msg) => handleClientMessage(live, link.listener, msg, "device");
@@ -434,6 +434,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     server.listen(opts.port ?? DEFAULT_PORT, host, () => resolve());
   });
   const port = (server.address() as { port: number }).port;
+  settings.port = port;
   return {
     url: `http://${host}:${port}`,
     port,
