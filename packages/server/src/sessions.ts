@@ -251,6 +251,8 @@ export class LiveSession {
       for await (const event of this.agent.agent.run(text, this.controller.signal, images, opts.run)) {
         this.broadcast({ type: "event", event });
         if (event.type === "plan") this.broadcast({ type: "plan", steps: event.steps });
+        // An approved plan takes the conversation out of plan mode (saved, and shown everywhere), like Claude Code.
+        if (event.type === "mode" && event.reason === "plan approved") this.setMode(event.mode);
       }
     } catch (err) {
       this.broadcast({ type: "error", message: (err as Error).message });

@@ -238,6 +238,32 @@ describe("settings during a reply", () => {
   });
 });
 
+describe("plan mode", () => {
+  it("a plan written as a reply is put to the person, and approving it takes the conversation out of plan mode", async () => {
+    const { client, workspace } = await setup([
+      [{ type: "text", text: "Plan:\n1. Write a.txt\n2. Read it back\n3. Report" }, { type: "done", stopReason: "end" }],
+      [call("w", "write", { path: "a.txt", content: "hi" }), { type: "done", stopReason: "tool_calls" }],
+      end("Done."),
+      end("Still not in plan mode."),
+    ]);
+    const s = await client.openSession({ workspace, mode: "plan" });
+    const box = inbox();
+    const stream = await client.connect(s.id, box.push);
+    stream.send({ type: "prompt", text: "make a.txt" });
+    const q = (await box.wait((m) => m.type === "question")) as Extract<ServerMessage, { type: "question" }>;
+    expect(q.question).toMatchObject({ type: "plan", plan: { steps: ["Write a.txt", "Read it back", "Report"] } });
+    stream.send({ type: "plan_answer", id: q.question.id, approved: true });
+    // Writing in an ask-mode conversation asks first.
+    const ask = (await box.wait((m) => m.type === "question" && m.question.type === "ask")) as Extract<ServerMessage, { type: "question" }>;
+    stream.send({ type: "answer", id: ask.question.id, allow: true });
+    await box.wait(turnEnd);
+    expect(await fs.readFile(path.join(workspace, "a.txt"), "utf8")).toBe("hi");
+    expect(box.msgs.some((m) => m.type === "mode" && m.mode === "ask")).toBe(true);
+    expect((await client.getSession(s.id)).mode).toBe("ask");
+    stream.close();
+  });
+});
+
 describe("images", () => {
   const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
   const visionServer = async (vision: boolean) => {

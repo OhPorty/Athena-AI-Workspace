@@ -16,6 +16,7 @@ import {
   BackgroundJobs,
   PlanState,
   proposePlanTool,
+  planFromText,
   toSchemas,
   validateArgs,
   type PermissionRequest,
@@ -231,6 +232,7 @@ export class Agent {
     let emptyInARow = 0;
     let remindedUnfinished = false;
     let remindedUnchecked = false;
+    let textPlanAsked = false;
     try {
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
@@ -289,6 +291,25 @@ export class Agent {
         }
         emptyInARow = 0;
         if (!calls.length) {
+          // Plan mode: a plan written as a reply (numbered steps, no propose_plan) goes to the person like a proposed
+          // one, so approving it unlocks changes the same way. Once a turn; a declined one comes back to be revised.
+          const textPlan = turnMode === "plan" && !textPlanAsked && this.opts.approvePlan ? planFromText(text) : undefined;
+          if (textPlan) {
+            textPlanAsked = true;
+            const call: ToolCall = { id: `text-plan-${this.memory.currentTurn}`, name: "propose_plan", args: textPlan };
+            this.memory.add({ role: "assistant", content: "", toolCalls: [call] });
+            yield { type: "tool_start", call };
+            const started = Date.now();
+            const result = await this.runTool(call, ctx, turnMode);
+            yield { type: "tool_end", call, result, ms: Date.now() - started };
+            this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
+            yield { type: "plan", steps: plan.steps.map((s) => ({ ...s })) };
+            if (!result.isError) {
+              turnMode = baseMode === "plan" ? "ask" : baseMode;
+              yield { type: "mode", mode: turnMode, reason: "plan approved" };
+            }
+            continue;
+          }
           // Small models: changed files that nothing has run since get one reminder (done means seen working).
           if (plan.requireProof && plan.changedSinceRun.length && !remindedUnchecked) {
             remindedUnchecked = true;

@@ -120,6 +120,30 @@ export const todoTool: Tool = {
   },
 };
 
+/**
+ * A plan a model wrote as a reply instead of calling propose_plan: three or more numbered steps, and not a list of
+ * options to choose from. Returns it in propose_plan's shape, or undefined when the reply isn't a plan.
+ */
+export function planFromText(text: string): { summary: string; steps: string[] } | undefined {
+  if (/\b(options?|alternatives?|choose|which (one|would|do)|prefer)\b/i.test(text)) return undefined;
+  const clean = (s: string) => s.replace(/\*\*|__|`/g, "").trim();
+  const lines = text.split("\n");
+  const steps: string[] = [];
+  let summary = "";
+  for (const line of lines) {
+    const step = line.match(/^\s?(\d+)[.)]\s+(.+)$/);
+    if (step) {
+      steps.push(clean(step[2]!).slice(0, 300));
+      continue;
+    }
+    const named = line.match(/^\s*[*_]*\s*summary\s*[*_]*\s*:\s*[*_]*\s*(.+)$/i);
+    if (named && !summary) summary = clean(named[1]!);
+  }
+  if (steps.length < 3) return undefined;
+  summary ||= clean(lines.find((l) => l.trim() && !/^\s*(\d+[.)]|[-*#>|]|---)/.test(l)) ?? "");
+  return { summary: (summary || "The plan above").slice(0, 200), steps };
+}
+
 export const proposePlanTool: Tool = {
   name: "propose_plan",
   description:

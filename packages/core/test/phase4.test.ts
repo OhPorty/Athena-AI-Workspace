@@ -122,6 +122,36 @@ describe("small models plan first", () => {
     expect(events.at(-1)).toEqual({ type: "turn_end", reason: "done" });
   });
 
+  it("puts a plan written as a reply to the person, and approving it unlocks changes", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-plan-"));
+    const provider = scripted([
+      [{ type: "text", text: "Here's the plan.\n\n**Summary:** Make a.txt and check it\n\n1. **Write** a.txt\n2. Read it back\n3. Report\n\nShall I go ahead?" }, done("end")],
+      [call("1", "write", { path: "a.txt", content: "x" }), done()],
+      [{ type: "text", text: "Done." }, done("end")],
+    ]);
+    const approvals: { summary: string; steps: string[] }[] = [];
+    const agent = new Agent({
+      provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", ask: async () => true, mode: "plan",
+      profile: buildProfile("ollama", { id: "big-70b" }),
+      approvePlan: async (p) => {
+        approvals.push(p);
+        return { approved: true };
+      },
+    });
+    const events = await collect(agent.run("make a.txt"));
+    expect(approvals).toEqual([{ summary: "Make a.txt and check it", steps: ["Write a.txt", "Read it back", "Report"] }]);
+    expect(provider.requests[1]!.tools!.map((t) => t.name)).toContain("write");
+    expect(await fs.readFile(path.join(dir, "a.txt"), "utf8")).toBe("x");
+    expect(events.filter((e) => e.type === "mode").map((e) => (e as { mode: string }).mode)).toContain("ask");
+  });
+
+  it("doesn't take a list of options, or a short list, for a plan", async () => {
+    const { planFromText } = await import("../src/tools/plan.ts");
+    expect(planFromText("You have two options:\n1. Fix the sandbox\n2. Write the files yourself\n3. Wait")).toBeUndefined();
+    expect(planFromText("Steps:\n1. One\n2. Two")).toBeUndefined();
+    expect(planFromText("Chunk 1\n\n1. Create the workspace\n2. Core types\n3. Capture\n4. Encoder")?.summary).toBe("Chunk 1");
+  });
+
   it("asks before edits in ask mode, for any tier", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-askmode-"));
     const asked: PermissionRequest[] = [];
