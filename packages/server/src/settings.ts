@@ -205,6 +205,13 @@ export class SettingsService {
         this.pendingTotp.delete(c.accountId);
         return send(200, { ok: true, signedOut: true });
       }
+      // Computers paired with athena-connect.
+      if (section === "devices") {
+        const owner = c.accountId ?? this.accounts.owner()?.id;
+        if (!owner) return send(400, { error: "There's no account to pair computers with." });
+        if (method === "GET") return send(200, { devices: this.accounts.devices(owner) });
+        if (method === "DELETE" && name) return send(this.accounts.removeDevice(owner, name) ? 200 : 404, { removed: true });
+      }
       if (section === "signout-others" && method === "POST") {
         if (!c.accountId || !c.loginToken) return send(400, { error: "There's no login on this computer's own connection." });
         this.accounts.logoutOthers(c.accountId, c.loginToken);

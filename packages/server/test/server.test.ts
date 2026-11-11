@@ -604,3 +604,80 @@ describe("remote control", () => {
     expect(w.control).toBe("web");
   }, 20_000);
 });
+
+describe("athena-connect", () => {
+  it("pairs a computer, gives Athena its folder through the connector, and ends when it disconnects", async () => {
+    const { LiveSession } = await import("../src/sessions.ts");
+    LiveSession.END_GRACE_MS = 50;
+    const { server, dbPath } = await setup([
+      [call("r", "read", { path: "notes.txt" }), { type: "done", stopReason: "tool_calls" }],
+      [call("w", "edit", { path: "notes.txt", old_text: "draft", new_text: "final" }), { type: "done", stopReason: "tool_calls" }],
+      end("Updated notes.txt."),
+    ]);
+    const { Accounts, newTotpSecret, totpCode } = await import("../src/index.ts");
+    const secret = newTotpSecret();
+    await new Accounts(dbPath).create("me", "violet harbor lanterns drift", secret, "owner");
+
+    // Wrong code: no key.
+    const bad = await fetch(`${server.url}/api/connect/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "me", password: "violet harbor lanterns drift", code: "000000", machine: "work-pc" }) });
+    expect(bad.status).toBe(401);
+    const pair = (await (await fetch(`${server.url}/api/connect/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "me", password: "violet harbor lanterns drift", code: totpCode(secret), machine: "work-pc" }) })).json()) as { key: string; device: { id: string } };
+    expect(pair.key).toMatch(/^ac_/);
+
+    // The stand-in connector: an in-memory folder.
+    const files = new Map([["notes.txt", { text: "a draft\n", mtime: 1 }]]);
+    const { WebSocket } = await import("ws");
+    const ws = new WebSocket(`${server.url.replace("http", "ws")}/api/connect`, { headers: { authorization: `Bearer ${pair.key}` } });
+    const got: any[] = [];
+    let clock = 1;
+    ws.on("message", (raw) => {
+      const m = JSON.parse(String(raw));
+      got.push(m);
+      // The connector's terminal answers permission questions (here: always yes).
+      if (m.type === "session" && m.msg.type === "question") ws.send(JSON.stringify({ type: "client", msg: { type: "answer", id: m.msg.question.id, allow: true } }));
+      if (m.type !== "request") return;
+      const reply = (result: unknown) => ws.send(JSON.stringify({ type: "response", id: m.id, ok: true, result }));
+      const refuse = (error: string) => ws.send(JSON.stringify({ type: "response", id: m.id, ok: false, error }));
+      const f = files.get(m.args.path);
+      if (m.op === "read") return f ? reply({ path: m.args.path, text: f.text, binary: false, size: f.text.length, mtime: f.mtime }) : refuse(`No file at ${m.args.path}.`);
+      if (m.op === "write") return (files.set(m.args.path, { text: m.args.text, mtime: ++clock }), reply({ path: m.args.path, mtime: clock }));
+      refuse("not in this test");
+    });
+    await new Promise((r) => ws.once("open", r));
+    ws.send(JSON.stringify({ type: "hello", info: { machine: "work-pc", os: "linux", shell: "bash", folder: "/home/sam/notes", commands: true, version: "0.1.0" } }));
+    const until = async (pred: () => boolean) => {
+      for (let i = 0; i < 150 && !pred(); i++) await new Promise((res) => setTimeout(res, 20));
+      expect(pred()).toBe(true);
+    };
+    await until(() => got.some((m) => m.type === "ready"));
+    const ready = got.find((m) => m.type === "ready");
+    expect(ready.session.url).toMatch(new RegExp(`/s/${ready.session.id}$`));
+
+    // The terminal types a message; Athena works on the folder through the connector.
+    ws.send(JSON.stringify({ type: "client", msg: { type: "prompt", text: "make the notes final" } }));
+    await until(() => got.some((m) => m.type === "session" && m.msg.type === "event" && m.msg.event.type === "turn_end"));
+    expect(files.get("notes.txt")!.text).toBe("a final\n");
+    expect(got.some((m) => m.type === "session" && m.msg.type === "event" && m.msg.event.type === "text" && /Updated notes/.test(m.msg.event.text))).toBe(true);
+    const token = { authorization: "Bearer secret" };
+    const list = (await (await fetch(`${server.url}/api/sessions`, { headers: token })).json()) as { sessions: any[] };
+    expect(list.sessions.find((s) => s.id === ready.session.id)).toMatchObject({ control: "remote", workspace: "remote:work-pc:/home/sam/notes" });
+
+    // The connector goes away: remote control ends, and the conversation can't reach the folder any more.
+    ws.close();
+    await until(() => (list.sessions = []) && true);
+    for (let i = 0; i < 50; i++) {
+      const s = (await (await fetch(`${server.url}/api/sessions/${ready.session.id}`, { headers: token })).json()) as { control: string };
+      if (s.control === "ended") break;
+      await new Promise((res) => setTimeout(res, 20));
+    }
+    expect(((await (await fetch(`${server.url}/api/sessions/${ready.session.id}`, { headers: token })).json()) as { control: string }).control).toBe("ended");
+
+    // A removed computer can't connect again.
+    const acc = new Accounts(dbPath);
+    expect(acc.devices(acc.owner()!.id).map((d) => d.name)).toEqual(["work-pc"]);
+    acc.removeDevice(acc.owner()!.id, pair.device.id);
+    const again = new WebSocket(`${server.url.replace("http", "ws")}/api/connect`, { headers: { authorization: `Bearer ${pair.key}` } });
+    const status = await new Promise<number>((res) => again.on("unexpected-response", (_q, r) => res(r.statusCode ?? 0)));
+    expect(status).toBe(401);
+  }, 20_000);
+});

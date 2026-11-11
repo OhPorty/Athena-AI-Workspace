@@ -11,6 +11,7 @@ import {
   expandCommand,
   IMAGE_TYPES,
   type ImagePart,
+  type RemoteHost,
   type RunOptions,
   type SessionControl,
   type Tool,
@@ -24,6 +25,7 @@ import {
   type PlanDecision,
   type SessionInfo,
 } from "@athena/core";
+import { disconnectedHost, type ConnectorLink } from "./connect.ts";
 import type { CreateSessionBody, PendingQuestion, PromptImage, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate } from "./protocol.ts";
 
 export type AgentFactory = (opts: CreateAgentOptions) => Promise<AgentSession>;
@@ -360,6 +362,26 @@ export class SessionManager {
     this.store.setTitle(id, title);
   }
 
+  /**
+   * A connector gave Athena access to a folder on its computer: a new conversation there, under remote
+   * control while it stays connected. The connector's terminal sees the conversation and can type in it.
+   */
+  async openRemote(link: ConnectorLink, account: { id: string; owner: boolean }): Promise<LiveSession> {
+    const mine = this.opts.personal?.(account.id) ?? {};
+    const model = mine.defaultModel ?? this.opts.config.defaultModel;
+    if (!model) throw new HttpError(400, 'No model set on the Athena server ("defaultModel").');
+    const live = await this.start({ model, cwd: `remote:${link.info.machine}:${link.info.folder}`, accountId: account.id, remote: link, mode: mine.defaultMode });
+    live.setControl("remote");
+    live.remoteControl(link, true);
+    live.listeners.add(link.listener);
+    link.onClose(() => {
+      live.listeners.delete(link.listener);
+      live.stop();
+      live.disconnected(link);
+    });
+    return live;
+  }
+
   /** A session by id, loading it from the database if it isn't running. */
   async get(id: string, viewer: Viewer = LOCAL_OWNER): Promise<LiveSession> {
     const info = this.store.getSession(id);
@@ -369,11 +391,13 @@ export class SessionManager {
     return this.start({ model: info.model, cwd: info.workspace, resume: id, accountId: info.accountId });
   }
 
-  private async start(o: { model: string; cwd: string; resume?: string; mode?: PermissionMode; accountId?: string }): Promise<LiveSession> {
+  private async start(o: { model: string; cwd: string; resume?: string; mode?: PermissionMode; accountId?: string; remote?: RemoteHost }): Promise<LiveSession> {
     const live = new LiveSession();
+    // A folder on another computer: reopened without its connector, every request says it isn't connected.
+    const remote = o.remote ?? (o.cwd.startsWith("remote:") ? disconnectedHost(o.cwd) : undefined);
     try {
       live.agent = await this.factory({
-        model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath, accountId: o.accountId,
+        model: o.model, cwd: o.cwd, resume: o.resume, mode: o.mode, config: this.opts.config, dbPath: this.opts.dbPath, accountId: o.accountId, remote,
         memoryAccountId: o.accountId ? undefined : this.opts.ownerAccountId?.(),
         ...(() => {
           const p = this.opts.personal?.(o.accountId) ?? {};

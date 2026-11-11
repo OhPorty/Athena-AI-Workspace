@@ -78,6 +78,7 @@ export class Accounts {
         role TEXT NOT NULL,
         created_at REAL NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at REAL NOT NULL, last_seen REAL);
       CREATE TABLE IF NOT EXISTS personal_settings (account_id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS logins (
         token_hash TEXT PRIMARY KEY,
@@ -132,6 +133,18 @@ export class Accounts {
 
   /** Check a login. Returns a fresh login token, or the reason it failed. */
   async login(username: string, password: string, code: string, from: string, userAgent?: string): Promise<{ token: string; account: Account } | { error: string; retryAfter?: number }> {
+    const v = await this.verify(username, password, code, from);
+    if ("error" in v) return v;
+    const now = Date.now();
+    const token = randomBytes(32).toString("base64url");
+    this.db
+      .prepare("INSERT INTO logins (token_hash, account_id, created_at, expires_at, user_agent) VALUES (?, ?, ?, ?, ?)")
+      .run(sha256(token), v.account.id, now, now + LOGIN_DAYS * 86_400_000, userAgent?.slice(0, 200) ?? null);
+    return { token, account: v.account };
+  }
+
+  /** Check username, password and code, with the same lockout as logins. */
+  async verify(username: string, password: string, code: string, from: string): Promise<{ account: Account } | { error: string; retryAfter?: number }> {
     const keys = [`u:${username.toLowerCase()}`, `ip:${from}`];
     const now = Date.now();
     for (const k of keys) {
@@ -153,11 +166,40 @@ export class Accounts {
     }
     for (const k of keys) this.failures.delete(k);
     this.usedStep.set(row.id, step);
-    const token = randomBytes(32).toString("base64url");
-    this.db
-      .prepare("INSERT INTO logins (token_hash, account_id, created_at, expires_at, user_agent) VALUES (?, ?, ?, ?, ?)")
-      .run(sha256(token), row.id, now, now + LOGIN_DAYS * 86_400_000, userAgent?.slice(0, 200) ?? null);
-    return { token, account: toAccount(row) };
+    return { account: toAccount(row) };
+  }
+
+  // --- computers paired with athena-connect ------------------------------
+
+  /** Pair a computer: returns its key (shown once; only its hash is kept). */
+  addDevice(accountId: string, name: string): { id: string; token: string } {
+    const id = randomBytes(8).toString("hex");
+    const token = `ac_${randomBytes(32).toString("base64url")}`;
+    this.db.prepare("INSERT INTO devices (id, account_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(id, accountId, name.slice(0, 80) || "computer", sha256(token), Date.now());
+    return { id, token };
+  }
+
+  /** The paired computer and its account for a key, if it's still valid. */
+  checkDevice(token: string | undefined): { id: string; name: string; account: Account } | undefined {
+    if (!token) return undefined;
+    const r = this.db.prepare("SELECT id, account_id, name FROM devices WHERE token_hash = ?").get(sha256(token)) as { id: string; account_id: string; name: string } | undefined;
+    const account = r && this.get(r.account_id);
+    if (!r || !account) return undefined;
+    this.db.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), r.id);
+    return { id: r.id, name: r.name, account };
+  }
+
+  devices(accountId: string): { id: string; name: string; createdAt: number; lastSeen?: number }[] {
+    return (this.db.prepare("SELECT id, name, created_at, last_seen FROM devices WHERE account_id = ? ORDER BY created_at").all(accountId) as { id: string; name: string; created_at: number; last_seen: number | null }[]).map((r) => ({
+      id: r.id,
+      name: r.name,
+      createdAt: r.created_at,
+      lastSeen: r.last_seen ?? undefined,
+    }));
+  }
+
+  removeDevice(accountId: string, id: string): boolean {
+    return Number(this.db.prepare("DELETE FROM devices WHERE id = ? AND account_id = ?").run(id, accountId).changes) > 0;
   }
 
   /** The account a login token belongs to; extends it while it's in use. */
@@ -197,6 +239,7 @@ export class Accounts {
 
   delete(id: string) {
     this.logoutAll(id);
+    this.db.prepare("DELETE FROM devices WHERE account_id = ?").run(id);
     this.db.prepare("DELETE FROM personal_settings WHERE account_id = ?").run(id);
     this.db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
   }

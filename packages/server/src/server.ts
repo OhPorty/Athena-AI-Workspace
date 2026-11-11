@@ -23,8 +23,9 @@ import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol
 import { makeScheduleTool, Scheduler, TaskStore, type TaskInput } from "./tasks.ts";
 import { NoteFiles, notesRoute } from "./notes.ts";
 import { ResearchRunner, researchResult, researchRoute } from "./research.ts";
-import { SettingsService } from "./settings.ts";
-import { HttpError, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
+import { localAddress, SettingsService } from "./settings.ts";
+import { bearer, ConnectorLink, readHello } from "./connect.ts";
+import { HttpError, LiveSession, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
 
 export const TOKEN_PATH = path.join(CONFIG_DIR, "server-token");
 /** The same port the old Athena used, so bookmarks and proxies keep working. */
@@ -159,6 +160,16 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     try {
       if (!url.pathname.startsWith("/api/")) return serveStatic(webDir, url.pathname, res);
       if (url.pathname === "/api/health") return send(200, { ok: true, name: "athena", version, startedAt, busy: manager.list().some((s) => s.busy) });
+
+      // Pairing a computer with athena-connect: the account's username, password and code, once.
+      if (url.pathname === "/api/connect/pair" && req.method === "POST") {
+        const body = (await readJson(req)) as { username?: string; password?: string; code?: string; machine?: string };
+        if (!accounts.owner()) return send(409, { error: "This Athena server has no accounts yet." });
+        const r = await accounts.verify(String(body.username ?? ""), String(body.password ?? ""), String(body.code ?? ""), clientIp(req));
+        if ("error" in r) return send(r.retryAfter ? 429 : 401, { error: r.error }, r.retryAfter ? { "retry-after": String(r.retryAfter) } : {});
+        const device = accounts.addDevice(r.account.id, String(body.machine ?? "computer"));
+        return send(200, { key: device.token, device: { id: device.id, name: String(body.machine ?? "computer") }, account: r.account.username });
+      }
 
       // Logging in and out.
       if (url.pathname === "/api/login" && req.method === "POST") {
@@ -344,6 +355,15 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   server.on("upgrade", async (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    // A computer giving Athena access to a folder (athena-connect).
+    if (url.pathname === "/api/connect") {
+      const device = accounts.checkDevice(bearer(req));
+      if (!device) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        return socket.destroy();
+      }
+      return wss.handleUpgrade(req, socket, head, (ws) => connectorConnected(ws, device));
+    }
     const m = url.pathname.match(/^\/api\/sessions\/([\w-]+)\/stream$/);
     const who = identify(req, url);
     if (!m || !who || (who.via === "cookie" && !sameOrigin(req))) {
@@ -360,6 +380,35 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     wss.handleUpgrade(req, socket, head, (ws) => attach(ws, live, who.via));
   });
 
+  /** A connector said hello: start a conversation for its folder and wire it up. */
+  function connectorConnected(ws: WebSocket, device: { id: string; name: string; account: Account }) {
+    const timer = setTimeout(() => ws.close(4000, "no hello"), 10_000);
+    ws.once("message", async (raw) => {
+      clearTimeout(timer);
+      let info;
+      try {
+        info = readHello(JSON.parse(String(raw)));
+      } catch {
+        info = undefined;
+      }
+      if (!info) {
+        ws.send(JSON.stringify({ type: "refused", message: "The connector didn't say which folder it's giving access to." }));
+        return ws.close();
+      }
+      const link = new ConnectorLink(ws, info, device.name);
+      try {
+        const live = await manager.openRemote(link, { id: device.account.id, owner: device.account.role === "owner" });
+        const origin = opts.config.server?.publicOrigin?.replace(/\/$/, "") ?? localAddress(opts.config);
+        link.send({ type: "ready", session: { id: live.id, url: `${origin}/s/${live.id}` } });
+        link.listener.send({ type: "hello", session: live.summary(), pending: live.pending() });
+        link.onClient = (msg) => handleClientMessage(live, link.listener, msg, "device");
+      } catch (e) {
+        ws.send(JSON.stringify({ type: "refused", message: (e as Error).message }));
+        ws.close();
+      }
+    });
+  }
+
   function attach(ws: WebSocket, live: Awaited<ReturnType<SessionManager["get"]>>, via: "token" | "cookie") {
     const listener = { send: (msg: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg)) };
     live.listeners.add(listener);
@@ -375,38 +424,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       } catch {
         return listener.send({ type: "error", message: "Messages must be JSON." });
       }
-      if (msg.type === "remote_control") {
-        if (via !== "token") return listener.send({ type: "error", message: "Remote control is started from the terminal on this computer (athena rc)." });
-        return live.remoteControl(listener, !!msg.on);
-      }
-      // The website drives only conversations started there or under remote control; otherwise it watches.
-      if (via === "cookie" && !live.webMayDrive && ["prompt", "answer", "plan_answer", "stop", "mode"].includes(msg.type)) {
-        return listener.send({
-          type: "error",
-          message: live.control === "ended" ? "Remote control ended when its terminal closed. Continue it there with athena -c." : "This conversation is running in a terminal. Start it with athena rc (or type /rc there) to drive it from here.",
-        });
-      }
-      switch (msg.type) {
-        case "prompt":
-          if (live.busy) return listener.send({ type: "error", message: "A turn is already running in this session." });
-          void live.prompt(String(msg.text ?? ""), Array.isArray(msg.images) ? msg.images : []);
-          return;
-        case "answer":
-          if (!live.answer(msg.id, !!msg.allow)) listener.send({ type: "error", message: "That question was already answered." });
-          return;
-        case "plan_answer":
-          if (!live.answer(msg.id, { approved: !!msg.approved, feedback: msg.feedback || undefined })) {
-            listener.send({ type: "error", message: "That question was already answered." });
-          }
-          return;
-        case "stop":
-          return live.stop();
-        case "mode":
-          if (!PERMISSION_MODES.includes(msg.mode)) return listener.send({ type: "error", message: "Unknown mode." });
-          return live.setMode(msg.mode);
-        default:
-          listener.send({ type: "error", message: "Unknown message type." });
-      }
+      handleClientMessage(live, listener, msg, via);
     });
   }
 
@@ -572,4 +590,48 @@ async function serveWorkspacePage(workspace: string, url: URL, res: http.ServerR
     "content-security-policy": "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:",
   });
   res.end(await fs.readFile(real));
+}
+
+/**
+ * A message from a client of a live conversation: a terminal on this computer ("token"), the website
+ * ("cookie"), or the connector of the computer whose folder it is ("device").
+ */
+function handleClientMessage(live: LiveSession, listener: { send: (m: ServerMessage) => unknown }, msg: ClientMessage, via: "token" | "cookie" | "device") {
+  if (msg.type === "remote_control") {
+    if (via !== "token") return listener.send({ type: "error", message: "Remote control is started from the terminal on this computer (athena rc)." });
+    return live.remoteControl(listener, !!msg.on);
+  }
+  // The website drives only conversations started there or under remote control; otherwise it watches.
+  if (via === "cookie" && !live.webMayDrive && ["prompt", "answer", "plan_answer", "stop", "mode"].includes(msg.type)) {
+    return listener.send({
+      type: "error",
+      message:
+        live.control === "ended"
+          ? live.agent.session.workspace.startsWith("remote:")
+            ? "That computer's connection closed, so Athena no longer has access to its folder. Run athena-connect there again to start a new conversation."
+            : "Remote control ended when its terminal closed. Continue it there with athena -c."
+          : "This conversation is running in a terminal. Start it with athena rc (or type /rc there) to drive it from here.",
+    });
+  }
+  switch (msg.type) {
+    case "prompt":
+      if (live.busy) return listener.send({ type: "error", message: "A turn is already running in this session." });
+      void live.prompt(String(msg.text ?? ""), Array.isArray(msg.images) ? msg.images : []);
+      return;
+    case "answer":
+      if (!live.answer(msg.id, !!msg.allow)) listener.send({ type: "error", message: "That question was already answered." });
+      return;
+    case "plan_answer":
+      if (!live.answer(msg.id, { approved: !!msg.approved, feedback: msg.feedback || undefined })) {
+        listener.send({ type: "error", message: "That question was already answered." });
+      }
+      return;
+    case "stop":
+      return live.stop();
+    case "mode":
+      if (!PERMISSION_MODES.includes(msg.mode)) return listener.send({ type: "error", message: "Unknown mode." });
+      return live.setMode(msg.mode);
+    default:
+      listener.send({ type: "error", message: "Unknown message type." });
+  }
 }
