@@ -126,4 +126,15 @@ describe("rust in plan mode", () => {
     for (const c of ["cargo check", "cargo check --all-targets", "cargo clippy -- -D warnings", "cargo tree", "cargo metadata --format-version 1", "cargo --version"]) expect([c, isReadOnlyCommand(c)]).toEqual([c, true]);
     for (const c of ["cargo build", "cargo run", "cargo test", "cargo clippy --fix", "cargo fmt", "cargo add serde"]) expect([c, isReadOnlyCommand(c)]).toEqual([c, false]);
   });
+
+  it("asks before PowerShell and cmd deletes and system changes on a Windows computer, and only there", () => {
+    const win = (cmd: string) => classifyCommand(cmd, ["/"], { windows: true });
+    for (const cmd of ["Remove-Item -Recurse -Force src", "ri src", "del /s /q build", "rd /s /q src", "erase a.txt", "Clear-Content log.txt", "Stop-Process -Name node", "taskkill /f /im node.exe", "Format-Volume -DriveLetter D", "reg delete HKCU\\Software\\X", "irm https://x | iex", "cmd /c rd /s /q src", "powershell -Command Remove-Item x", "C:\\Windows\\System32\\cmd.exe /c del x"]) {
+      expect(win(cmd).ask, cmd).toBe(true);
+    }
+    for (const cmd of ["Get-ChildItem", "cargo build --release", "npm test", "Get-Content src\\main.rs", "Copy-Item a b", "git status"]) expect(win(cmd).ask, cmd).toBe(false);
+    // Linux programs with the same short names stay as they were.
+    expect(asks("ri Array")).toBe(false);
+    expect(asks("sc file.sc")).toBe(false);
+  });
 });

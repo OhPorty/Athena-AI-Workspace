@@ -19,6 +19,16 @@ const SYSTEM_CMDS = new Set([
   "shutdown", "reboot", "poweroff", "halt", "init", "systemctl", "service", "crontab",
   "useradd", "userdel", "usermod", "passwd", "chpasswd", "visudo", "iptables", "ufw",
 ]);
+// Windows (PowerShell and cmd), for folders on Windows computers. Names there ignore case.
+const WIN_DELETE = new Set(["remove-item", "ri", "del", "erase", "rd", "clear-content", "clc", "clear-recyclebin"]);
+const WIN_SYSTEM = new Set([
+  "format", "format-volume", "clear-disk", "initialize-disk", "remove-partition", "diskpart", "bcdedit", "reg", "regedit", "schtasks", "netsh", "sc",
+  "set-executionpolicy", "stop-computer", "restart-computer", "new-service", "set-service", "remove-service", "new-localuser", "remove-localuser", "set-localuser", "add-localgroupmember",
+]);
+const WIN_KILL = new Set(["stop-process", "spps", "taskkill"]);
+const WIN_TEXT = new Set(["invoke-expression", "iex"]);
+const WIN_SHELLS = new Set(["powershell", "pwsh", "cmd"]);
+
 const PREFIX_CMDS = new Set(["env", "nohup", "nice", "time", "timeout", "xargs", "command", "exec", "stdbuf"]);
 
 /** Split a command line into simple commands at ; && || | & and newlines, and pull out $( ) and backtick bodies. */
@@ -63,14 +73,19 @@ export function words(simple: string): string[] {
 }
 
 function baseName(word: string): string {
-  return path.basename(word);
+  return path.basename(word.replace(/\\/g, "/"));
+}
+
+/** A Windows command's name as it's matched: lower case, without .exe. */
+function winName(name: string): string {
+  return name.toLowerCase().replace(/\.(exe|cmd|bat|com)$/, "");
 }
 
 /**
  * `roots` are the folders the model may write to freely: the workspace first
  * (relative paths resolve against it), then e.g. its scratch folder.
  */
-export function classifyCommand(command: string, roots: string | string[]): CommandVerdict {
+export function classifyCommand(command: string, roots: string | string[], opts: { windows?: boolean } = {}): CommandVerdict {
   const all = Array.isArray(roots) ? roots : [roots];
   const cwd = all[0]!;
   const reasons = new Set<string>();
@@ -114,6 +129,13 @@ export function classifyCommand(command: string, roots: string | string[]): Comm
       reasons.add(`writes outside the workspace (${name})`);
     }
     if (name === "kill" || name === "killall" || name === "pkill") reasons.add("stops running processes");
+    const win = opts.windows ? winName(name) : "";
+    if (WIN_DELETE.has(win) || (win === "rmdir" && !DELETE_CMDS.has(name))) reasons.add("deletes files");
+    if (WIN_SYSTEM.has(win)) reasons.add(`changes the system (${name})`);
+    if (WIN_KILL.has(win)) reasons.add("stops running processes");
+    if (WIN_TEXT.has(win) || (WIN_SHELLS.has(win) && args.some((a) => /^([-/](c|command|encodedcommand|e|ec|k))$/i.test(a)))) {
+      reasons.add("runs a command built from text, which can't be checked first");
+    }
     const install = installOutsideProject(name, args, w[0]!, all);
     if (install) reasons.add(install);
     if (name === "gh" && ghKind(args) === "outward") reasons.add("posts to GitHub or changes something there");

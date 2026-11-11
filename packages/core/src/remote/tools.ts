@@ -190,7 +190,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
   /** Destructive commands still ask, even though they can't leave the folder. */
   async function allowed(command: string, ctx: ToolContext): Promise<string | undefined> {
     // Paths are the other computer's, and the sandbox already keeps commands in the folder: only the command's own risk is checked here.
-    const verdict = classifyCommand(command, ["/"]);
+    const verdict = classifyCommand(command, ["/"], { windows: host.info.os === "windows" });
     if (!verdict.ask) return undefined;
     const yes = await ctx.ask({ tool: "bash", summary: command, reason: `This command ${verdict.reasons.join("; ")}.` });
     return yes ? undefined : "The person declined this command. Ask them how they'd like to proceed, or find another way.";
