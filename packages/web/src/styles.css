@@ -660,3 +660,5 @@ code, pre { font-family: var(--mono); }
 @media (max-width: 700px) { .set-everyone { justify-content: space-between; } .set-everyone > .menu { width: 60%; } }
 .details-btn { margin-left: auto; flex: none; }
 .details-btn.on { background: var(--teal-soft); color: var(--teal); }
+.remote-link { display: grid; gap: 8px; justify-items: start; }
+.small-qr { width: 150px; height: 150px; }

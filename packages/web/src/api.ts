@@ -42,6 +42,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export interface Me {
   account: { username: string; role: string };
   via: "cookie" | "token";
+  /** The address Athena is reached at from other devices (remote access), when set. */
+  publicOrigin?: string;
 }
 
 export interface Folder {

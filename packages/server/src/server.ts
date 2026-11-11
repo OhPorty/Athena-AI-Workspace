@@ -172,7 +172,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       const who = identify(req, url);
       if (url.pathname === "/api/me") {
         if (!who) return send(401, { error: "Not logged in.", setupNeeded: !accounts.owner() });
-        return send(200, { account: who.account ?? { username: os.userInfo().username, role: "owner" }, via: who.via });
+        return send(200, { account: who.account ?? { username: os.userInfo().username, role: "owner" }, via: who.via, publicOrigin: opts.config.server?.publicOrigin });
       }
       if (!who) return send(401, { error: "Log in first (or use the token in ~/.athena/server-token)." });
       if (who.via === "cookie" && req.method !== "GET" && req.headers["x-athena-csrf"] !== "1") {

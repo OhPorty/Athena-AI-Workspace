@@ -224,7 +224,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
           ) : page === "memory" ? (
             <MemoryPage recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 12)} />
           ) : current ? (
-            <Session key={current} id={current} models={models.models ?? []} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} />
+            <Session key={current} id={current} models={models.models ?? []} detailsOpen={detailsOpen} onCloseDetails={() => setDetailsOpen(false)} onChanged={refresh} remoteOrigin={me.publicOrigin} />
           ) : (
             <main className="card chat">
               <div className="empty">
@@ -315,7 +315,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   );
 }
 
-function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: string; models: string[]; detailsOpen: boolean; onCloseDetails: () => void; onChanged: () => void }) {
+function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOrigin }: { id: string; models: string[]; detailsOpen: boolean; onCloseDetails: () => void; onChanged: () => void; remoteOrigin?: string }) {
   const [detail, setDetail] = useState<SessionDetail>();
   const [settings, setSettings] = useState<ComposerSettings>();
   const [pendingSettings, setPendingSettings] = useState(false);
@@ -522,6 +522,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged }: { id: s
         <>
           <div className="scrim narrow-only" onClick={onCloseDetails} />
           <aside className="card details" aria-label="Details">
+            {remoteOrigin && <RemoteLink url={`${remoteOrigin.replace(/\/$/, "")}/s/${id}`} />}
             {detail && (
               <section className="section">
                 <h3>Session</h3>
@@ -667,5 +668,32 @@ function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose:
         </div>
       </div>
     </div>
+  );
+}
+
+/** This conversation's address on other devices, with a QR code for a phone. */
+function RemoteLink({ url }: { url: string }) {
+  const [qr, setQr] = useState("");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    void import("qrcode").then((q) => q.default.toString(url, { type: "svg", margin: 1 })).then(setQr, () => undefined);
+  }, [url]);
+  return (
+    <section className="section remote-link">
+      <h3>Open on another device</h3>
+      {qr && <div className="qr small-qr" dangerouslySetInnerHTML={{ __html: qr }} />}
+      <code className="secret">{url}</code>
+      <button
+        className="btn small"
+        onClick={() =>
+          navigator.clipboard?.writeText(url).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          })
+        }
+      >
+        {copied ? "Copied" : "Copy link"}
+      </button>
+    </section>
   );
 }

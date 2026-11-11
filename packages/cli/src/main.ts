@@ -20,6 +20,7 @@ const HELP = `Usage: athena [options] [prompt]
        athena serve                Start the Athena server in the background (a login service by default)
        athena serve --foreground   Run it in this terminal instead
        athena status               Is the server running, where, and how
+       athena remote [on|off]      Reach Athena from your phone anywhere, privately (Tailscale)
        athena stop                 Stop the server
        athena config [key] [value] Read or change settings (same as the web settings page)
        athena account setup        Create the account for the web app (password + authenticator)
@@ -99,6 +100,9 @@ async function status() {
   line("Started by", svc?.active ? "the systemd service" : h ? "hand (background or terminal)" : "-");
   line("At login", svc ? (svc.installed && svc.enabled ? `yes (${UNIT_PATH})` : config.server?.startAtLogin === false ? "no (server.startAtLogin is off)" : "not set up yet: run athena serve") : "needs systemd");
   if (svc) line("Logged out", svc.linger ? "keeps running" : "stops (linger is off)");
+  const { remoteState } = await import("./remote.ts");
+  const remote = await remoteState(port);
+  line("Remote", remote.url ? `${remote.url} (Tailscale)` : remote.installed ? "off (athena remote on)" : "off (Tailscale isn't installed: athena remote)");
   line("Log", SERVER_LOG);
 }
 
@@ -136,6 +140,22 @@ async function main() {
     return accountCommand(process.argv.slice(3));
   }
   if (process.argv[2] === "status") return status();
+  if (process.argv[2] === "remote") {
+    const { remoteCommand } = await import("./remote.ts");
+    const { DEFAULT_PORT } = await import("@athena/server");
+    const cfg = await loadConfig();
+    process.exitCode = await remoteCommand(process.argv.slice(3), cfg.server?.port ?? DEFAULT_PORT, (t) => console.log(t));
+    if (process.argv[3] === "on" || process.argv[3] === "off") {
+      // The server reads the address it's reached at from config: restart it if it's running.
+      const { health, stopServer, startServerInBackground } = await import("./connect.ts");
+      if (await health(cfg.server?.port ?? DEFAULT_PORT)) {
+        await stopServer(cfg.server?.port);
+        await new Promise((r) => setTimeout(r, 1500));
+        await startServerInBackground(cfg.server?.port);
+      }
+    }
+    return;
+  }
   if (process.argv[2] === "config") {
     const { configCommand } = await import("./config-command.ts");
     const client = await ensureServer((await loadConfig()).server?.port);

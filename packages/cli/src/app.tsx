@@ -39,7 +39,7 @@ const HELP = [
   "Shift+Tab cycles the permission mode · Esc stops a turn · Ctrl+O shows thinking · Ctrl+C twice quits",
   "/model [name]  /think [off|low|medium|high|default]  /ctx [size, e.g. 64k]",
   "/image <file> [message] attaches a picture (paste a path or drag the file in)",
-  "/config [key] [value] changes settings · /settings shows the settings page link",
+  "/config [key] [value] changes settings · /settings shows the settings page link · /remote shows this conversation's link for your phone",
   "/mode [name]  /undo  /clear  /help  /exit",
 ];
 
@@ -244,6 +244,14 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
     [client, onMessage, add],
   );
 
+  // Like a remote session: when Athena can be reached from elsewhere, say where to open this conversation.
+  useEffect(() => {
+    void import("./remote.ts").then(async ({ sessionLink }) => {
+      const link = await sessionLink(session.id);
+      if (link) add({ kind: "info", text: `On your phone: ${link}  (/remote for a QR code)`, tone: "dim" });
+    });
+  }, [session.id]);
+
   useEffect(() => {
     void connect(initial.id).then(() => {
       if (initialPrompt) send(initialPrompt);
@@ -283,6 +291,17 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
       case "/config": {
         const r = await configCommand(client, rest.join(" "));
         add({ kind: "info", text: r.text, tone: r.tone });
+        return true;
+      }
+      case "/remote": {
+        const { sessionLink } = await import("./remote.ts");
+        const link = await sessionLink(session.id);
+        if (!link) {
+          add({ kind: "info", text: "Athena isn't reachable from other devices yet. Run `athena remote` in a terminal to set it up (Tailscale).", tone: "dim" });
+          return true;
+        }
+        const QRCode = (await import("qrcode")).default;
+        add({ kind: "info", text: `Open this conversation on another device:\n${link}\n${await QRCode.toString(link, { type: "terminal", small: true })}`, tone: "dim" });
         return true;
       }
       case "/settings": {
