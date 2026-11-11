@@ -81,6 +81,8 @@ describe.skipIf(!have)("real language servers", () => {
     writeFileSync(path.join(cwd, "main.rs"), "fn main() {}\n");
     const asks: string[] = [];
     const ctx = { ...ctxFor(cwd), ask: async (q: { summary: string }) => (asks.push(q.summary), false) };
+    // Whatever is installed here, this server is missing.
+    ctx.lsp!.specs.find((s) => s.id === "rust")!.commands = [["/nonexistent/rust-analyzer"]];
     const r = await makeCodeTool().run({ action: "outline", path: "main.rs" }, ctx);
     expect(r.isError).toBe(true);
     expect(r.content).toMatch(/Rust/);
