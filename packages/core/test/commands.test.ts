@@ -119,3 +119,11 @@ describe("rust", () => {
     for (const c of ["cargo install ripgrep", "rustup component add clippy", "rustup toolchain install nightly", "rustup update", "rustup self uninstall", "rustup target add wasm32-unknown-unknown"]) expect([c, classifyCommand(c, "/w").ask]).toEqual([c, true]);
   });
 });
+
+describe("rust in plan mode", () => {
+  it("cargo check, clippy (without --fix), tree and metadata only look", async () => {
+    const { isReadOnlyCommand } = await import("../src/permissions/modes.ts");
+    for (const c of ["cargo check", "cargo check --all-targets", "cargo clippy -- -D warnings", "cargo tree", "cargo metadata --format-version 1", "cargo --version"]) expect([c, isReadOnlyCommand(c)]).toEqual([c, true]);
+    for (const c of ["cargo build", "cargo run", "cargo test", "cargo clippy --fix", "cargo fmt", "cargo add serde"]) expect([c, isReadOnlyCommand(c)]).toEqual([c, false]);
+  });
+});

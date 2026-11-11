@@ -43,6 +43,12 @@ export function isReadOnlyCommand(command: string): boolean {
       return true;
     }
     if (name === "gh") return ghKind(w.slice(1)) === "read";
+    // Checking Rust code only builds into target/; it never changes the source.
+    if (name === "cargo") {
+      const sub = w.slice(1).find((a) => !a.startsWith("-") && !a.startsWith("+"));
+      if (sub === "clippy") return !w.some((a) => a === "--fix" || a.startsWith("--fix="));
+      return ["check", "tree", "metadata", "version", "--version", "-V"].includes(sub ?? w[1] ?? "");
+    }
     if (name === "find") return !w.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$/.test(a));
     if (name === "sort") return !w.some((a) => /^-o|^--output/.test(a));
     return READ_ONLY.has(name);
