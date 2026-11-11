@@ -133,3 +133,28 @@ describe("Gemini", () => {
     expect(sent.systemInstruction).toEqual({ parts: [{ text: "sys" }] });
   });
 });
+
+describe("embeddings on every engine that serves them", () => {
+  it("Ollama, OpenAI-compatible (llama.cpp, LM Studio, vLLM) and Gemini", async () => {
+    const { OllamaProvider, OpenAICompatProvider, GeminiProvider } = await import("../src/providers/index.ts");
+    const { vi } = await import("vitest");
+    const calls: { url: string; body: any }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body));
+        calls.push({ url, body });
+        if (url.endsWith("/api/embed")) return Response.json({ embeddings: [[1, 0], [0, 1]] });
+        if (url.endsWith("/embeddings")) return Response.json({ data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] });
+        if (url.includes(":batchEmbedContents")) return Response.json({ embeddings: [{ values: [1, 0] }, { values: [0, 1] }] });
+        return new Response("", { status: 404 });
+      }),
+    );
+    expect(await new OllamaProvider().embed("embeddinggemma", ["a", "b"])).toEqual([[1, 0], [0, 1]]);
+    expect(await new OpenAICompatProvider({ baseUrl: "http://box:8080/v1" }).embed("nomic", ["a", "b"])).toEqual([[1, 0], [0, 1]]); // back in input order
+    expect(await new GeminiProvider({ apiKey: "k" }).embed("text-embedding-004", ["a", "b"])).toEqual([[1, 0], [0, 1]]);
+    expect(calls.map((c) => c.url)).toEqual(["http://localhost:11434/api/embed", "http://box:8080/v1/embeddings", "https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:batchEmbedContents"]);
+    expect(calls[1]!.body).toEqual({ model: "nomic", input: ["a", "b"] });
+    vi.unstubAllGlobals();
+  });
+});

@@ -73,12 +73,14 @@ describe("browser logins", () => {
   it("logs in with password + code, and a code can't be reused", async () => {
     const { server, login, secret } = await setup();
     expect((await fetch(`${server.url}/api/me`)).status).toBe(401);
-    const res = await login();
+    // The same code string both times: computing it again could land in the next 30-second window.
+    const code = totpCode(secret);
+    const res = await login(code);
     expect(res.status).toBe(200);
     expect(res.headers.get("set-cookie")).toMatch(/HttpOnly; SameSite=Strict/);
     const me = await fetch(`${server.url}/api/me`, { headers: { cookie: cookieOf(res) } });
     expect(await me.json()).toMatchObject({ account: { username: "ada", role: "owner" }, via: "cookie" });
-    expect((await login(totpCode(secret))).status).toBe(401); // same code again
+    expect((await login(code)).status).toBe(401); // same code again
   });
 
   it("refuses wrong passwords and codes, then locks out after repeated failures", async () => {

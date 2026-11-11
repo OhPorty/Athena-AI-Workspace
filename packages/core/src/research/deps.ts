@@ -1,14 +1,20 @@
 // What research needs from the outside world: the research model, web search,
-// page reading, and (when the local Ollama has them) an embedding model for
-// relevance and System 1, a small decision model, for the yes/no checks.
+// page reading, an embedding model for relevance when one is available (on any
+// engine that serves embeddings), and System 1, a small decision model on
+// Ollama, for the yes/no checks when it's there.
 
 import type { AthenaConfig } from "../config.ts";
+import { createProvider, resolveModel } from "../providers/index.ts";
 import type { Provider } from "../providers/types.ts";
 import { fetchPage } from "../tools/web.ts";
 import type { Decision, ResearchDeps, ResearchRun } from "./pipeline.ts";
 
 export interface ResearchSettings {
-  /** Embedding model on the local Ollama (default embeddinggemma). Without it, word overlap is used. */
+  /**
+   * Embedding model, named like any model: "ollama:embeddinggemma" (the default when an Ollama is configured),
+   * "llamacpp:nomic-embed-text" (an OpenAI-compatible engine serving /v1/embeddings), "gemini:text-embedding-004".
+   * Without one, word overlap is used.
+   */
   embedModel?: string;
   /** The decision model on the local Ollama (default tev1:0.8b). Without it, the research model judges. */
   system1Model?: string;
@@ -33,6 +39,19 @@ async function available(key: string, probe: () => Promise<boolean>): Promise<bo
   return ok;
 }
 
+/** The engine and model for embeddings, if that engine can embed. */
+function embeddingEngine(config: AthenaConfig, spec: string): { provider: Provider; model: string } | undefined {
+  const { providerName, model } = resolveModel(spec, config.providers);
+  const cfg = config.providers[providerName];
+  if (!cfg) return undefined;
+  try {
+    const provider = createProvider(providerName, cfg);
+    return provider.embed ? { provider, model } : undefined;
+  } catch {
+    return undefined; // e.g. a hosted engine without its API key
+  }
+}
+
 export async function researchDeps(opts: {
   config: AthenaConfig;
   provider: Provider;
@@ -45,7 +64,7 @@ export async function researchDeps(opts: {
   const settings: ResearchSettings = (config as AthenaConfig & { research?: ResearchSettings }).research ?? {};
   const searchUrl = config.search?.url?.replace(/\/$/, "");
   const base = ollamaBase(config);
-  const embedModel = settings.embedModel ?? "embeddinggemma";
+  const embedSpec = settings.embedModel ?? (base ? "ollama:embeddinggemma" : undefined);
   const system1Model = settings.system1Model ?? "tev1:0.8b";
 
   const deps: ResearchDeps = {
@@ -80,12 +99,11 @@ export async function researchDeps(opts: {
     },
   };
 
-  if (base && (await available(`embed:${base}:${embedModel}`, async () => (await fetch(`${base}/api/embed`, { method: "POST", body: JSON.stringify({ model: embedModel, input: ["probe"] }), signal: AbortSignal.timeout(60_000) })).ok))) {
+  const embedder = embedSpec ? embeddingEngine(config, embedSpec) : undefined;
+  if (embedder && (await available(`embed:${embedSpec}`, async () => (await embedder.provider.embed!(embedder.model, ["probe"], AbortSignal.timeout(60_000))).length === 1))) {
     deps.embed = async (texts) => {
       if (!texts.length) return [];
-      const res = await fetch(`${base}/api/embed`, { method: "POST", body: JSON.stringify({ model: embedModel, input: texts.map((t) => t.slice(0, 6000)) }), signal });
-      if (!res.ok) throw new Error(`Embedding failed: ${res.status}`);
-      const vectors = ((await res.json()) as { embeddings: number[][] }).embeddings;
+      const vectors = await embedder.provider.embed!(embedder.model, texts.map((t) => t.slice(0, 6000)), signal);
       return vectors.map((v) => {
         const len = Math.hypot(...v) || 1;
         return v.map((x) => x / len);

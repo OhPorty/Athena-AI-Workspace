@@ -551,8 +551,8 @@ function Behaviour({ s, models, save }: { s: Settings; models: string[]; save: (
       <Row label="Research checker" hint="Small decision model on the local Ollama">
         <ModelPick id="s-s1" value={c.research?.system1Model} models={models.filter((m) => m.startsWith("ollama:")).map((m) => m.slice(7))} emptyLabel="tev1:0.8b (default)" onChange={(v) => save({ research: { system1Model: v } })} />
       </Row>
-      <Row label="Research embeddings" hint="Embedding model on the local Ollama">
-        <ModelPick id="s-emb" value={c.research?.embedModel} models={models.filter((m) => m.startsWith("ollama:")).map((m) => m.slice(7))} emptyLabel="embeddinggemma (default)" onChange={(v) => save({ research: { embedModel: v } })} />
+      <Row label="Research embeddings" hint="An embedding model on any engine that serves them (Ollama, llama.cpp, LM Studio, vLLM, Gemini). Without one, research matches words instead.">
+        <ModelPick id="s-emb" value={c.research?.embedModel} models={models} emptyLabel="ollama:embeddinggemma (default)" onChange={(v) => save({ research: { embedModel: v } })} />
       </Row>
     </>
   );

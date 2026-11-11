@@ -91,6 +91,8 @@ export interface Provider {
   listModels(): Promise<ModelInfo[]>;
   /** Facts about one model, when the engine can report them. */
   describe?(model: string): Promise<ModelInfo>;
+  /** Embedding vectors for texts, when the engine serves embedding models. */
+  embed?(model: string, texts: string[], signal?: AbortSignal): Promise<number[][]>;
 }
 
 export class ProviderError extends Error {

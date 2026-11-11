@@ -4,6 +4,7 @@
 
 import { getJson, lines, postJson, postStream } from "./http.ts";
 import type { ChatRequest, Message, ModelInfo, Provider, StreamEvent, ToolCall } from "./types.ts";
+import { ProviderError } from "./types.ts";
 import { newCallId } from "./types.ts";
 
 export interface OllamaOptions {
@@ -154,6 +155,13 @@ export class OllamaProvider implements Provider {
     } catch {
       return { id: model };
     }
+  }
+
+  async embed(model: string, texts: string[], signal?: AbortSignal): Promise<number[][]> {
+    if (!texts.length) return [];
+    const res = await fetch(`${this.baseUrl}/api/embed`, { method: "POST", body: JSON.stringify({ model, input: texts }), signal: signal ?? AbortSignal.timeout(120_000) });
+    if (!res.ok) throw new ProviderError(`ollama: embedding with ${model} failed (${res.status})`, res.status);
+    return ((await res.json()) as { embeddings: number[][] }).embeddings;
   }
 }
 

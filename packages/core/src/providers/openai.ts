@@ -3,6 +3,7 @@
 
 import { getJson, sseData, postStream } from "./http.ts";
 import type { ChatRequest, Message, ModelInfo, Provider, StopReason, StreamEvent } from "./types.ts";
+import { ProviderError } from "./types.ts";
 import { newCallId, parseArgs } from "./types.ts";
 
 export interface OpenAICompatOptions {
@@ -105,6 +106,20 @@ export class OpenAICompatProvider implements Provider {
       contextWindow: m.meta?.n_ctx ?? m.context_length ?? m.meta?.n_ctx_train,
       parameterCount: m.meta?.n_params,
     }));
+  }
+
+  /** /v1/embeddings: llama.cpp (--embedding), LM Studio, vLLM, OpenAI and others serve it. */
+  async embed(model: string, texts: string[], signal?: AbortSignal): Promise<number[][]> {
+    if (!texts.length) return [];
+    const res = await fetch(`${this.baseUrl}/embeddings`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...this.headers },
+      body: JSON.stringify({ model, input: texts }),
+      signal: signal ?? AbortSignal.timeout(120_000),
+    });
+    if (!res.ok) throw new ProviderError(`${this.id}: embedding with ${model} failed (${res.status})`, res.status);
+    const data = ((await res.json()) as { data: { index?: number; embedding: number[] }[] }).data;
+    return [...data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((d) => d.embedding);
   }
 }
 

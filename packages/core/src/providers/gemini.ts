@@ -69,6 +69,19 @@ export class GeminiProvider implements Provider {
     const res = await getJson<{ models: { name: string; inputTokenLimit?: number }[] }>(`${this.baseUrl}/models`, { "x-goog-api-key": this.apiKey });
     return res.models.map((m) => ({ id: m.name.replace(/^models\//, ""), contextWindow: m.inputTokenLimit }));
   }
+
+  async embed(model: string, texts: string[], signal?: AbortSignal): Promise<number[][]> {
+    if (!texts.length) return [];
+    const name = model.startsWith("models/") ? model : `models/${model}`;
+    const res = await fetch(`${this.baseUrl}/${name}:batchEmbedContents`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": this.apiKey },
+      body: JSON.stringify({ requests: texts.map((text) => ({ model: name, content: { parts: [{ text }] } })) }),
+      signal: signal ?? AbortSignal.timeout(120_000),
+    });
+    if (!res.ok) throw new Error(`gemini: embedding with ${model} failed (${res.status})`);
+    return ((await res.json()) as { embeddings: { values: number[] }[] }).embeddings.map((e) => e.values);
+  }
 }
 
 function toGeminiContents(messages: Message[]): { role: "user" | "model"; parts: Part[] }[] {
