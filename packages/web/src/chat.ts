@@ -116,7 +116,7 @@ export type Action =
   | { type: "reset"; blocks: Block[]; busy: boolean }
   | { type: "user"; text: string; images?: Shown[] }
   | { type: "event"; event: AgentEvent }
-  | { type: "turn_start" }
+  | { type: "turn_start"; text?: string; images?: { ref?: string; name?: string }[] }
   | { type: "note"; text: string; tone?: "error" | "dim" }
   | { type: "plan"; steps: PlanStep[] }
   | { type: "helper"; description: string; kind: string; event: AgentEvent }
@@ -154,8 +154,14 @@ export function reduce(s: LiveState, a: Action): LiveState {
       return { ...s, blocks: a.blocks, busy: a.busy, plan: [], helper: undefined };
     case "user":
       return { ...s, blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text, ...(a.images?.length ? { images: a.images } : {}) }] };
-    case "turn_start":
-      return { ...s, busy: true, plan: [] };
+    case "turn_start": {
+      // A message sent from somewhere else (the terminal, another browser) shows here too.
+      const last = s.blocks.at(-1);
+      const fromHere = last?.k === "user" && last.text === a.text;
+      if (a.text === undefined || fromHere) return { ...s, busy: true, plan: [] };
+      const images = a.images?.filter((im) => im.ref).map((im) => ({ src: `/api/blobs/${im.ref}`, name: im.name }));
+      return { ...s, busy: true, plan: [], blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text, ...(images?.length ? { images } : {}) }] };
+    }
     case "note":
       return { ...s, blocks: [...closeLive(s.blocks), { k: "note", id: uid(), text: a.text, tone: a.tone }] };
     case "plan":

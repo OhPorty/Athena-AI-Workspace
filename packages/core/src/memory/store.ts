@@ -51,7 +51,15 @@ export interface SessionInfo {
   /** The account that owns it (none for sessions from before accounts existed). */
   accountId?: string;
   settings?: SessionSettings;
+  /**
+   * Who can drive it: "web" (started on the website), "terminal" (started in a terminal; the website watches),
+   * "remote" (a terminal ran athena rc: the website can drive it too), "ended" (that terminal closed).
+   * Missing on older sessions, which count as "web".
+   */
+  control?: SessionControl;
 }
+
+export type SessionControl = "web" | "terminal" | "remote" | "ended";
 
 export interface SessionSettings {
   thinking?: "off" | "low" | "medium" | "high";
@@ -118,6 +126,7 @@ export class MemoryStore {
     if (!cols.includes("mode")) this.db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT");
     if (!cols.includes("account_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN account_id TEXT");
     if (!cols.includes("settings")) this.db.exec("ALTER TABLE sessions ADD COLUMN settings TEXT");
+    if (!cols.includes("control")) this.db.exec("ALTER TABLE sessions ADD COLUMN control TEXT");
     const msgCols = (this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name);
     if (!msgCols.includes("images")) this.db.exec("ALTER TABLE messages ADD COLUMN images TEXT");
     this.db.exec(`
@@ -149,6 +158,10 @@ export class MemoryStore {
   /** Per-conversation settings (thinking level, context window) and the model in use. */
   setSettings(sessionId: string, model: string, settings: SessionSettings) {
     this.db.prepare("UPDATE sessions SET model = ?, settings = ? WHERE id = ?").run(model, JSON.stringify(settings), sessionId);
+  }
+
+  setControl(sessionId: string, control: SessionControl) {
+    this.db.prepare("UPDATE sessions SET control = ? WHERE id = ?").run(control, sessionId);
   }
 
   setMode(sessionId: string, mode: string) {
@@ -272,7 +285,7 @@ export class MemoryStore {
 function toSession(r: Record<string, any>): SessionInfo {
   return {
     id: r.id, workspace: r.workspace, workspaceHash: r.workspace_hash, model: r.model,
-    createdAt: r.created_at, lastActive: r.last_active, title: r.title ?? undefined, mode: r.mode ?? undefined, accountId: r.account_id ?? undefined,
+    createdAt: r.created_at, lastActive: r.last_active, title: r.title ?? undefined, mode: r.mode ?? undefined, accountId: r.account_id ?? undefined, control: r.control ?? undefined,
     settings: r.settings ? (JSON.parse(r.settings) as SessionSettings) : undefined,
   };
 }

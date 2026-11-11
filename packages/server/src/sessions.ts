@@ -12,6 +12,7 @@ import {
   IMAGE_TYPES,
   type ImagePart,
   type RunOptions,
+  type SessionControl,
   type Tool,
   openStore,
   storePath,
@@ -102,8 +103,58 @@ export class LiveSession {
     const s = this.agent.session;
     return {
       id: s.id, workspace: s.workspace, model: s.model, mode: this.agent.agent.mode, title: s.title,
-      createdAt: s.createdAt, lastActive: s.lastActive, busy: this.busy,
+      createdAt: s.createdAt, lastActive: s.lastActive, busy: this.busy, control: s.control ?? "web",
     };
+  }
+
+  // --- remote control ---------------------------------------------------
+  // A terminal that runs athena rc (or /rc) makes the conversation drivable
+  // from the website. Its connection holds that open: when the terminal
+  // closes, remote control ends (after a short grace, in case it's only
+  // reconnecting), and the website can only watch again.
+
+  /** Where its control state is saved (set by the manager). */
+  store?: { setControl(id: string, control: SessionControl): void };
+  private remoteHolders = new Set<object>();
+  private endTimer?: NodeJS.Timeout;
+  static END_GRACE_MS = 10_000;
+
+  get control(): SessionControl {
+    return this.agent.session.control ?? "web";
+  }
+
+  setControl(control: SessionControl) {
+    if (this.agent.session.control === control) return;
+    this.agent.session.control = control;
+    this.store?.setControl(this.id, control);
+    this.broadcast({ type: "control", control });
+  }
+
+  /** A terminal connection starts (on) or stops (off) remote control. */
+  remoteControl(holder: object, on: boolean) {
+    if (on) {
+      this.remoteHolders.add(holder);
+      clearTimeout(this.endTimer);
+      this.setControl("remote");
+    } else {
+      this.remoteHolders.delete(holder);
+      if (!this.remoteHolders.size) this.setControl("terminal");
+    }
+  }
+
+  /** A connection closed: if it held remote control and nothing else does, end it soon. */
+  disconnected(holder: object) {
+    if (!this.remoteHolders.delete(holder) || this.remoteHolders.size) return;
+    clearTimeout(this.endTimer);
+    this.endTimer = setTimeout(() => {
+      if (!this.remoteHolders.size && this.control === "remote") this.setControl("ended");
+    }, LiveSession.END_GRACE_MS);
+    this.endTimer.unref();
+  }
+
+  /** Whether the website may drive it (rather than only watch). */
+  get webMayDrive(): boolean {
+    return this.control === "web" || this.control === "remote";
   }
 
   detail(): SessionDetail {
@@ -287,13 +338,22 @@ export class SessionManager {
     if (resume && this.live.has(resume)) {
       const l = this.live.get(resume)!;
       if (body.mode) l.setMode(body.mode);
+      this.claim(l, body, viewer);
       return l;
     }
     const mine = this.opts.personal?.(viewer.accountId) ?? {};
     let model = body.model ?? mine.defaultModel ?? this.opts.config.defaultModel;
     if (resume) model = body.model ?? this.store.getSession(resume)?.model ?? model;
     if (!model) throw new HttpError(400, 'No model given and no "defaultModel" in ~/.athena/config.json.');
-    return this.start({ model, cwd: workspace, resume, mode: body.mode ?? (resume ? undefined : mine.defaultMode), accountId: viewer.accountId });
+    const live = await this.start({ model, cwd: workspace, resume, mode: body.mode ?? (resume ? undefined : mine.defaultMode), accountId: viewer.accountId });
+    if (!resume) live.setControl(body.control && !viewer.accountId ? "terminal" : "web");
+    this.claim(live, body, viewer);
+    return live;
+  }
+
+  /** A terminal picking a conversation back up after its remote control ended takes it over again. */
+  private claim(live: LiveSession, body: CreateSessionBody, viewer: Viewer) {
+    if (body.control && !viewer.accountId && live.control === "ended") live.setControl("terminal");
   }
 
   setTitle(id: string, title: string) {
@@ -345,6 +405,7 @@ export class SessionManager {
     } catch (err) {
       throw new HttpError(400, (err as Error).message);
     }
+    live.store = this.store;
     this.live.set(live.id, live);
     return live;
   }
@@ -368,6 +429,6 @@ function stripNull(u: SettingsUpdate): Partial<{ model: string; thinking: Settin
 function summaryOf(s: SessionInfo): SessionSummary {
   return {
     id: s.id, workspace: s.workspace, model: s.model, mode: (s.mode as PermissionMode) ?? "ask", title: s.title,
-    createdAt: s.createdAt, lastActive: s.lastActive, busy: false,
+    createdAt: s.createdAt, lastActive: s.lastActive, busy: false, control: s.control ?? "web",
   };
 }

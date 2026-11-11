@@ -118,6 +118,23 @@ describe("terminal app", () => {
 });
 
 import { renderMarkdown } from "../src/markdown.ts";
+describe("athena rc", () => {
+  it("turns on remote control, shows the link, and /rc off hands the website back to watching", async () => {
+    const { client, session } = await setup([]);
+    const ui = render(<App client={client} session={session} resumed={false} remoteControl />);
+    await until(ui, "Remote control is on");
+    expect(all(ui)).toContain(`/s/${session.id}`);
+    await until(ui, "remote control");
+    for (let i = 0; i < 50 && (await client.getSession(session.id)).control !== "remote"; i++) await tick(40);
+    expect((await client.getSession(session.id)).control).toBe("remote");
+    for (const ch of "/rc off") ui.stdin.write(ch);
+    ui.stdin.write("\r");
+    await until(ui, "Remote control is off");
+    expect((await client.getSession(session.id)).control).toBe("terminal");
+    ui.unmount();
+  });
+});
+
 describe("markdown", () => {
   it("renders inline code and bullets inside lists", () => {
     const out = renderMarkdown("- run `npm test`\n- **bold** item", 80).replace(/\u001b\[[0-9;]*m/g, "");

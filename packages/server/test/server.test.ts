@@ -535,3 +535,64 @@ describe("settings", () => {
     expect(listed.skills.find((x: any) => x.name === "release")).toMatchObject({ scope: "user", enabled: true });
   });
 });
+
+describe("remote control", () => {
+  it("terminal conversations are watched from the website; athena rc lets it drive them until the terminal closes", async () => {
+    const { LiveSession } = await import("../src/sessions.ts");
+    LiveSession.END_GRACE_MS = 50;
+    const { server, client, workspace, dbPath } = await setup([end("Hi from the terminal."), end("Hi from the phone."), end("Back.")]);
+    const { Accounts, newTotpSecret, totpCode } = await import("../src/index.ts");
+    const secret = newTotpSecret();
+    await new Accounts(dbPath).create("me", "violet harbor lanterns drift", secret, "owner");
+    const r = await fetch(`${server.url}/api/login`, { method: "POST", headers: { "content-type": "application/json", "x-athena-csrf": "1" }, body: JSON.stringify({ username: "me", password: "violet harbor lanterns drift", code: totpCode(secret) }) });
+    const cookie = r.headers.get("set-cookie")!.split(";")[0]!;
+    const { WebSocket } = await import("ws");
+    const web = (id: string) =>
+      new Promise<{ msgs: ServerMessage[]; send: (m: unknown) => void; close: () => void }>((resolve) => {
+        const ws = new WebSocket(`${server.url.replace("http", "ws")}/api/sessions/${id}/stream`, { headers: { cookie, origin: server.url } });
+        const msgs: ServerMessage[] = [];
+        ws.on("message", (raw) => msgs.push(JSON.parse(String(raw))));
+        ws.on("open", () => resolve({ msgs, send: (m) => ws.send(JSON.stringify(m)), close: () => ws.close() }));
+      });
+    const until = async (pred: () => boolean) => {
+      for (let i = 0; i < 100 && !pred(); i++) await new Promise((res) => setTimeout(res, 20));
+      expect(pred()).toBe(true);
+    };
+
+    // An ordinary terminal conversation: the website watches, and can't send.
+    const s = await client.openSession({ workspace, control: "terminal" });
+    expect(s.control).toBe("terminal");
+    const term = inbox();
+    const stream = await client.connect(s.id, term.push);
+    const phone = await web(s.id);
+    stream.send({ type: "prompt", text: "hello from the terminal" });
+    await term.wait(turnEnd);
+    await until(() => phone.msgs.some((m) => m.type === "turn_start" && m.text === "hello from the terminal"));
+    phone.send({ type: "prompt", text: "can I?" });
+    await until(() => phone.msgs.some((m) => m.type === "error" && /running in a terminal/.test(m.message)));
+    expect((await fetch(`${server.url}/api/sessions/${s.id}`, { method: "PATCH", headers: { cookie, "x-athena-csrf": "1", "content-type": "application/json" }, body: JSON.stringify({ mode: "plan" }) })).status).toBe(409);
+
+    // athena rc / rc on: now the website can drive it, and the terminal sees what was sent.
+    stream.send({ type: "remote_control", on: true });
+    await until(() => phone.msgs.some((m) => m.type === "control" && m.control === "remote"));
+    phone.send({ type: "prompt", text: "hello from the phone" });
+    await term.wait((m) => m.type === "turn_start" && m.text === "hello from the phone");
+    await term.wait((m) => turnEnd(m) && term.msgs.filter(turnEnd).length === 2);
+    expect(((await (await fetch(`${server.url}/api/sessions`, { headers: { cookie } })).json()) as { sessions: any[] }).sessions[0].control).toBe("remote");
+
+    // The terminal closes: remote control ends, and the website can only watch.
+    stream.close();
+    await until(() => phone.msgs.some((m) => m.type === "control" && m.control === "ended"));
+    phone.send({ type: "prompt", text: "still there?" });
+    await until(() => phone.msgs.some((m) => m.type === "error" && /Remote control ended/.test(m.message)));
+
+    // athena -c in that folder takes it back.
+    const again = await client.openSession({ workspace, resume: s.id, control: "terminal" });
+    expect(again.control).toBe("terminal");
+    phone.close();
+
+    // Started on the website: always the website's.
+    const w = (await (await fetch(`${server.url}/api/sessions`, { method: "POST", headers: { cookie, "x-athena-csrf": "1", "content-type": "application/json" }, body: JSON.stringify({ workspace }) })).json()) as { control: string };
+    expect(w.control).toBe("web");
+  }, 20_000);
+});

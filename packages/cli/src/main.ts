@@ -19,8 +19,9 @@ import { theme } from "./theme.ts";
 const HELP = `Usage: athena [options] [prompt]
        athena serve                Start the Athena server in the background (a login service by default)
        athena serve --foreground   Run it in this terminal instead
+       athena rc [options]         Start a conversation here that you can also drive from your phone or the website
+                                   (remote control lasts while this terminal is open)
        athena status               Is the server running, where, and how
-       athena remote [on|off]      Reach Athena from your phone anywhere, privately (Tailscale)
        athena stop                 Stop the server
        athena config [key] [value] Read or change settings (same as the web settings page)
        athena account setup        Create the account for the web app (password + authenticator)
@@ -100,9 +101,7 @@ async function status() {
   line("Started by", svc?.active ? "the systemd service" : h ? "hand (background or terminal)" : "-");
   line("At login", svc ? (svc.installed && svc.enabled ? `yes (${UNIT_PATH})` : config.server?.startAtLogin === false ? "no (server.startAtLogin is off)" : "not set up yet: run athena serve") : "needs systemd");
   if (svc) line("Logged out", svc.linger ? "keeps running" : "stops (linger is off)");
-  const { remoteState } = await import("./remote.ts");
-  const remote = await remoteState(port);
-  line("Remote", remote.url ? `${remote.url} (Tailscale)` : remote.installed ? "off (athena remote on)" : "off (Tailscale isn't installed: athena remote)");
+  line("Website", config.server?.publicOrigin ?? "not set (server.publicOrigin): conversations open only on this network");
   line("Log", SERVER_LOG);
 }
 
@@ -140,22 +139,6 @@ async function main() {
     return accountCommand(process.argv.slice(3));
   }
   if (process.argv[2] === "status") return status();
-  if (process.argv[2] === "remote") {
-    const { remoteCommand } = await import("./remote.ts");
-    const { DEFAULT_PORT } = await import("@athena/server");
-    const cfg = await loadConfig();
-    process.exitCode = await remoteCommand(process.argv.slice(3), cfg.server?.port ?? DEFAULT_PORT, (t) => console.log(t));
-    if (process.argv[3] === "on" || process.argv[3] === "off") {
-      // The server reads the address it's reached at from config: restart it if it's running.
-      const { health, stopServer, startServerInBackground } = await import("./connect.ts");
-      if (await health(cfg.server?.port ?? DEFAULT_PORT)) {
-        await stopServer(cfg.server?.port);
-        await new Promise((r) => setTimeout(r, 1500));
-        await startServerInBackground(cfg.server?.port);
-      }
-    }
-    return;
-  }
   if (process.argv[2] === "config") {
     const { configCommand } = await import("./config-command.ts");
     const client = await ensureServer((await loadConfig()).server?.port);
@@ -170,7 +153,10 @@ async function main() {
     return;
   }
 
+  // athena rc: start a conversation here that can be driven from the website while this terminal is open.
+  const remoteControl = process.argv[2] === "rc" || process.argv[2] === "remote-control";
   const { values, positionals } = parseArgs({
+    args: process.argv.slice(remoteControl ? 3 : 2),
     allowPositionals: true,
     options: {
       model: { type: "string", short: "m" },
@@ -197,13 +183,17 @@ async function main() {
   }
   const workspace = path.resolve(values.cwd ?? process.cwd());
   const interactive = !values.print && process.stdin.isTTY && process.stdout.isTTY;
+  if (remoteControl && !interactive) {
+    err("athena rc keeps a conversation open in this terminal, so it needs an interactive terminal.");
+    process.exit(2);
+  }
 
   const client = await ensureServer(config.server?.port, () => {
     if (interactive) console.log(dim("Starting the Athena server…"));
   });
   let session: SessionDetail;
   try {
-    session = await client.openSession({ workspace, model, mode: values.mode as PermissionMode | undefined, resume });
+    session = await client.openSession({ workspace, model, mode: values.mode as PermissionMode | undefined, resume, control: "terminal" });
   } catch (e) {
     err((e as Error).message);
     err(`Server log: ${SERVER_LOG}`);
@@ -223,7 +213,7 @@ async function main() {
   const { render } = await import("ink");
   const React = await import("react");
   const { App } = await import("./app.tsx");
-  const app = render(React.createElement(App, { client, session, resumed: !!resume, initialPrompt: first || undefined }), { exitOnCtrlC: false });
+  const app = render(React.createElement(App, { client, session, resumed: !!resume, initialPrompt: first || undefined, remoteControl }), { exitOnCtrlC: false });
   await app.waitUntilExit();
   process.exit(0);
 }

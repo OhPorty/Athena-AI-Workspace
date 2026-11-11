@@ -2,7 +2,7 @@
 // app). HTTP for sessions and history; one WebSocket per session for the live
 // stream, since permission and plan questions go both ways mid-turn.
 
-import type { AgentEvent, ConversationSettings, ImagePart, Message, PermissionMode, PermissionRequest, PlanStep, ThinkingLevel } from "@athena/core";
+import type { AgentEvent, ConversationSettings, ImagePart, Message, SessionControl, PermissionMode, PermissionRequest, PlanStep, ThinkingLevel } from "@athena/core";
 
 export interface SessionSummary {
   id: string;
@@ -14,6 +14,8 @@ export interface SessionSummary {
   lastActive: number;
   /** True while a turn is running. */
   busy: boolean;
+  /** Who can drive it (see SessionControl). */
+  control: SessionControl;
 }
 
 /** An image sent with a prompt: base64 bytes. */
@@ -53,6 +55,8 @@ export interface CreateSessionBody {
   mode?: PermissionMode;
   /** Continue a session: its id, or "latest" for the workspace's most recent one. */
   resume?: string;
+  /** Terminals say how they're driving it: "terminal", or "remote" for athena rc. */
+  control?: "terminal" | "remote";
 }
 
 /** What a conversation can change on the fly. */
@@ -69,6 +73,8 @@ export type PendingQuestion =
 /** Client -> server over the session's WebSocket. */
 export type ClientMessage =
   | { type: "prompt"; text: string; images?: PromptImage[] }
+  /** From a terminal: this connection turns remote control on (athena rc, /rc) or off. Closing it ends remote control. */
+  | { type: "remote_control"; on: boolean }
   | { type: "answer"; id: string; allow: boolean }
   | { type: "plan_answer"; id: string; approved: boolean; feedback?: string }
   | { type: "stop" }
@@ -84,6 +90,8 @@ export type ServerMessage =
   | { type: "mode"; mode: PermissionMode }
   /** The conversation's model, thinking level or context window changed (pending: applies after the running turn). */
   | { type: "settings"; settings: ConversationSettings; pending?: boolean }
+  /** Who can drive the conversation changed (remote control started or ended). */
+  | { type: "control"; control: SessionControl }
   /** Progress of a long-running tool (research) while it runs. */
   | { type: "tool_progress"; id: string; text: string }
   | { type: "plan"; steps: PlanStep[] }

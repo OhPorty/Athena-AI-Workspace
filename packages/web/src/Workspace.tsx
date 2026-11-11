@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { PermissionMode, ThinkingLevel } from "@athena/core";
+import type { PermissionMode, SessionControl, ThinkingLevel } from "@athena/core";
 import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
 import { api, ApiError, connect, type Me } from "./api.ts";
 import { FolderField } from "./FolderField.tsx";
@@ -198,6 +198,8 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
                   <span className="session-text">
                     <span className="session-title">{s.title || "New conversation"}</span>
                     <span className="session-sub">
+                      {s.control === "remote" && <span className="control-badge remote">Remote control</span>}
+                      {s.control === "terminal" && <span className="control-badge">In a terminal</span>}
                       {base(s.workspace)} · {ago(s.lastActive)}
                     </span>
                   </span>
@@ -322,6 +324,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
   const [error, setError] = useState("");
   const [state, dispatch] = useReducer(reduce, { blocks: [], busy: false, contextUsed: 0, plan: [] } as LiveState);
   const [mode, setMode] = useState<PermissionMode>("ask");
+  const [control, setControl] = useState<SessionControl>("web");
   const [question, setQuestion] = useState<PendingQuestion>();
   const [page, setPage] = useState<{ url: string; title: string }>();
   const [online, setOnline] = useState(true);
@@ -341,6 +344,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
         setSettings({ model: d.model, thinking: d.thinking, contextWindow: d.contextWindow, maxContextWindow: d.maxContextWindow, supportsThinking: d.supportsThinking, supportsVision: d.supportsVision });
         setPendingSettings(!!d.pendingSettings);
         setMode(d.mode);
+        setControl(d.control);
         setQuestion(d.pending[0]);
         dispatch({ type: "reset", blocks: fromHistory(d.messages), busy: d.busy });
       })
@@ -349,10 +353,11 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
       switch (m.type) {
         case "hello":
           setMode(m.session.mode);
+          setControl(m.session.control);
           setQuestion(m.pending[0]);
           break;
         case "turn_start":
-          dispatch({ type: "turn_start" });
+          dispatch({ type: "turn_start", text: m.text, images: m.images });
           setStarted(Date.now());
           setDetail((d) => (d && !d.title ? { ...d, title: m.text.slice(0, 80) } : d));
           onChanged();
@@ -369,6 +374,10 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
           break;
         case "mode":
           setMode(m.mode);
+          break;
+        case "control":
+          setControl(m.control);
+          onChanged();
           break;
         case "settings":
           setSettings({ ...m.settings });
@@ -406,6 +415,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
     return () => clearInterval(t);
   }, [state.busy]);
 
+  const canDrive = control === "web" || control === "remote";
   const send = (text: string, images: Attachment[] = []) => {
     stick.current = true;
     dispatch({ type: "user", text, images: images.map((a) => ({ src: a.preview, name: a.name })) });
@@ -493,14 +503,27 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
         </div>
 
         <div className="composer-wrap">
-          {question && (
+          {canDrive && question && (
             <Question
               q={question}
               onAnswer={(allow) => stream.current?.send({ type: "answer", id: question.id, allow })}
               onPlan={(approved, feedback) => stream.current?.send({ type: "plan_answer", id: question.id, approved, feedback })}
             />
           )}
-          <Composer
+          {!canDrive && (
+            <div className={`watch-note ${control}`}>
+              {control === "ended" ? (
+                <>
+                  <strong>Remote control ended</strong> when its terminal closed. Continue it there with <code>athena -c</code> in {detail ? base(detail.workspace) : "its folder"}.
+                </>
+              ) : (
+                <>
+                  <strong>Running in a terminal.</strong> You can watch it here. To drive it from here too, start it with <code>athena rc</code> or type <code>/rc</code> in that terminal.
+                </>
+              )}
+            </div>
+          )}
+          {canDrive && <Composer
             busy={state.busy}
             mode={mode}
             onSend={send}
@@ -512,7 +535,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, remoteOri
             pending={pendingSettings}
             disabled={!detail}
             autoFocus
-          />
+          />}
         </div>
       </main>
 

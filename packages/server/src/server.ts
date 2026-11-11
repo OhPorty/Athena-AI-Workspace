@@ -297,6 +297,9 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       if (!id) return send(405, { error: "Method not allowed." });
 
       const live = await manager.get(id, who.viewer);
+      if (who.via === "cookie" && !live.webMayDrive && (req.method === "PATCH" || action === "undo")) {
+        return send(409, { error: live.control === "ended" ? "Remote control ended when its terminal closed." : "This conversation is running in a terminal; the website can only watch it." });
+      }
       if (action === "undo" && req.method === "POST") {
         if (live.busy) return send(409, { error: "A turn is running; stop it before undoing." });
         const res = await live.agent.undo();
@@ -347,20 +350,34 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       return socket.destroy();
     }
-    wss.handleUpgrade(req, socket, head, (ws) => attach(ws, live));
+    wss.handleUpgrade(req, socket, head, (ws) => attach(ws, live, who.via));
   });
 
-  function attach(ws: WebSocket, live: Awaited<ReturnType<SessionManager["get"]>>) {
+  function attach(ws: WebSocket, live: Awaited<ReturnType<SessionManager["get"]>>, via: "token" | "cookie") {
     const listener = { send: (msg: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg)) };
     live.listeners.add(listener);
     listener.send({ type: "hello", session: live.summary(), pending: live.pending() });
-    ws.on("close", () => live.listeners.delete(listener));
+    ws.on("close", () => {
+      live.listeners.delete(listener);
+      live.disconnected(listener);
+    });
     ws.on("message", (raw) => {
       let msg: ClientMessage;
       try {
         msg = JSON.parse(String(raw)) as ClientMessage;
       } catch {
         return listener.send({ type: "error", message: "Messages must be JSON." });
+      }
+      if (msg.type === "remote_control") {
+        if (via !== "token") return listener.send({ type: "error", message: "Remote control is started from the terminal on this computer (athena rc)." });
+        return live.remoteControl(listener, !!msg.on);
+      }
+      // The website drives only conversations started there or under remote control; otherwise it watches.
+      if (via === "cookie" && !live.webMayDrive && ["prompt", "answer", "plan_answer", "stop", "mode"].includes(msg.type)) {
+        return listener.send({
+          type: "error",
+          message: live.control === "ended" ? "Remote control ended when its terminal closed. Continue it there with athena -c." : "This conversation is running in a terminal. Start it with athena rc (or type /rc there) to drive it from here.",
+        });
       }
       switch (msg.type) {
         case "prompt":

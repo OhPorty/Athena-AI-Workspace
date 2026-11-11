@@ -68,3 +68,14 @@ describe("conversation blocks", () => {
     expect(history.find((b) => b.k === "page")).toMatchObject({ path: "pages/review.html", title: "Review" });
   });
 });
+
+describe("messages sent elsewhere", () => {
+  it("a message sent from the terminal shows on the website; one sent here isn't shown twice", () => {
+    let st = reduce(empty, { type: "turn_start", text: "from the terminal" });
+    expect(st.blocks.map((b) => (b.k === "user" ? b.text : b.k))).toEqual(["from the terminal"]);
+    st = reduce(st, { type: "event", event: { type: "turn_end", reason: "done" } });
+    st = reduce(st, { type: "user", text: "from here" });
+    st = reduce(st, { type: "turn_start", text: "from here" });
+    expect(st.blocks.filter((b) => b.k === "user")).toHaveLength(2);
+  });
+});

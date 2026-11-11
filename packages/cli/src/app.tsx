@@ -32,6 +32,8 @@ export interface AppProps {
   session: SessionDetail;
   resumed: boolean;
   initialPrompt?: string;
+  /** Started with athena rc: drivable from the website while this terminal is open. */
+  remoteControl?: boolean;
 }
 
 const HELP = [
@@ -39,13 +41,14 @@ const HELP = [
   "Shift+Tab cycles the permission mode · Esc stops a turn · Ctrl+O shows thinking · Ctrl+C twice quits",
   "/model [name]  /think [off|low|medium|high|default]  /ctx [size, e.g. 64k]",
   "/image <file> [message] attaches a picture (paste a path or drag the file in)",
-  "/config [key] [value] changes settings · /settings shows the settings page link · /remote shows this conversation's link for your phone",
+  "/config [key] [value] changes settings · /settings shows the settings page link",
+  "/rc turns on remote control (drive this conversation from your phone or the website) · /rc off",
   "/mode [name]  /undo  /clear  /help  /exit",
 ];
 
 let nextId = 1;
 
-export function App({ client, session: initial, resumed, initialPrompt }: AppProps) {
+export function App({ client, session: initial, resumed, initialPrompt, remoteControl }: AppProps) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const width = stdout.columns || 100;
@@ -96,6 +99,11 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
   const stream = useRef<SessionStream | undefined>(undefined);
   // Messages sent before the live connection opens wait here.
   const outbox = useRef<ClientMessage[]>([]);
+  // Remote control: this terminal's connection holds it; closing the terminal ends it.
+  const rcRef = useRef(!!remoteControl);
+  /** The last message typed here, so its echo from the server isn't shown twice. */
+  const sentHere = useRef<string | undefined>(undefined);
+  const [rc, setRc] = useState(!!remoteControl);
   const post = (msg: ClientMessage) => (stream.current ? stream.current.send(msg) : outbox.current.push(msg));
   const textRef = useRef("");
   const thinkingRef = useRef("");
@@ -186,6 +194,10 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         case "turn_start":
           setBusy(true);
           setStartedAt(Date.now());
+          // Sent from the website (or another terminal): show it here too.
+          // Only one reply runs at a time, so a start right after sending here is ours (custom commands arrive expanded).
+          if (sentHere.current !== undefined) sentHere.current = undefined;
+          else add({ kind: "user", text: `${msg.text}  (from the website)` });
           break;
         case "event":
           onEvent(msg.event);
@@ -225,6 +237,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
           setRunning((r) => r.map((x) => (x.id === msg.id ? { ...x, preview: msg.text } : x)));
           break;
         case "error":
+          sentHere.current = undefined;
           add({ kind: "info", text: msg.message, tone: "error" });
           break;
       }
@@ -238,19 +251,31 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
       stream.current = undefined;
       const s = await client.connect(id, onMessage);
       stream.current = s;
+      if (rcRef.current) s.send({ type: "remote_control", on: true });
       for (const m of outbox.current.splice(0)) s.send(m);
       stream.current.onClose(() => add({ kind: "info", text: "Lost the connection to the Athena server.", tone: "error" }));
     },
     [client, onMessage, add],
   );
 
-  // Like a remote session: when Athena can be reached from elsewhere, say where to open this conversation.
+  /** Where to open this conversation from another device, with a QR code. */
+  const showRemoteLink = useCallback(
+    async (id: string) => {
+      const { sessionLink } = await import("./remote.ts");
+      const QRCode = (await import("qrcode")).default;
+      const { url, onlyHere } = await sessionLink(id);
+      add({
+        kind: "info",
+        text: `Remote control is on. Open this conversation on your phone or another computer:\n${url}\n${await QRCode.toString(url, { type: "terminal", small: true })}${onlyHere ? "That address works on this network. For anywhere, set server.publicOrigin to your website (/config server.publicOrigin https://…).\n" : ""}It ends when you close this terminal (or type /rc off).`,
+        tone: "ok",
+      });
+    },
+    [add],
+  );
   useEffect(() => {
-    void import("./remote.ts").then(async ({ sessionLink }) => {
-      const link = await sessionLink(session.id);
-      if (link) add({ kind: "info", text: `On your phone: ${link}  (/remote for a QR code)`, tone: "dim" });
-    });
-  }, [session.id]);
+    if (remoteControl) void showRemoteLink(initial.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     void connect(initial.id).then(() => {
@@ -273,6 +298,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
     const images = attached.current.splice(0);
     const names = images.map((im) => `[image: ${im.name}]`).join(" ");
     add({ kind: "user", text: names ? `${names}${text ? `\n${text}` : ""}` : text });
+    sentHere.current = text;
     post({ type: "prompt", text, ...(images.length ? { images } : {}) });
   };
 
@@ -293,15 +319,14 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
         add({ kind: "info", text: r.text, tone: r.tone });
         return true;
       }
-      case "/remote": {
-        const { sessionLink } = await import("./remote.ts");
-        const link = await sessionLink(session.id);
-        if (!link) {
-          add({ kind: "info", text: "Athena isn't reachable from other devices yet. Run `athena remote` in a terminal to set it up (Tailscale).", tone: "dim" });
-          return true;
-        }
-        const QRCode = (await import("qrcode")).default;
-        add({ kind: "info", text: `Open this conversation on another device:\n${link}\n${await QRCode.toString(link, { type: "terminal", small: true })}`, tone: "dim" });
+      case "/rc":
+      case "/remote-control": {
+        const on = rest[0] !== "off";
+        rcRef.current = on;
+        setRc(on);
+        post({ type: "remote_control", on });
+        if (on) await showRemoteLink(session.id);
+        else add({ kind: "info", text: "Remote control is off: the website can watch this conversation but not drive it.", tone: "dim" });
         return true;
       }
       case "/settings": {
@@ -565,6 +590,7 @@ export function App({ client, session: initial, resumed, initialPrompt }: AppPro
           </Text>
           <Text color={theme.dim}> (shift+tab)</Text>
           {busy && <Text color={theme.gold}>{`  ✻ working ${elapsed}s`}</Text>}
+          {rc && <Text color={theme.teal} bold>{"  ◉ remote control"}</Text>}
         </Text>
         <Text color={theme.dim}>
           {conv.model.replace(/^[^:]+:/, "").replace(/^hf\.co\/[^/]+\//, "")} · think {conv.thinking ?? "default"} · {pct}% of {Math.round(conv.contextWindow / 1024)}k
