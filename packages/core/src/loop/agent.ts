@@ -109,6 +109,36 @@ const PLAN_NOTE =
 
 const CHANGE_TOOLS = new Set(["write", "edit", "rename"]);
 
+/**
+ * Notices a reply going round in circles: the same passage, word for word, again and again. (Thinking models do
+ * this when they write a tool call inside their thinking, where it never runs, and start the thought over.)
+ */
+export class RepeatWatch {
+  private buf = "";
+  private sinceCheck = 0;
+  /** Where the repeating stretch starts, once it's noticed. */
+  start = -1;
+
+  constructor(
+    private readonly passage = 300,
+    private readonly times = 4,
+  ) {}
+
+  add(chunk: string): boolean {
+    this.buf += chunk;
+    this.sinceCheck += chunk.length;
+    if (this.sinceCheck < 400 || this.buf.length < this.passage * this.times) return false;
+    this.sinceCheck = 0;
+    const tail = this.buf.slice(-this.passage);
+    const windowStart = Math.max(0, this.buf.length - 12_000);
+    const found: number[] = [];
+    for (let i = this.buf.indexOf(tail, windowStart); i !== -1 && found.length < this.times; i = this.buf.indexOf(tail, i + 1)) found.push(i);
+    if (found.length < this.times) return false;
+    this.start = found[0]!;
+    return true;
+  }
+}
+
 export class Agent {
   readonly memory: ConversationMemory;
   profile: ModelProfile;
@@ -233,6 +263,7 @@ export class Agent {
     let remindedUnfinished = false;
     let remindedUnchecked = false;
     let textPlanAsked = false;
+    let repeatsInARow = 0;
     try {
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
@@ -245,6 +276,13 @@ export class Agent {
         let calls: ToolCall[] = [];
         let stopReason: StopReason = "end";
         let usage: Usage | undefined;
+        // A reply that goes round in circles is stopped as soon as it's noticed (see RepeatWatch).
+        const thinkingWatch = new RepeatWatch();
+        const textWatch = new RepeatWatch();
+        const round = new AbortController();
+        const passAbort = () => round.abort();
+        signal?.addEventListener("abort", passAbort);
+        let repeated: "thinking" | "text" | undefined;
         for await (const ev of this.opts.provider.chat({
           model: this.opts.model,
           messages: textMode ? toTextTranscript(context) : context,
@@ -252,20 +290,53 @@ export class Agent {
           contextWindow: this.opts.contextWindow,
           temperature: this.opts.temperature,
           thinking: this.opts.thinking,
-          signal,
+          signal: round.signal,
         })) {
           if (ev.type === "text") {
             text += ev.text;
             yield ev;
+            // (Not for models that write their tool calls as text: a file they write may well repeat a passage.)
+            if (!textMode && textWatch.add(ev.text)) {
+              repeated = "text";
+              break;
+            }
           } else if (ev.type === "thinking") {
             thinking += ev.text;
             yield ev;
+            if (thinkingWatch.add(ev.text)) {
+              repeated = "thinking";
+              break;
+            }
           } else if (ev.type === "tool_call") calls.push(ev.call);
           else if (ev.type === "done") {
             stopReason = ev.stopReason;
             usage = ev.usage;
           }
         }
+        signal?.removeEventListener("abort", passAbort);
+        if (repeated) {
+          round.abort();
+          // Often the repeated thought holds the tool call the model meant to make (once per repeat): make it, once.
+          const meant = parseTextToolCalls(repeated === "thinking" ? thinking : text, this.toolsByName.keys());
+          // Keep the thought once, not over and over.
+          if (repeated === "thinking") thinking = thinking.slice(0, Math.max(thinkingWatch.start, 0)).trimEnd() + "\n[…the same thought repeated; stopped]";
+          else text = text.slice(0, Math.max(textWatch.start, 0)).trimEnd();
+          if (meant.calls.length) {
+            calls = meant.calls.slice(0, 1);
+            yield { type: "notice", text: "Athena's thinking was repeating itself around a tool call, so it was stopped and the call was made." };
+          } else {
+            repeatsInARow++;
+            this.memory.add({ role: "assistant", content: text, thinking: thinking || undefined });
+            if (repeatsInARow > 1) return yield { type: "turn_end", reason: "error", error: "The model kept repeating the same thought, so this reply was stopped. Send a message to continue, or try another model." };
+            this.memory.add({
+              role: "user",
+              content: "[Your last reply kept repeating the same thought word for word, so it was stopped. Don't think it through again: make your next tool call now, as an actual tool call (not written inside your thinking), or give your answer.]",
+            });
+            yield { type: "notice", text: "Athena's reply was repeating itself, so it was stopped and asked to go on." };
+            continue;
+          }
+        } else repeatsInARow = 0;
+
         // Text-mode models write their calls as text; native models sometimes leak them as text too.
         if (!calls.length && text) {
           const parsed = parseTextToolCalls(text, this.toolsByName.keys());

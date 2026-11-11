@@ -113,7 +113,7 @@ export interface LiveState {
 }
 
 export type Action =
-  | { type: "reset"; blocks: Block[]; busy: boolean }
+  | { type: "reset"; blocks: Block[]; busy: boolean; plan?: PlanStep[] }
   | { type: "user"; text: string; images?: Shown[] }
   | { type: "event"; event: AgentEvent }
   | { type: "turn_start"; text?: string; images?: { ref?: string; name?: string }[] }
@@ -151,7 +151,7 @@ function closeLive(blocks: Block[]): Block[] {
 export function reduce(s: LiveState, a: Action): LiveState {
   switch (a.type) {
     case "reset":
-      return { ...s, blocks: a.blocks, busy: a.busy, plan: [], helper: undefined };
+      return { ...s, blocks: a.blocks, busy: a.busy, plan: a.plan ?? [], helper: undefined };
     case "user":
       return { ...s, blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text, ...(a.images?.length ? { images: a.images } : {}) }] };
     case "turn_start": {

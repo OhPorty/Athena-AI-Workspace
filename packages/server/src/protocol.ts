@@ -82,7 +82,8 @@ export type ClientMessage =
 
 /** Server -> client over the session's WebSocket. */
 export type ServerMessage =
-  | { type: "hello"; session: SessionSummary; pending: PendingQuestion[] }
+  /** The first message to each viewer. `running`: the reply in progress, for a page opened in the middle of it. */
+  | { type: "hello"; session: SessionSummary; pending: PendingQuestion[]; running?: RunningReply }
   | { type: "turn_start"; text: string; images?: ImagePart[] }
   | { type: "event"; event: AgentEvent }
   | { type: "question"; question: PendingQuestion }
@@ -100,3 +101,15 @@ export type ServerMessage =
   /** The conversation was deleted: nothing more will come. */
   | { type: "deleted" }
   | { type: "error"; message: string };
+
+/**
+ * A reply in progress: the conversation's history up to `fromMessage` plus these events is what's been
+ * shown so far. Streamed text and thinking are merged into whole pieces.
+ */
+export interface RunningReply {
+  fromMessage: number;
+  startedAt: number;
+  text: string;
+  images?: ImagePart[];
+  events: AgentEvent[];
+}

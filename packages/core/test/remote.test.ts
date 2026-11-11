@@ -123,6 +123,15 @@ describe("a folder on another computer", () => {
     await tools.get("glob")!.run({ pattern: "*", path: "H:\\CLAUDE PROJ\\ATHENS\\Discord on PORTYPC" }, ctx).catch(() => undefined);
     expect(calls).toContain("read src/app.py");
     expect(calls.filter((c) => c === "glob .")).toHaveLength(2);
+    // A leading cd into the folder itself is dropped (commands start there); a cd elsewhere is left to the connector.
+    const bash = tools.get("bash")!;
+    await bash.run({ command: 'cd "H:\\CLAUDE PROJ\\ATHENS\\Discord" && cargo build' }, ctx);
+    await bash.run({ command: "cd 'H:\\\\CLAUDE PROJ\\\\ATHENS\\\\Discord'; cargo test" }, ctx);
+    await bash.run({ command: "cd src && ls" }, ctx);
+    expect(calls).toContain("exec cargo build");
+    expect(calls).toContain("exec cargo test");
+    expect(calls).toContain("exec cd src && ls");
+    expect((await bash.run({ command: "cd ." }, ctx)).content).toContain("already run in the folder");
     // Anything else goes to the connector as written, which refuses it.
     expect((await read("C:\\Users\\sam\\.ssh\\id_ed25519")).isError).toBe(true);
   });

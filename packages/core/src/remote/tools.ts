@@ -35,6 +35,27 @@ function clip(text: string): string {
   return `${text.slice(0, MAX_OUTPUT / 2)}\n[... ${text.length - MAX_OUTPUT} characters cut from the middle ...]\n${text.slice(-MAX_OUTPUT / 2)}`;
 }
 
+/** Toolchains a connector can install, and the programs that show one is missing. */
+export const TOOLCHAINS: Record<string, { name: string; programs: string[] }> = {
+  rust: { name: "Rust (rustup, cargo, rustc)", programs: ["cargo", "rustc", "rustup", "rustfmt", "cargo-clippy"] },
+  node: { name: "Node.js (node, npm, npx)", programs: ["node", "npm", "npx"] },
+  python: { name: "Python (python, pip)", programs: ["python", "python3", "py", "pip", "pip3"] },
+  git: { name: "Git", programs: ["git"] },
+};
+
+/** How long an offer to install waits for an answer before it counts as no. */
+export const INSTALL_ASK_MS = 2 * 60_000;
+
+/** The program a failed command couldn't find, from PowerShell's, cmd's or a Unix shell's words for it. */
+export function missingProgram(output: string): string | undefined {
+  const m =
+    output.match(/The term '([^']+)' is not recognized as (?:the )?name of a cmdlet/i) ??
+    output.match(/'([^']+)' is not recognized as an internal or external command/i) ??
+    output.match(/command not found: ([\w.+-]+)/) ??
+    output.match(/(?:^|\n)(?:[^\n:]*: )?(?:line \d+: )?([\w.+-]+): (?:command )?not found/);
+  return m?.[1]?.toLowerCase().replace(/\.exe$/, "");
+}
+
 export function remoteTools(host: RemoteHost): Tool[] {
   const where = `${host.info.machine}'s folder`;
   const shell = host.info.shell;
@@ -49,7 +70,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
     if (p.toLowerCase().endsWith(suffix.toLowerCase())) p = p.slice(0, -suffix.length).trim();
     if (!p) return ".";
     const windows = host.info.os === "windows";
-    const slashes = (s: string) => s.replace(/\\/g, "/").replace(/\/+$/, "");
+    const slashes = (s: string) => s.replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
     const same = (s: string) => (windows ? s.toLowerCase() : s);
     const folder = slashes(host.info.folder);
     const path = slashes(p);
@@ -203,6 +224,50 @@ export function remoteTools(host: RemoteHost): Tool[] {
     },
   };
 
+  /**
+   * Commands start in the folder already, so a leading `cd` into the folder itself is dropped (on Windows it would
+   * fail anyway: PowerShell can't move to the folder by its full path from inside the sandbox).
+   */
+  const withoutCdIntoFolder = (command: string): string => {
+    const m = command.match(/^\s*(?:cd|chdir|pushd|set-location|sl)(?:\s+-(?:literalpath|path))?\s+(?:"([^"]*)"|'([^']*)'|([^\s;&|]+))\s*(&&|;|\n|$)\s*/i);
+    if (!m || place(m[1] ?? m[2] ?? m[3]) !== ".") return command;
+    return command.slice(m[0].length);
+  };
+
+  /** Toolchains the person said no to (or didn't answer about) in this conversation: not offered again. */
+  const declined = new Set<string>();
+
+  /**
+   * A command failed because a program isn't installed: if the connector can install its toolchain, ask the person
+   * (no answer in a couple of minutes is a no). Returns what to tell the model, or undefined when there's no offer.
+   */
+  async function offerInstall(output: string, ctx: ToolContext): Promise<{ installed: boolean; note: string } | undefined> {
+    const program = missingProgram(output);
+    if (!program) return undefined;
+    const kit = Object.entries(TOOLCHAINS).find(([, t]) => t.programs.includes(program));
+    if (!kit || !host.info.installable?.includes(kit[0])) return undefined;
+    const [id, { name }] = kit;
+    const machine = host.info.machine;
+    const no = `[${program} isn't installed on ${machine}, and the person chose not to install ${name} there (or didn't answer). Don't try to install it yourself: carry on without it, and say what you couldn't run or check.]`;
+    if (declined.has(id)) return { installed: false, note: no };
+    const yes = await ctx.ask({
+      tool: "install",
+      summary: `Install ${name} on ${machine}?`,
+      reason: `A command needs ${program}, which isn't installed there. Installing puts it in your user account on ${machine}, outside the project folder; nothing else changes. No answer in ${INSTALL_ASK_MS / 60_000} minutes counts as no.`,
+      expiresInMs: INSTALL_ASK_MS,
+    });
+    if (!yes) {
+      declined.add(id);
+      return { installed: false, note: no };
+    }
+    const r = await call<{ installed: string; output: string }>(host, "install", { toolchain: id }, 30 * 60_000);
+    if (isErr(r)) {
+      declined.add(id);
+      return { installed: false, note: `[The person said yes, but installing ${name} on ${machine} failed: ${r}. Carry on without it, and tell them.]` };
+    }
+    return { installed: true, note: `[${name} wasn't installed on ${machine}; the person said yes and it's installed now (${r.installed}). The command ran again:]` };
+  }
+
   const tools: Tool[] = [read, write, edit, glob, grep];
   if (!host.info.commands) return tools;
 
@@ -232,8 +297,8 @@ export function remoteTools(host: RemoteHost): Tool[] {
       required: ["command"],
     },
     async run(args, ctx) {
-      const command = String(args.command ?? "").trim();
-      if (!command) return fail("command is empty.");
+      const command = withoutCdIntoFolder(String(args.command ?? "").trim());
+      if (!command) return ok("Commands already run in the folder; nothing else to do.");
       const no = await allowed(command, ctx);
       if (no) return fail(no);
       if (args.background) {
@@ -242,11 +307,25 @@ export function remoteTools(host: RemoteHost): Tool[] {
         return ok(`Started in the background as ${r.job}. Check it with bash_output (id ${r.job}); stop it with kill_shell.\n${r.output}`);
       }
       const timeout = Math.min(Math.max(1000, Number(args.timeout_ms ?? DEFAULT_TIMEOUT)), MAX_TIMEOUT);
-      const r = await call<ExecResult>(host, "exec", { command, timeoutMs: timeout }, timeout + 15_000);
+      const run = () => call<ExecResult>(host, "exec", { command, timeoutMs: timeout }, timeout + 15_000);
+      const shown = (r: ExecResult) => {
+        const body = clip(r.output.trimEnd()) || "(no output)";
+        if (r.timedOut) return fail(`${body}\n[Timed out after ${timeout / 1000}s and was stopped.]`);
+        return r.code === 0 ? ok(body) : fail(`${body}\n[Exit code ${r.code ?? "signal"}]`);
+      };
+      const r = await run();
       if (isErr(r)) return fail(r);
-      const body = clip(r.output.trimEnd()) || "(no output)";
-      if (r.timedOut) return fail(`${body}\n[Timed out after ${timeout / 1000}s and was stopped.]`);
-      return r.code === 0 ? ok(body) : fail(`${body}\n[Exit code ${r.code ?? "signal"}]`);
+      if (r.code !== 0 && !r.timedOut) {
+        const offer = await offerInstall(r.output, ctx);
+        if (offer && !offer.installed) return fail(`${clip(r.output.trimEnd())}\n${offer.note}`);
+        if (offer?.installed) {
+          const again = await run();
+          if (isErr(again)) return fail(`${offer.note}\n${again}`);
+          const result = shown(again);
+          return { ...result, content: `${offer.note}\n${result.content}` };
+        }
+      }
+      return shown(r);
     },
   };
 

@@ -412,7 +412,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         const origin = opts.config.server?.publicOrigin?.replace(/\/$/, "") ?? localAddress(opts.config, settings.port);
         const summary = live.summary();
         link.send({ type: "ready", session: { id: live.id, url: `${origin}/s/${live.id}`, resumed, title: summary.title, lastActive: summary.lastActive } });
-        link.listener.send({ type: "hello", session: live.summary(), pending: live.pending() });
+        link.listener.send(live.hello());
         link.onClient = (msg) => handleClientMessage(live, link.listener, msg, "device");
         const entry = { link, session: live.id };
         const open = connections.get(device.id) ?? new Set();
@@ -431,7 +431,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   function attach(ws: WebSocket, live: Awaited<ReturnType<SessionManager["get"]>>, via: "token" | "cookie") {
     const listener = { send: (msg: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg)) };
     live.listeners.add(listener);
-    listener.send({ type: "hello", session: live.summary(), pending: live.pending() });
+    listener.send(live.hello());
     ws.on("close", () => {
       live.listeners.delete(listener);
       live.disconnected(listener);

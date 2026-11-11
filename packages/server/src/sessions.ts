@@ -17,6 +17,7 @@ import {
   type Tool,
   openStore,
   storePath,
+  type AgentEvent,
   type AgentSession,
   type AthenaConfig,
   type CreateAgentOptions,
@@ -26,7 +27,7 @@ import {
   type SessionInfo,
 } from "@athena/core";
 import { disconnectedHost, type ConnectorLink } from "./connect.ts";
-import type { CreateSessionBody, PendingQuestion, PromptImage, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate } from "./protocol.ts";
+import type { CreateSessionBody, PendingQuestion, PromptImage, RunningReply, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate } from "./protocol.ts";
 
 export type AgentFactory = (opts: CreateAgentOptions) => Promise<AgentSession>;
 
@@ -55,6 +56,8 @@ export class LiveSession {
   private pendingSettings?: SettingsUpdate;
   busy = false;
   agent!: AgentSession;
+  /** The reply in progress, so a page opened in the middle of it sees everything so far. */
+  private running?: RunningReply;
   /** The athena-connect connection giving it its folder now, if any. */
   remoteLink?: { connected: boolean };
 
@@ -88,6 +91,17 @@ export class LiveSession {
     return new Promise((resolve) => {
       this.waiting.set(q.id, { question: q, resolve });
       this.broadcast({ type: "question", question: q });
+      // A question that may go unanswered: after its time, the answer is no.
+      const expires = q.type === "ask" ? q.request.expiresInMs : undefined;
+      const summary = q.type === "ask" ? q.request.summary : q.plan.summary;
+      if (expires) {
+        setTimeout(() => {
+          if (!this.waiting.delete(q.id)) return;
+          resolve(false);
+          this.broadcast({ type: "question_closed", id: q.id });
+          this.broadcast({ type: "event", event: { type: "notice", text: `No answer in ${Math.round(expires / 60_000) || 1} min, so that's a no: ${summary}` } });
+        }, expires).unref();
+      }
     });
   }
 
@@ -227,6 +241,12 @@ export class LiveSession {
   /** Run one turn. Resolves when it ends; events go to every connected client. */
   async prompt(text: string, attached: PromptImage[] = [], opts: { unattended?: boolean; run?: RunOptions } = {}): Promise<void> {
     if (this.busy) throw new Error("A turn is already running in this session.");
+    // A folder on another computer that isn't connected: say so, rather than start a reply that can't reach it.
+    const workspace = this.agent.session.workspace;
+    if (workspace.startsWith("remote:") && !this.connectedRemotely()) {
+      const machine = workspace.split(":")[1] || "That computer";
+      throw new Error(`${machine} isn't connected right now, so Athena can't reach that folder. Run athena-connect in the folder to continue this conversation (it picks up where you left off).`);
+    }
     let images: ImagePart[] | undefined;
     if (attached.length) {
       try {
@@ -250,13 +270,16 @@ export class LiveSession {
     this.busy = true;
     this.unattended = !!opts.unattended;
     this.controller = new AbortController();
+    this.running = { fromMessage: this.agent.agent.messages.length, startedAt: Date.now(), text, events: [] };
     // Mirror what the store records, so summaries are current without re-reading it.
     this.agent.session.title ??= text.slice(0, 80);
     this.agent.session.lastActive = Date.now();
     this.broadcast({ type: "turn_start", text, ...(images ? { images: images.map(({ data: _d, ...ref }) => ref) } : {}) });
+    if (this.running && images) this.running.images = images.map(({ data: _d, ...ref }) => ref);
     try {
       for await (const event of this.agent.agent.run(text, this.controller.signal, images, opts.run)) {
         this.broadcast({ type: "event", event });
+        this.remember(event);
         if (event.type === "plan") this.broadcast({ type: "plan", steps: event.steps });
         // An approved plan takes the conversation out of plan mode (saved, and shown everywhere), like Claude Code.
         if (event.type === "mode" && event.reason === "plan approved") this.setMode(event.mode);
@@ -264,6 +287,7 @@ export class LiveSession {
     } catch (err) {
       this.broadcast({ type: "error", message: (err as Error).message });
     } finally {
+      this.running = undefined;
       this.busy = false;
       this.unattended = false;
       this.controller = undefined;
@@ -273,6 +297,21 @@ export class LiveSession {
         await this.configure(pending).catch((err: Error) => this.broadcast({ type: "error", message: `Couldn't change the settings: ${err.message}` }));
       }
     }
+  }
+
+  /** What a viewer gets first: the conversation's state, its open questions, and the reply in progress. */
+  hello(): ServerMessage {
+    return { type: "hello", session: this.summary(), pending: this.pending(), ...(this.running ? { running: { ...this.running, events: [...this.running.events] } } : {}) };
+  }
+
+  /** Keep a reply's events as it goes, merging streamed text and thinking into whole pieces. */
+  private remember(event: AgentEvent) {
+    const r = this.running;
+    if (!r) return;
+    const last = r.events.at(-1);
+    if ((event.type === "text" || event.type === "thinking") && last?.type === event.type) {
+      r.events[r.events.length - 1] = { ...last, text: last.text + event.text };
+    } else r.events.push(event);
   }
 
   stop() {
@@ -415,7 +454,7 @@ export class SessionManager {
       live.stop();
       live.disconnected(link);
     });
-    if (resumed) live.broadcast({ type: "hello", session: live.summary(), pending: live.pending() });
+    if (resumed) live.broadcast(live.hello());
     return { live, resumed };
   }
 

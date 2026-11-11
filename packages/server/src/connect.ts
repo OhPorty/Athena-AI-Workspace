@@ -131,6 +131,7 @@ export function readHello(raw: unknown): MachineInfo | undefined {
     folder: text(i.folder, "", 1000),
     commands: i.commands === true,
     commandsOff: i.commands === true ? undefined : text(i.commandsOff, "commands can't be confined to the folder there", 300),
+    installable: Array.isArray(i.installable) ? i.installable.filter((t): t is string => typeof t === "string" && /^[a-z]{1,20}$/.test(t)).slice(0, 20) : undefined,
     version: text(i.version, "", 20),
   };
 }

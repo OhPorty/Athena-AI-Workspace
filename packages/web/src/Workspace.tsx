@@ -333,32 +333,67 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
   const stream = useRef<ReturnType<typeof connect> | undefined>(undefined);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const joinedMidReply = useRef(false);
+  // The page's picture of the conversation is the saved history plus, for a reply in progress, what it has shown
+  // so far (it comes with the stream's hello). Until both are here, live updates wait in line, so none is lost or doubled.
+  const history = useRef<SessionDetail["messages"] | undefined>(undefined);
+  const greeting = useRef<Extract<ServerMessage, { type: "hello" }> | undefined>(undefined);
+  const waiting = useRef<ServerMessage[] | null>([]);
 
   useEffect(() => {
     let alive = true;
-    api
-      .session(id)
-      .then((d) => {
-        if (!alive) return;
-        setDetail(d);
-        setSettings({ model: d.model, thinking: d.thinking, contextWindow: d.contextWindow, maxContextWindow: d.maxContextWindow, supportsThinking: d.supportsThinking, supportsVision: d.supportsVision });
-        setPendingSettings(!!d.pendingSettings);
-        setMode(d.mode);
-        setControl(d.control);
-        setQuestion(d.pending[0]);
-        dispatch({ type: "reset", blocks: fromHistory(d.messages), busy: d.busy });
-        // Opened in the middle of a reply: what it wrote before now arrives with the saved history once it ends.
-        joinedMidReply.current = d.busy;
-      })
-      .catch((e: ApiError) => setError(e.message));
+    history.current = undefined;
+    greeting.current = undefined;
+    waiting.current = [];
+    const load = () =>
+      api
+        .session(id)
+        .then((d) => {
+          if (!alive) return;
+          setDetail(d);
+          setSettings({ model: d.model, thinking: d.thinking, contextWindow: d.contextWindow, maxContextWindow: d.maxContextWindow, supportsThinking: d.supportsThinking, supportsVision: d.supportsVision });
+          setPendingSettings(!!d.pendingSettings);
+          setMode(d.mode);
+          setControl(d.control);
+          setQuestion(d.pending[0]);
+          history.current = d.messages;
+          build();
+        })
+        .catch((e: ApiError) => setError(e.message));
+    const build = () => {
+      const hello = greeting.current;
+      const messages = history.current;
+      if (!hello || !messages || waiting.current === null) return;
+      const r = hello.running;
+      let s: LiveState = { blocks: fromHistory(r ? messages.slice(0, r.fromMessage) : messages), busy: false, contextUsed: 0, plan: [] };
+      if (r) {
+        s = reduce(s, { type: "turn_start", text: r.text, images: r.images });
+        for (const event of r.events) s = reduce(s, { type: "event", event });
+        setStarted(r.startedAt);
+      }
+      dispatch({ type: "reset", blocks: s.blocks, busy: !!r, plan: s.plan });
+      const queued = waiting.current;
+      waiting.current = null;
+      for (const m of queued) handle(m);
+    };
     const onMessage = (m: ServerMessage) => {
+      if (m.type === "hello") {
+        greeting.current = m;
+        setMode(m.session.mode);
+        setControl(m.session.control);
+        setQuestion(m.pending[0]);
+        // Reconnected after a drop: catch up from scratch rather than miss what happened meanwhile.
+        if (waiting.current === null) {
+          waiting.current = [];
+          history.current = undefined;
+          load();
+        } else build();
+        return;
+      }
+      if (waiting.current !== null) waiting.current.push(m);
+      else handle(m);
+    };
+    const handle = (m: ServerMessage) => {
       switch (m.type) {
-        case "hello":
-          setMode(m.session.mode);
-          setControl(m.session.control);
-          setQuestion(m.pending[0]);
-          break;
         case "turn_start":
           dispatch({ type: "turn_start", text: m.text, images: m.images });
           setStarted(Date.now());
@@ -367,13 +402,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
           break;
         case "event":
           dispatch({ type: "event", event: m.event });
-          if (m.event.type === "turn_end") {
-            onChanged();
-            if (joinedMidReply.current) {
-              joinedMidReply.current = false;
-              api.session(id).then((d) => alive && dispatch({ type: "reset", blocks: fromHistory(d.messages), busy: false }), () => undefined);
-            }
-          }
+          if (m.event.type === "turn_end") onChanged();
           break;
         case "question":
           setQuestion(m.question);
@@ -411,6 +440,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
       }
     };
     stream.current = connect(id, onMessage, setOnline);
+    load();
     return () => {
       alive = false;
       stream.current?.close();

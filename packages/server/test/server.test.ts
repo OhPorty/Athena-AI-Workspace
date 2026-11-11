@@ -238,6 +238,67 @@ describe("settings during a reply", () => {
   });
 });
 
+describe("opening a conversation in the middle of a reply", () => {
+  it("shows everything the reply has said so far, then the rest as it comes", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-mid-"));
+    const workspace = path.join(dir, "ws");
+    await fs.mkdir(workspace);
+    let round = 0;
+    const provider: Provider = {
+      id: "fake",
+      async *chat() {
+        round++;
+        if (round === 1) {
+          yield { type: "thinking", text: "Let me " };
+          yield { type: "thinking", text: "look first." };
+          yield { type: "tool_call", call: { id: "g", name: "glob", args: { pattern: "*" } } };
+          yield { type: "done", stopReason: "tool_calls" };
+          return;
+        }
+        yield { type: "text", text: "Half of " };
+        yield { type: "text", text: "the answer" };
+        await held;
+        yield { type: "text", text: ", and the rest." };
+        yield { type: "done", stopReason: "end" };
+      },
+      async listModels() {
+        return [];
+      },
+    };
+    const server = await startServer({ config: { providers: { ollama: { type: "ollama" } }, defaultModel: "ollama:fake" }, port: 0, token: "secret", dbPath: path.join(dir, "a.db"), factory: (o) => createAgent({ ...o, provider, snapshots: false }) });
+    closers.push(server.close);
+    const client = new AthenaClient(server.url, "secret");
+    const s = await client.openSession({ workspace, mode: "full-auto" });
+    const first = inbox();
+    const a = await client.connect(s.id, first.push);
+    a.send({ type: "prompt", text: "what's here?" });
+    await first.wait((m) => m.type === "event" && m.event.type === "text" && m.event.text === "the answer");
+
+    // A second page opens now.
+    const second = inbox();
+    const b = await client.connect(s.id, second.push);
+    const hello = (await second.wait((m) => m.type === "hello")) as Extract<ServerMessage, { type: "hello" }>;
+    expect(hello.running).toMatchObject({ text: "what's here?", fromMessage: 1 });
+    const kinds = hello.running!.events.map((e) => e.type);
+    expect(kinds).toContain("tool_start");
+    expect(hello.running!.events.filter((e) => e.type === "thinking")).toEqual([{ type: "thinking", text: "Let me look first." }]);
+    expect(hello.running!.events.filter((e) => e.type === "text")).toEqual([{ type: "text", text: "Half of the answer" }]);
+
+    release();
+    await second.wait((m) => m.type === "event" && m.event.type === "text" && m.event.text === ", and the rest.");
+    await second.wait(turnEnd);
+    // After the reply, a page opening gets no reply in progress.
+    const third = inbox();
+    const c = await client.connect(s.id, third.push);
+    expect(((await third.wait((m) => m.type === "hello")) as Extract<ServerMessage, { type: "hello" }>).running).toBeUndefined();
+    a.close();
+    b.close();
+    c.close();
+  });
+});
+
 describe("athena-connect reconnecting", () => {
   it("continues the folder's latest conversation, starts a new one with fresh or when another terminal has it", async () => {
     const { server, dbPath } = await setup([end("one"), end("two"), end("three"), end("four")]);

@@ -10,6 +10,8 @@ export interface PermissionRequest {
   summary: string;
   /** Why this needs a yes from the person. */
   reason: string;
+  /** If nobody answers within this long, the answer is no (and the question closes everywhere). */
+  expiresInMs?: number;
 }
 
 export interface ToolContext {

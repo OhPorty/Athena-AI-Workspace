@@ -15,6 +15,8 @@ export interface MachineInfo {
   folder: string;
   /** Whether commands can run there (only when they can be confined to the folder). */
   commands: boolean;
+  /** Toolchains the connector can install there when a command needs one and the person says yes (e.g. "rust"). */
+  installable?: string[];
   /** Why commands are off, when they are. */
   commandsOff?: string;
   version: string;
