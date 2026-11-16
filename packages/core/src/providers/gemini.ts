@@ -66,8 +66,13 @@ export class GeminiProvider implements Provider {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const res = await getJson<{ models: { name: string; inputTokenLimit?: number }[] }>(`${this.baseUrl}/models`, { "x-goog-api-key": this.apiKey });
-    return res.models.map((m) => ({ id: m.name.replace(/^models\//, ""), contextWindow: m.inputTokenLimit }));
+    const res = await getJson<{ models: { name: string; inputTokenLimit?: number; supportedGenerationMethods?: string[] }[] }>(`${this.baseUrl}/models?pageSize=1000`, {
+      "x-goog-api-key": this.apiKey,
+    });
+    // Only models that chat: the list also holds embedding, image and video models.
+    return res.models
+      .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes("generateContent"))
+      .map((m) => ({ id: m.name.replace(/^models\//, ""), contextWindow: m.inputTokenLimit }));
   }
 
   async embed(model: string, texts: string[], signal?: AbortSignal): Promise<number[][]> {

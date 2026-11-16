@@ -39,6 +39,15 @@ describe("editing the config file", () => {
     expect(applyPatch(raw, { hooks: { turn_end: [{ command: "notify" }] } }).hooks).toEqual({ turn_end: [{ command: "notify" }] });
   });
 
+  it("lists the built-in providers so their keys can be entered, and saves a key for one", () => {
+    const shown = redactConfig({});
+    expect(shown.providers.gemini).toMatchObject({ type: "gemini", builtin: true });
+    expect(shown.providers.anthropic.builtin).toBe(true);
+    expect(redactConfig(raw).providers.anthropic.builtin).toBeUndefined(); // in the file, so not just built in
+    const next = applyPatch({}, { providers: { gemini: { apiKey: "AIza-key-1234" } } });
+    expect(next.providers.gemini).toEqual({ type: "gemini", apiKeyEnv: "GEMINI_API_KEY", apiKey: "AIza-key-1234" });
+  });
+
   it("writes the file readable only by its owner", async () => {
     const file = path.join(mkdtempSync(path.join(os.tmpdir(), "athena-cfg-")), "config.json");
     await writeRawConfig(raw, file);

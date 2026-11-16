@@ -134,6 +134,27 @@ describe("Gemini", () => {
   });
 });
 
+describe("Gemini model list", () => {
+  it("lists only models that chat, from one full page", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        return Response.json({
+          models: [
+            { name: "models/gemini-3-pro", inputTokenLimit: 1048576, supportedGenerationMethods: ["generateContent", "countTokens"] },
+            { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
+            { name: "models/imagen-4", supportedGenerationMethods: ["predict"] },
+          ],
+        });
+      }),
+    );
+    expect(await new GeminiProvider({ apiKey: "k" }).listModels()).toEqual([{ id: "gemini-3-pro", contextWindow: 1048576 }]);
+    expect(urls[0]).toContain("pageSize=1000");
+  });
+});
+
 describe("embeddings on every engine that serves them", () => {
   it("Ollama, OpenAI-compatible (llama.cpp, LM Studio, vLLM) and Gemini", async () => {
     const { OllamaProvider, OpenAICompatProvider, GeminiProvider } = await import("../src/providers/index.ts");

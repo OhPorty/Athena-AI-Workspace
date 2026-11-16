@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, extendPath, shutdownLanguageServers, OllamaProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, extendPath, shutdownLanguageServers, createProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -514,18 +514,21 @@ async function listFolders(dir: string) {
   return { path: abs, parent: path.dirname(abs) === abs ? null : path.dirname(abs), home: os.homedir(), dirs };
 }
 
+/** Every model the configured providers offer. A provider without its key, or one that doesn't answer, is left out. */
 async function listModels(config: AthenaConfig) {
   const models = new Set<string>();
   if (config.defaultModel) models.add(config.defaultModel);
-  const ollamaCfg = config.providers.ollama;
-  if (ollamaCfg?.type === "ollama") {
-    try {
-      const tags = await new OllamaProvider({ baseUrl: ollamaCfg.baseUrl }).listModels();
-      for (const m of tags) if (!/embed|minilm/i.test(m.id)) models.add(`ollama:${m.id}`);
-    } catch {
-      /* Ollama not running */
-    }
-  }
+  const lists = await Promise.all(
+    Object.entries(config.providers).map(async ([name, cfg]) => {
+      try {
+        const found = await createProvider(name, cfg).listModels();
+        return found.filter((m) => !/embed|minilm/i.test(m.id)).map((m) => `${name}:${m.id}`);
+      } catch {
+        return []; // no key, or not running
+      }
+    }),
+  );
+  for (const m of lists.flat()) models.add(m);
   return { defaultModel: config.defaultModel, subagentModel: config.subagentModel, models: [...models] };
 }
 

@@ -67,13 +67,14 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [theme, setTheme] = useState<Theme>(readTheme());
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const loadModels = useCallback(() => void api.models().then(setModels).catch(() => undefined), []);
   const refresh = useCallback(() => api.sessions().then((r) => setSessions(r.sessions)).catch(() => undefined), []);
   useEffect(() => {
     void refresh();
-    api.models().then(setModels).catch(() => undefined);
+    loadModels();
     const t = setInterval(refresh, 15_000);
     return () => clearInterval(t);
-  }, [refresh]);
+  }, [refresh, loadModels]);
   useEffect(() => {
     const onPop = () => {
       setCurrent(sessionFromPath());
@@ -213,7 +214,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
             <Tasks recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)} models={models.models ?? []} onOpen={go} />
           ) : page === "settings" ? (
             <Suspense fallback={<main className="card chat" />}>
-              <SettingsPage models={models.models ?? []} />
+              <SettingsPage models={models.models ?? []} onModelsChanged={loadModels} />
             </Suspense>
           ) : page === "research" ? (
             <Suspense fallback={<main className="card chat" />}>

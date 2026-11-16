@@ -19,7 +19,7 @@ const SECTIONS: { id: Section; label: string; hint: string; owner?: boolean }[] 
   { id: "extensions", label: "Extensions", hint: "MCP, hooks, skills, commands", owner: true },
 ];
 
-export default function SettingsPage({ models }: { models: string[] }) {
+export default function SettingsPage({ models, onModelsChanged }: { models: string[]; onModelsChanged?: () => void }) {
   const [s, setS] = useState<Settings>();
   const [section, setSection] = useState<Section | undefined>(() => (location.pathname.match(/^\/settings\/([\w]+)/)?.[1] as Section | undefined) ?? (innerWidth > 900 ? "you" : undefined));
   const [error, setError] = useState("");
@@ -42,6 +42,7 @@ export default function SettingsPage({ models }: { models: string[] }) {
       const r = await api.setServer(patch);
       setNote(r.note ?? done);
       await load();
+      if ("providers" in patch) onModelsChanged?.(); // a key or address changes which models there are
     };
     try {
       await attempt();
@@ -548,9 +549,9 @@ function Provider({ name, p, secure, save }: { name: string; p: any; secure: boo
     <div className="set-card">
       <div className="set-card-head">
         <strong>{name}</strong>
-        <span className="muted">{p.type}</span>
+        <span className="muted">{p.builtin ? `${p.type}, built in` : p.type}</span>
         <span className="spacer" />
-        {confirm ? (
+        {p.builtin ? null : confirm ? (
           <span className="confirm">
             <button className="btn small danger" onClick={() => save({ providers: { [name]: null } }, `Removed ${name}.`)}>
               Remove

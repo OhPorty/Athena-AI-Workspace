@@ -8,6 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { CONFIG_PATH } from "./config.ts";
 import { PERMISSION_MODES } from "./permissions/modes.ts";
+import { DEFAULT_PROVIDERS } from "./providers/index.ts";
 
 export type RawConfig = Record<string, any>;
 
@@ -40,9 +41,16 @@ const secret = (value: unknown, env?: string): Secret =>
   typeof value === "string" && value ? { set: true, last4: value.slice(-4) } : env && process.env[env] ? { set: true, env } : { set: false, ...(env ? { env } : {}) };
 const maskMap = (m: Record<string, string> | undefined) => (m ? Object.fromEntries(Object.keys(m).map((k) => [k, MASK])) : undefined);
 
-/** The config as the settings page sees it: secrets replaced by what's set. */
+/**
+ * The config as the settings page sees it: secrets replaced by what's set.
+ * Built-in providers the file doesn't mention are listed too (marked builtin),
+ * so their keys can be entered.
+ */
 export function redactConfig(raw: RawConfig): RawConfig {
   const out: RawConfig = structuredClone(raw);
+  const own = (out.providers ?? {}) as Record<string, any>;
+  const builtins = Object.entries(DEFAULT_PROVIDERS).filter(([name]) => !(name in own));
+  if (builtins.length) out.providers = { ...own, ...Object.fromEntries(builtins.map(([name, p]) => [name, { ...p, builtin: true }])) };
   for (const p of Object.values((out.providers ?? {}) as Record<string, any>)) {
     p.apiKey = secret(p.apiKey, p.apiKeyEnv);
   }
@@ -74,6 +82,8 @@ export function applyPatch(raw: RawConfig, patch: RawConfig): RawConfig {
   const merge = (target: Record<string, any>, change: Record<string, any>, at: string[]) => {
     for (const [k, v] of Object.entries(change)) {
       const here = [...at, k];
+      // The first change to a built-in provider starts from its built-in settings.
+      if (at.length === 1 && at[0] === "providers" && isObj(v) && !isObj(target[k]) && k in DEFAULT_PROVIDERS) target[k] = structuredClone(DEFAULT_PROVIDERS[k]);
       if (v === null) delete target[k];
       else if (at[0] === "providers" && at.length === 2 && k === "apiKey") {
         if (v === "" || isObj(v)) {
