@@ -445,7 +445,10 @@ function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: 
   const c = s.server;
   const providers = Object.entries((c.providers ?? {}) as Record<string, any>);
   const [ctx, setCtx] = useState(String(c.contextWindow ?? ""));
-  const [adding, setAdding] = useState({ name: "", type: "openai-compat" as (typeof PROVIDER_TYPES)[number], baseUrl: "" });
+  const [adding, setAdding] = useState({ name: "", type: "openai-compat" as (typeof PROVIDER_TYPES)[number], baseUrl: "", apiKey: "" });
+  // Online services only work with the person's own key, so they're added with it.
+  const needsKey = adding.type === "anthropic" || adding.type === "gemini";
+  const takesKey = adding.type !== "ollama";
   const [overrides, setOverrides] = useState<[string, any][]>(Object.entries(c.models ?? {}));
   return (
     <>
@@ -471,7 +474,10 @@ function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: 
         className="set-card inline-form wrap"
         onSubmit={(e) => {
           e.preventDefault();
-          void save({ providers: { [adding.name]: { type: adding.type, ...(adding.baseUrl ? { baseUrl: adding.baseUrl } : {}) } } }, `Added ${adding.name}.`);
+          void save(
+            { providers: { [adding.name]: { type: adding.type, ...(adding.baseUrl ? { baseUrl: adding.baseUrl } : {}), ...(takesKey && adding.apiKey ? { apiKey: adding.apiKey } : {}) } } },
+            `Added ${adding.name}.`,
+          ).then(() => setAdding((a) => ({ ...a, apiKey: "" })));
         }}
       >
         <strong>Add a provider</strong>
@@ -481,12 +487,28 @@ function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: 
           label="Type"
           className="field-menu set-menu"
           value={adding.type}
-          onChange={(type) => setAdding({ ...adding, type })}
+          onChange={(type) => setAdding({ ...adding, type, name: adding.name || (type === "openai-compat" ? "" : type) })}
           options={PROVIDER_TYPES.map((t) => ({ value: t, label: t }))}
           trigger={<span className="field-value">{adding.type}</span>}
         />
-        <input className="text-input" placeholder="Address, e.g. http://192.168.1.20:8080/v1" value={adding.baseUrl} onChange={(e) => setAdding({ ...adding, baseUrl: e.target.value })} />
-        <button className="btn small primary" disabled={!/^[\w.-]+$/.test(adding.name)}>
+        <input
+          className="text-input"
+          placeholder={needsKey ? "Address (leave empty for the usual one)" : "Address, e.g. http://192.168.1.20:8080/v1"}
+          value={adding.baseUrl}
+          onChange={(e) => setAdding({ ...adding, baseUrl: e.target.value })}
+        />
+        {takesKey && (
+          <input
+            className="text-input"
+            type="password"
+            autoComplete="off"
+            placeholder={!s.secure ? "Needs HTTPS or this computer" : needsKey ? "Your API key" : "API key, if it needs one"}
+            disabled={!s.secure}
+            value={adding.apiKey}
+            onChange={(e) => setAdding({ ...adding, apiKey: e.target.value })}
+          />
+        )}
+        <button className="btn small primary" disabled={!/^[\w.-]+$/.test(adding.name) || (needsKey && !adding.apiKey)}>
           Add
         </button>
       </form>
@@ -549,9 +571,9 @@ function Provider({ name, p, secure, save }: { name: string; p: any; secure: boo
     <div className="set-card">
       <div className="set-card-head">
         <strong>{name}</strong>
-        <span className="muted">{p.builtin ? `${p.type}, built in` : p.type}</span>
+        <span className="muted">{p.type}</span>
         <span className="spacer" />
-        {p.builtin ? null : confirm ? (
+        {confirm ? (
           <span className="confirm">
             <button className="btn small danger" onClick={() => save({ providers: { [name]: null } }, `Removed ${name}.`)}>
               Remove

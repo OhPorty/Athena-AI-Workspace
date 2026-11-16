@@ -13,12 +13,12 @@ export type ProviderConfig =
   | { type: "anthropic"; apiKey?: string; apiKeyEnv?: string; baseUrl?: string }
   | { type: "gemini"; apiKey?: string; apiKeyEnv?: string; baseUrl?: string };
 
-/** Built in, so a fresh install works with a local Ollama and no config. */
+/**
+ * Only the local Ollama is built in, so a fresh install works with no config.
+ * Online providers exist only once the person adds one with their own key.
+ */
 export const DEFAULT_PROVIDERS: Record<string, ProviderConfig> = {
   ollama: { type: "ollama" },
-  anthropic: { type: "anthropic", apiKeyEnv: "ANTHROPIC_API_KEY" },
-  gemini: { type: "gemini", apiKeyEnv: "GEMINI_API_KEY" },
-  openrouter: { type: "openai-compat", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY" },
 };
 
 function key(cfg: { apiKey?: string; apiKeyEnv?: string }, name: string): string {
