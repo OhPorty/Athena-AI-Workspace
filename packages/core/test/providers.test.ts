@@ -134,6 +134,21 @@ describe("Gemini", () => {
   });
 });
 
+describe("Gemini tools", () => {
+  it("sends full JSON Schema and hands back each call's thought signature", async () => {
+    const schema = { $schema: "http://json-schema.org/draft-07/schema#", type: "object", $defs: { I: { type: "string" } }, properties: { xs: { type: "array", items: { $ref: "#/$defs/I" } } } };
+    mockFetch(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ functionCall: { name: "read", args: {} }, thoughtSignature: "sig-1" }] } }] })}\n\n`);
+    const ev: StreamEvent[] = [];
+    const signed: Message[] = [...history.slice(0, 2), { role: "assistant", content: "", toolCalls: [{ id: "t1", name: "read", args: { path: "a" }, signature: "sig-0" }] }, history[3]!, { role: "assistant", content: "", toolCalls: [{ id: "t2", name: "read", args: {} }] }];
+    for await (const e of new GeminiProvider({ apiKey: "k" }).chat({ model: "m", messages: signed, tools: [{ name: "read", description: "d", parameters: schema as never }] })) ev.push(e);
+    expect(ev[0]).toMatchObject({ type: "tool_call", call: { name: "read", signature: "sig-1" } });
+    const sent = bodies[0] as { tools: { functionDeclarations: Record<string, unknown>[] }[]; contents: { parts: Record<string, unknown>[] }[] };
+    expect(sent.tools[0]!.functionDeclarations[0]).toEqual({ name: "read", description: "d", parametersJsonSchema: schema });
+    expect(sent.contents[1]!.parts[0]).toMatchObject({ thoughtSignature: "sig-0" });
+    expect(sent.contents.at(-1)!.parts[0]).toMatchObject({ thoughtSignature: "skip_thought_signature_validator" }); // made by another model
+  });
+});
+
 describe("Gemini model list", () => {
   it("lists only models that chat, from one full page", async () => {
     const urls: string[] = [];

@@ -1,7 +1,7 @@
 // Google Gemini (generativelanguage API), streamed over SSE.
 
 import { getJson, postStream, sseData } from "./http.ts";
-import type { ChatRequest, JSONSchema, Message, ModelInfo, Provider, StreamEvent } from "./types.ts";
+import type { ChatRequest, Message, ModelInfo, Provider, StreamEvent } from "./types.ts";
 import { newCallId } from "./types.ts";
 
 export interface GeminiOptions {
@@ -13,6 +13,7 @@ interface Part {
   text?: string;
   inlineData?: { mimeType: string; data: string };
   thought?: boolean;
+  thoughtSignature?: string;
   functionCall?: { name: string; args?: Record<string, unknown> };
   functionResponse?: { name: string; response: Record<string, unknown> };
 }
@@ -33,7 +34,8 @@ export class GeminiProvider implements Provider {
       contents: toGeminiContents(req.messages),
       systemInstruction: system ? { parts: [{ text: system }] } : undefined,
       tools: req.tools?.length
-        ? [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description, parameters: cleanSchema(t.parameters) })) }]
+        ? // parametersJsonSchema takes full JSON Schema ($ref, $defs, anyOf...), as MCP tools send it; parameters only an OpenAPI subset.
+          [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }]
         : undefined,
       generationConfig: {
         ...(req.thinking ? { thinkingConfig: { thinkingBudget: { off: 0, low: 1024, medium: 8192, high: 24576 }[req.thinking], includeThoughts: req.thinking !== "off" } } : {}),
@@ -56,7 +58,8 @@ export class GeminiProvider implements Provider {
         for (const p of cand.content?.parts ?? []) {
           if (p.functionCall) {
             sawCall = true;
-            yield { type: "tool_call", call: { id: newCallId(), name: p.functionCall.name, args: p.functionCall.args ?? {} } };
+            const call = { id: newCallId(), name: p.functionCall.name, args: p.functionCall.args ?? {} };
+            yield { type: "tool_call", call: p.thoughtSignature ? { ...call, signature: p.thoughtSignature } : call };
           } else if (p.text) yield { type: p.thought ? "thinking" : "text", text: p.text };
         }
         if (cand.finishReason) finish = cand.finishReason;
@@ -105,18 +108,10 @@ function toGeminiContents(messages: Message[]): { role: "user" | "model"; parts:
     else if (m.role === "tool") push("user", { functionResponse: { name: m.toolName, response: { content: m.content, isError: !!m.isError } } });
     else {
       if (m.content) push("model", { text: m.content });
-      for (const c of m.toolCalls ?? []) push("model", { functionCall: { name: c.name, args: c.args } });
+      // Gemini 3+ rejects a call sent back without its thought signature. Calls made by another
+      // model (the conversation switched to Gemini) have none: Google documents this stand-in for them.
+      for (const c of m.toolCalls ?? []) push("model", { functionCall: { name: c.name, args: c.args }, thoughtSignature: c.signature ?? "skip_thought_signature_validator" });
     }
   }
-  return out;
-}
-
-/** Gemini accepts an OpenAPI subset: drop keys it rejects. */
-function cleanSchema(s: JSONSchema): JSONSchema {
-  const { additionalProperties: _a, default: _d, ...rest } = s;
-  const out: JSONSchema = { ...rest };
-  if (Array.isArray(out.type)) out.type = out.type.find((t) => t !== "null") ?? "string";
-  if (s.properties) out.properties = Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, cleanSchema(v)]));
-  if (s.items) out.items = cleanSchema(s.items);
   return out;
 }

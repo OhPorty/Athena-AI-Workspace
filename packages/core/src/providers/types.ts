@@ -37,6 +37,8 @@ export interface ToolCall {
   args: Record<string, unknown>;
   /** Set when the model sent arguments that were not valid JSON. */
   parseError?: string;
+  /** Opaque data the provider wants back with this call on the next turn (Gemini's thought signature). */
+  signature?: string;
 }
 
 export type Message =
