@@ -496,7 +496,7 @@ async function serveStatic(root: string, pathname: string, res: http.ServerRespo
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
     ...(ext === ".html"
-      ? { "content-security-policy": "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'", "x-frame-options": "DENY" }
+      ? { "content-security-policy": "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'", "x-frame-options": "DENY" }
       : {}),
   });
   res.end(await fs.readFile(file));
