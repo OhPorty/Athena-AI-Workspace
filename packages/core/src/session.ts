@@ -55,6 +55,8 @@ export interface CreateAgentOptions {
   autoPages?: boolean;
   /** Long-term memory (facts kept across conversations). Default on; evals turn it off so runs don't affect each other. */
   longTermMemory?: boolean;
+  /** This person's code-mode choice (else config codeMode; off by default). */
+  codeMode?: boolean;
   /** This person's research-in-background choice (else config research.inBackground). */
   researchInBackground?: boolean;
   /** Whose long-term memory this conversation uses, when not its own account's (e.g. the owner's, for conversations started on this computer). */
@@ -216,6 +218,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const memories = openMemories(dbFile);
   const memoryOwner = session.accountId ?? opts.accountId ?? opts.memoryAccountId;
   const useMemory = (opts.longTermMemory ?? config.longTermMemory) !== false;
+  const codeMode = (opts.codeMode ?? config.codeMode) === true;
   const memoryTool = makeMemoryTool(memories, { accountId: memoryOwner, workspace: opts.cwd });
   // Notes belong to the same person as the memory.
   const notesTool = makeNotesTool(openNotes(dbFile), { accountId: memoryOwner });
@@ -285,6 +288,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
         contextWindow,
         systemPrompt: await buildSystemPrompt({ cwd: opts.cwd, model: `${helper.providerName}:${helper.model}`, scratchDir: ctx.scratchDir }),
         ask: ctx.ask,
+        codeMode,
       });
     },
   });
@@ -354,6 +358,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     hooks: config.hooks && !remote ? new Hooks(config.hooks, opts.cwd) : undefined,
     approvePlan: opts.approvePlan,
     mode,
+    codeMode,
     snapshot: snaps
       ? async (turn) => {
           store.addSnapshot(session!.id, turn, await snaps.take(`session ${session!.id} turn ${turn}`));

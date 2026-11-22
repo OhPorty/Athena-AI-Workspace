@@ -292,6 +292,13 @@ function You({ s, models, onSaved, onError, save }: { s: Settings; models: strin
       >
         <TriState id="p-research" value={p.researchInBackground} fallback={d.researchInBackground} onChange={(v) => set({ researchInBackground: v })} />
       </Row>
+      <Row
+        label="Code mode (experimental)"
+        hint="Athena writes short JavaScript scripts that call its tools, doing several steps per reply. Works best with larger models. Applies to new conversations"
+        everyone={owner && <Toggle label="Code mode for everyone" on={d.codeMode} onChange={(v) => save({ codeMode: v })} />}
+      >
+        <TriState id="p-code" value={p.codeMode} fallback={d.codeMode} onChange={(v) => set({ codeMode: v })} />
+      </Row>
     </>
   );
 }

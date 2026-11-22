@@ -6,7 +6,7 @@
 
 import type { AthenaClient } from "@athena/server";
 
-const PERSONAL = ["defaultModel", "defaultMode", "longTermMemory", "autoPages", "researchInBackground"];
+const PERSONAL = ["defaultModel", "defaultMode", "longTermMemory", "autoPages", "researchInBackground", "codeMode"];
 
 /** "on" -> true, "64k" -> 65536, "default" -> null; anything else stays text (JSON is accepted too). */
 export function parseValue(v: string): unknown {

@@ -129,9 +129,10 @@ export interface PersonalSettings {
   longTermMemory?: boolean;
   autoPages?: boolean;
   researchInBackground?: boolean;
+  codeMode?: boolean;
 }
 
-export const PERSONAL_KEYS = ["defaultModel", "defaultMode", "longTermMemory", "autoPages", "researchInBackground"] as const;
+export const PERSONAL_KEYS = ["defaultModel", "defaultMode", "longTermMemory", "autoPages", "researchInBackground", "codeMode"] as const;
 
 export function checkPersonal(p: Record<string, unknown>): PersonalSettings {
   const out: PersonalSettings = {};

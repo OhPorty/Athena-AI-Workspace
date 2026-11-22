@@ -42,6 +42,8 @@ export interface ToolContext {
   /** Ask the person. Resolves true when they allow it. */
   ask(req: PermissionRequest): Promise<boolean>;
   signal?: AbortSignal;
+  /** Code mode: run a script whose tool calls go through the agent's checks (set by the agent). */
+  runScript?: (code: string) => Promise<ToolResult>;
 }
 
 export interface ToolResult {

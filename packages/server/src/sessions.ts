@@ -335,7 +335,7 @@ export interface SessionManagerOptions {
   /** Start research in the background for a conversation (research.inBackground); calls back when it's done. */
   startResearch?: (input: { question: string; depth: string; workspace: string; sessionId: string; owner?: string; model?: string }, done: (summary: { content: string; page?: { path: string; title: string } }) => void) => string;
   /** Each person's own settings (default model and mode, memory, pages, research in background). */
-  personal?: (accountId: string | undefined) => { defaultModel?: string; defaultMode?: PermissionMode; longTermMemory?: boolean; autoPages?: boolean; researchInBackground?: boolean };
+  personal?: (accountId: string | undefined) => { defaultModel?: string; defaultMode?: PermissionMode; longTermMemory?: boolean; autoPages?: boolean; researchInBackground?: boolean; codeMode?: boolean };
   /** The owner's account, if there is one: conversations started on this computer share its memory. */
   ownerAccountId?: () => string | undefined;
 }
@@ -356,7 +356,7 @@ export class SessionManager {
   shutdown() {
     for (const l of this.live.values()) {
       l.stop();
-      l.agent.agent.background.stopAll();
+      l.agent.agent.close();
     }
   }
 
@@ -432,7 +432,7 @@ export class SessionManager {
       if (running) {
         // Open somewhere (e.g. the website) since its terminal closed: rebuild its tools around this connection in place,
         // so whoever is watching stays with it.
-        running.agent.agent.background.stopAll();
+        running.agent.agent.close();
         running.agent = await this.build(running, { model: running.agent.settings().model, cwd: workspace, resume: latest.id, accountId: account.id, remote: link });
         live = running;
       } else {
@@ -468,7 +468,7 @@ export class SessionManager {
     const l = this.live.get(id);
     if (l) {
       l.stop();
-      l.agent.agent.background.stopAll();
+      l.agent.agent.close();
       // Let a stopped turn finish writing before its conversation goes.
       for (let i = 0; i < 200 && l.busy; i++) await new Promise((r) => setTimeout(r, 50));
       if (l.busy) throw new HttpError(409, "The running turn didn't stop; try again in a moment.");
@@ -509,7 +509,7 @@ export class SessionManager {
         memoryAccountId: o.accountId ? undefined : this.opts.ownerAccountId?.(),
         ...(() => {
           const p = this.opts.personal?.(o.accountId) ?? {};
-          return { longTermMemory: p.longTermMemory, autoPages: p.autoPages, researchInBackground: p.researchInBackground };
+          return { longTermMemory: p.longTermMemory, autoPages: p.autoPages, researchInBackground: p.researchInBackground, codeMode: p.codeMode };
         })(),
         onToolProgress: (call, text) => live.broadcast({ type: "tool_progress", id: call.id, text }),
         startResearch: this.opts.startResearch

@@ -45,6 +45,8 @@ export interface AthenaConfig {
   /** Server-wide defaults (each person can change their own in settings). */
   longTermMemory?: boolean;
   autoPages?: boolean;
+  /** Code mode: the model calls tools from JavaScript it writes (a repl tool) instead of one call at a time. Default off. */
+  codeMode?: boolean;
   /** Language servers: on unless enabled is false; servers adds or replaces them by name. */
   lsp?: { enabled?: boolean; servers?: Record<string, { command: string[]; extensions: string[]; rootMarkers?: string[]; languageId?: string; initializationOptions?: unknown; disabled?: boolean }> };
   /** Skills and custom commands (by name) switched off. */

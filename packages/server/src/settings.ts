@@ -152,6 +152,7 @@ export class SettingsService {
             longTermMemory: this.config.longTermMemory !== false,
             autoPages: this.config.autoPages !== false,
             researchInBackground: !!this.config.research?.inBackground,
+            codeMode: this.config.codeMode === true,
           },
           ...(owner
             ? {
