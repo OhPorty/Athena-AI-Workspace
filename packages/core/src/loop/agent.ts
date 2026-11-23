@@ -3,7 +3,6 @@
 // There is deliberately no cap on rounds or tool calls (a turn ends when the
 // model is done, or when the person stops it).
 
-import { promises as fs } from "node:fs";
 import path from "node:path";
 import { SessionMonitor } from "../adapt/monitor.ts";
 import { THRESHOLDS, type ModelProfile } from "../adapt/profile.ts";
@@ -11,6 +10,7 @@ import { findMadeFiles, type MadeFile } from "../files/made.ts";
 import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
 import { ScriptVM } from "../code/vm.ts";
 import { makeReplTool, REPL_TOOL } from "../tools/repl.ts";
+import { pageTitle } from "../tools/show.ts";
 import type { Hooks } from "../extensions/hooks.ts";
 import { ConversationMemory, POLICIES } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
@@ -123,6 +123,8 @@ interface TurnState {
   madePage: boolean;
   /** .html files the turn wrote or edited, relative to the workspace: shown as pages when it ends. */
   htmlWritten: string[];
+  /** Pages already shown this turn (by the tools that made or showed them). */
+  pagesShown: Set<string>;
   /** Events from calls a running script makes, passed on as they happen. */
   queue: EventQueue;
 }
@@ -150,11 +152,7 @@ const PLAN_NOTE =
 
 const CHANGE_TOOLS = new Set(["write", "edit", "rename"]);
 
-/** A page's <title>, else its file name. */
-async function pageTitle(file: string): Promise<string> {
-  const head = await fs.readFile(file, "utf8").then((t) => t.slice(0, 4000), () => "");
-  return head.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() || path.basename(file);
-}
+
 
 /**
  * Notices a reply going round in circles: the same passage, word for word, again and again. (Thinking models do
@@ -295,7 +293,7 @@ export class Agent {
     const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
-    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, savedMemory: false, madePage: false, htmlWritten: [], queue: new EventQueue() };
+    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue() };
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
     const planFirst = (this.runOpts.planFirst ?? this.opts.planFirst) !== false;
     const baseMode = this.runOpts.mode ?? this.mode;
@@ -472,7 +470,7 @@ export class Agent {
           }
           // What the model made is what the person sees: the .html files it wrote open as pages, and then (as when it
           // made a page or a document) no page is made from its answer on top of them.
-          for (const rel of st.htmlWritten) {
+          for (const rel of st.htmlWritten.filter((p) => !st.pagesShown.has(p))) {
             st.madePage = true;
             yield { type: "page", path: rel, title: await pageTitle(path.join(this.opts.cwd, rel)) };
           }
@@ -553,7 +551,15 @@ export class Agent {
     const note = this.monitor.observe(call, raw, tool, !!tool && !tool.readOnly && !raw.isError);
     const result = note ? { ...raw, content: raw.content + note } : raw;
     yield { type: "tool_end", call, result, ms: Date.now() - started, parent };
-    if (result.page && !result.isError) yield { type: "page", ...result.page };
+    if (result.page && !result.isError) {
+      st.madePage = true;
+      st.pagesShown.add(result.page.path);
+      yield { type: "page", ...result.page };
+    }
+    if (result.files?.length && !result.isError) {
+      st.madePage = true;
+      yield { type: "files", files: result.files };
+    }
     if (!raw.isError && (call.name === "write" || call.name === "edit") && this.opts.showWrittenPages !== false) {
       const rel = path.relative(this.opts.cwd, path.resolve(this.opts.cwd, String(call.args.path ?? "")));
       if (/\.html?$/i.test(rel) && !rel.startsWith("..") && !path.isAbsolute(rel) && !st.htmlWritten.includes(rel)) st.htmlWritten.push(rel);

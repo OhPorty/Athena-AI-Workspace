@@ -86,16 +86,19 @@ export function fromHistory(messages: Message[]): Block[] {
         b.result = m.content;
         b.error = m.isError;
         if (b.name === "make_file" && !m.isError && typeof b.args.path === "string") made.push(b.args.path);
+        const offered = b.name === "show_file" && !m.isError ? m.content.match(/^Offered (.+) to the person to open or download\.$/)?.[1] : undefined;
+        if (offered) made.push(offered);
         const line = b.name === "memory" && !m.isError ? memoryLine(m.content) : undefined;
         if (line) out.push({ k: "memory", id: uid(), text: line });
-        const page = m.isError ? undefined : b.name === "research" ? m.content.match(/saved as (research\/[^\s]+\.html)/)?.[1] : b.name === "page" ? m.content.match(/^Made the page (pages\/[^\s]+\.html)/)?.[1] : undefined;
+        const shown = b.name === "show_file" && !m.isError ? m.content.match(/^Showed the page (.+?\.html?) \("(.*)"\) beside the chat/) : undefined;
+        const page = m.isError ? undefined : b.name === "research" ? m.content.match(/saved as (research\/[^\s]+\.html)/)?.[1] : b.name === "page" ? m.content.match(/^Made the page (pages\/[^\s]+\.html)/)?.[1] : shown?.[1];
         if (page) {
           if (b.args.auto) {
             const collapsed = collapseLastAnswer(out);
             out.length = 0;
             out.push(...collapsed);
           }
-          out.push({ k: "page", id: uid(), path: page, title: String(b.args.question ?? b.args.title ?? "Page") });
+          out.push({ k: "page", id: uid(), path: page, title: shown?.[2] ?? String(b.args.question ?? b.args.title ?? "Page") });
         }
       }
     }

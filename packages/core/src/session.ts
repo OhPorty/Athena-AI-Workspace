@@ -34,6 +34,7 @@ import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
 import { createProvider, OllamaProvider, resolveModel, type ModelInfo, type Provider, type ThinkingLevel } from "./providers/index.ts";
 import { githubRepoTool } from "./tools/github.ts";
+import { showFileTool } from "./tools/show.ts";
 import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
 import { makeWebTools } from "./tools/web.ts";
 
@@ -302,7 +303,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, showFileTool, ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,

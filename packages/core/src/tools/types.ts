@@ -51,6 +51,8 @@ export interface ToolResult {
   isError?: boolean;
   /** A page the tool made (an .html file in the workspace) for clients to show in a panel. */
   page?: { path: string; title: string };
+  /** Documents or images to offer the person to open or download (paths relative to the workspace). */
+  files?: { path: string; bytes: number }[];
 }
 
 export interface Tool {

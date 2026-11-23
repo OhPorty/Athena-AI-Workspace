@@ -30,6 +30,8 @@ export function describeTool(name: string, args: Record<string, unknown>): ToolW
       return args.background
         ? { done: "Started a background command", doing: "Starting a background command", ask: "start a background command", detail: short(args.command) }
         : { done: "Ran a command", doing: "Running a command", ask: "run a command", detail: short(args.command) };
+    case "show_file":
+      return { done: `Showed ${file}`, doing: `Showing ${file}`, ask: `show ${file}` };
     case "repl":
       return { done: "Ran a script", doing: "Running a script", ask: "run a script", detail: short(args.code) };
     case "bash_output":

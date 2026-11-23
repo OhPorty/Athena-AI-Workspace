@@ -117,4 +117,31 @@ describe("Agent", () => {
     expect(events.filter((e) => e.type === "page")).toEqual([{ type: "page", path: "edit-plan.html", title: "Creative Edit Plan" }]);
     expect(asked).toEqual([]);
   });
+
+  it("shows an existing file when asked: a page beside the chat, or a document to open", async () => {
+    const { showFileTool } = await import("../src/tools/show.ts");
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-agent-"));
+    await fs.writeFile(path.join(dir, "plan.html"), "<html><head><title>Edit Plan</title></head></html>");
+    await fs.writeFile(path.join(dir, "notes.pdf"), "%PDF-1.4");
+    await fs.writeFile(path.join(dir, "app.ts"), "x");
+    const ctx = { cwd: dir, readFiles: new Map(), allowedRoots: [], ask: async () => false };
+    expect(await showFileTool.run({ path: path.join(dir, "plan.html") }, ctx)).toMatchObject({ page: { path: "plan.html", title: "Edit Plan" } });
+    expect(await showFileTool.run({ path: "notes.pdf" }, ctx)).toMatchObject({ files: [{ path: "notes.pdf", bytes: 8 }] });
+    expect(await showFileTool.run({ path: "app.ts" }, ctx)).toMatchObject({ isError: true });
+    expect(await showFileTool.run({ path: "/etc/hostname" }, ctx)).toMatchObject({ isError: true, content: expect.stringContaining("outside the workspace") });
+    expect(await showFileTool.run({ path: "missing.html" }, ctx)).toMatchObject({ isError: true });
+
+    const provider = scripted([
+      [{ type: "tool_call", call: { id: "s", name: "show_file", args: { path: "plan.html" } } }, { type: "done", stopReason: "tool_calls" }],
+      [{ type: "text", text: `Here it is.\n\n${Array.from({ length: 12 }, (_, i) => `${i + 1}. Edit ${i * 5 + 2} is in section ${i + 1}.`).join("\n")}` }, { type: "done", stopReason: "end" }],
+    ]);
+    const asked: string[] = [];
+    const agent = new Agent({
+      provider, model: "m", tools: [...coreTools, showFileTool], cwd: dir, systemPrompt: "s", ask: async () => false, planFirst: false,
+      autoPage: async (req) => (asked.push(req), { path: "pages/x.html", title: "x", args: {} }),
+    });
+    const events = await collect(agent.run("Provide me the edit plan html to view please."));
+    expect(events.filter((e) => e.type === "page")).toEqual([{ type: "page", path: "plan.html", title: "Edit Plan" }]);
+    expect(asked).toEqual([]);
+  });
 });
