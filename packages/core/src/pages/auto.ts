@@ -14,8 +14,11 @@ const KIND_CUES: [PageKind, RegExp][] = [
   ["explainer", /\b(explain|how does|how do|walk me through|what is|what are|overview of|teach me|help me understand|architecture of)\b/i],
 ];
 
+/** "For review", "so I can review": the person will review something, which is not a request for a review. */
+const PERSON_REVIEWS = /\b(for (my |your |me to |you to |a )?review|(so )?(i|we) (can |will |could )?review|i'?ll review|to review it)\b/gi;
+
 export function requestedKind(request: string): PageKind | undefined {
-  return KIND_CUES.find(([, re]) => re.test(request))?.[0];
+  return KIND_CUES.find(([kind, re]) => re.test(kind === "review" ? request.replace(PERSON_REVIEWS, "") : request))?.[0];
 }
 
 /** Long enough and structured enough to read better as a page than as a chat message. */

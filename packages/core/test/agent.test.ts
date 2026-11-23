@@ -94,4 +94,27 @@ describe("Agent", () => {
     const events = await collect(agent.run("hi"));
     expect(events.at(-1)).toMatchObject({ type: "turn_end", reason: "error" });
   });
+
+  it("shows the .html file the model wrote as the page, and makes no page from its answer on top of it", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-agent-"));
+    const html = "<!DOCTYPE html><html><head><title>Creative Edit Plan</title></head><body>plan</body></html>";
+    const provider = scripted([
+      [
+        { type: "tool_call", call: { id: "w", name: "write", args: { path: path.join(dir, "edit-plan.html"), content: html } } },
+        { type: "done", stopReason: "tool_calls" },
+      ],
+      [
+        { type: "text", text: `Done.\n\n${Array.from({ length: 12 }, (_, i) => `${i + 1}. **Section ${i + 1}** gets edit number ${i * 7 + 3}.`).join("\n")}` },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    const asked: string[] = [];
+    const agent = new Agent({
+      provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", ask: async () => true, planFirst: false,
+      autoPage: async (req) => (asked.push(req), { path: "pages/x.html", title: "x", args: {} }),
+    });
+    const events = await collect(agent.run("Write an HTML plan and present it for me for review."));
+    expect(events.filter((e) => e.type === "page")).toEqual([{ type: "page", path: "edit-plan.html", title: "Creative Edit Plan" }]);
+    expect(asked).toEqual([]);
+  });
 });

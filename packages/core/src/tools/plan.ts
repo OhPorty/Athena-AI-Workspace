@@ -22,6 +22,9 @@ export interface PlanDecision {
   feedback?: string;
 }
 
+/** Documents to read rather than programs to run: changing one needs no run to count as done. */
+export const DOCUMENT_FILE = /\.(md|markdown|txt|html?|csv|rst|adoc)$/i;
+
 export class PlanState {
   steps: PlanStep[] = [];
   private tick = 0;
@@ -38,7 +41,7 @@ export class PlanState {
       this.lastRun = this.tick;
       this.changedSinceRun = [];
     }
-    if (kind === "change") {
+    if (kind === "change" && !(file && DOCUMENT_FILE.test(file))) {
       const name = file || "a file";
       if (!this.changedSinceRun.includes(name)) this.changedSinceRun.push(name);
       const step = this.steps.find((s) => s.status === "in_progress") ?? this.steps.find((s) => s.status === "pending");

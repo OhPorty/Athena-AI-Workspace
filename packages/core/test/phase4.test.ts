@@ -62,6 +62,15 @@ describe("todo: done means checked (small models)", () => {
     strict.record("other");
     expect((await todoTool.run({ steps: [{ text: "Read the code", status: "done" }] }, ctxWith(strict))).isError).toBeFalsy();
   });
+
+  it("a document needs no run to be done: there is nothing to run", async () => {
+    const plan = new PlanState(true);
+    await todoTool.run({ steps: [{ text: "Write the plan page", status: "in_progress" }] }, ctxWith(plan));
+    plan.record("change", "/home/me/Documents/edit-plan.html");
+    plan.record("change", "notes.md");
+    expect(plan.changedSinceRun).toEqual([]);
+    expect((await todoTool.run({ steps: [{ text: "Write the plan page", status: "done" }] }, ctxWith(plan))).isError).toBeFalsy();
+  });
 });
 
 function scripted(rounds: StreamEvent[][]): Provider & { requests: ChatRequest[] } {
@@ -92,10 +101,10 @@ describe("small models plan first", () => {
   it("can only look around until the plan is approved, then works and is reminded of unfinished steps", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-plan-"));
     const provider = scripted([
-      [call("1", "write", { path: "a.txt", content: "x" }), done()], // refused: plan mode
-      [call("2", "propose_plan", { summary: "Create a.txt", steps: ["Write a.txt", "Check it"] }), done()],
-      [call("3", "write", { path: "a.txt", content: "x" }), done()],
-      [{ type: "text", text: "Done." }, done("end")], // a.txt changed, nothing ran -> one reminder
+      [call("1", "write", { path: "a.js", content: "x" }), done()], // refused: plan mode
+      [call("2", "propose_plan", { summary: "Create a.js", steps: ["Write a.js", "Check it"] }), done()],
+      [call("3", "write", { path: "a.js", content: "x" }), done()],
+      [{ type: "text", text: "Done." }, done("end")], // a.js changed, nothing ran -> one reminder
       [{ type: "text", text: "Nothing to run for a text file." }, done("end")], // steps still open -> one reminder
       [{ type: "text", text: "Stopping here on purpose." }, done("end")],
     ]);
@@ -108,16 +117,16 @@ describe("small models plan first", () => {
         return { approved: true };
       },
     });
-    const events = await collect(agent.run("make a.txt"));
+    const events = await collect(agent.run("make a.js"));
     expect(provider.requests[0]!.tools!.map((t) => t.name)).not.toContain("write");
     expect(provider.requests[0]!.tools!.map((t) => t.name)).toContain("propose_plan");
     const toolMsgs = agent.messages.filter((m) => m.role === "tool");
     expect(toolMsgs[0]!.content).toContain("Nothing can be changed in plan mode");
-    expect(approvals).toEqual([["Write a.txt", "Check it"]]);
+    expect(approvals).toEqual([["Write a.js", "Check it"]]);
     expect(provider.requests[2]!.tools!.map((t) => t.name)).toContain("write");
-    expect(await fs.readFile(path.join(dir, "a.txt"), "utf8")).toBe("x");
+    expect(await fs.readFile(path.join(dir, "a.js"), "utf8")).toBe("x");
     expect(events.filter((e) => e.type === "mode").map((e) => (e as { mode: string }).mode)).toEqual(["plan", "full-auto"]);
-    expect(provider.requests[4]!.messages.at(-1)!.content).toContain("You changed a.txt and nothing has run successfully since");
+    expect(provider.requests[4]!.messages.at(-1)!.content).toContain("You changed a.js and nothing has run successfully since");
     expect(provider.requests[5]!.messages.at(-1)!.content).toContain("not marked done");
     expect(events.at(-1)).toEqual({ type: "turn_end", reason: "done" });
   });

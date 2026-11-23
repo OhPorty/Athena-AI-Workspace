@@ -62,6 +62,10 @@ describe("answers that become pages", () => {
     expect(requestedKind("Explain how the memory works")).toBe("explainer");
     expect(requestedKind("Summarize what you did today")).toBe("report");
     expect(requestedKind("Add a farewell function")).toBeUndefined();
+    // The person reviewing something isn't a request for a review.
+    expect(requestedKind("Write an HTML file with the changes, then present that HTML file for me for review.")).toBeUndefined();
+    expect(requestedKind("Draft the email so I can review it before sending")).toBeUndefined();
+    expect(requestedKind("Write the plan, then review it for gaps")).toBe("review");
     expect(worthAPage("short")).toBe(false);
     expect(worthAPage(`Findings:\n${"- an item that is long enough to count here\n".repeat(20)}`)).toBe(true);
   });

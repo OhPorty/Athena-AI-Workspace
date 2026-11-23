@@ -359,6 +359,8 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     approvePlan: opts.approvePlan,
     mode,
     codeMode,
+    // Pages are shown from this computer's disk; a folder on another computer has none here.
+    showWrittenPages: !remote,
     snapshot: snaps
       ? async (turn) => {
           store.addSnapshot(session!.id, turn, await snaps.take(`session ${session!.id} turn ${turn}`));
