@@ -222,6 +222,47 @@ export class RepeatWatch {
   }
 }
 
+/**
+ * Notices a thought that goes over the same ground again and again in slightly other words: how much of each stretch
+ * this thought has already said (runs of six words, whatever the numbers in them). Ordinary thinking, however long,
+ * stays far below this; measured on 317 long thoughts of ten models, only ones that were really stuck came above.
+ */
+export class CircleWatch {
+  private rest = "";
+  private words: string[] = [];
+  private seen = new Set<string>();
+  private said = 0;
+  private count = 0;
+  private inARow = 0;
+
+  constructor(
+    private readonly stretch = 700,
+    private readonly share = 0.45,
+    private readonly times = 3,
+  ) {}
+
+  add(chunk: string): boolean {
+    const text = this.rest + chunk;
+    // The last word may go on in the next chunk.
+    const cut = text.search(/[\p{L}\p{N}_.#-]+$/u);
+    this.rest = cut === -1 ? "" : text.slice(cut);
+    const whole = cut === -1 ? text : text.slice(0, cut);
+    for (const w of whole.toLowerCase().replace(/-?\d+(\.\d+)?/g, "#").match(/[\p{L}_#]+/gu) ?? []) {
+      this.words.push(w);
+      if (this.words.length > 6) this.words.shift();
+      if (this.words.length < 6) continue;
+      const run = this.words.join(" ");
+      if (this.seen.has(run)) this.said++;
+      this.seen.add(run);
+      if (++this.count < this.stretch) continue;
+      this.inARow = this.said / this.count >= this.share ? this.inARow + 1 : 0;
+      this.said = this.count = 0;
+      if (this.inARow >= this.times) return true;
+    }
+    return false;
+  }
+}
+
 /** A thought that went in circles, each sentence once, and of a long one the end. */
 export function withoutRepeats(text: string, keep = 1500): string {
   const seen = new Set<string>();
@@ -431,6 +472,8 @@ export class Agent {
         // A reply that goes round in circles is stopped as soon as it's noticed (see RepeatWatch).
         const thinkingWatch = new RepeatWatch();
         const textWatch = new RepeatWatch();
+        const circleWatch = new CircleWatch();
+        let circled = false;
         const round = new AbortController();
         const passAbort = () => round.abort();
         signal?.addEventListener("abort", passAbort);
@@ -465,7 +508,7 @@ export class Agent {
             } else if (ev.type === "thinking") {
               thinking += ev.text;
               yield ev;
-              if (thinkingWatch.add(ev.text)) {
+              if (thinkingWatch.add(ev.text) || (circled = circleWatch.add(ev.text))) {
                 repeated = "thinking";
                 break;
               }
@@ -497,7 +540,11 @@ export class Agent {
             this.memory.add({ role: "assistant", content: text, thinking: thinking || undefined });
             if (repeatsInARow > 1) return yield { type: "turn_end", reason: "error", error: "The model kept repeating the same thought, so this reply was stopped. Send a message to continue, or try another model." };
             const page = await this.pageNow(st, signal);
-            this.remind("[Your last reply kept repeating the same thought word for word, so it was stopped. Don't think it through again: make your next tool call now, as an actual tool call (not written inside your thinking), or give your answer.]" + page);
+            this.remind(
+              (circled
+                ? "[Your last thought kept going over the same ground, so it was stopped. What has to be calculated or traced, let the computer work out: run the project's own code on the numbers in question with a short script, or print them, and read the result. Make that tool call now, or give your answer.]"
+                : "[Your last reply kept repeating the same thought word for word, so it was stopped. Don't think it through again: make your next tool call now, as an actual tool call (not written inside your thinking), or give your answer.]") + page,
+            );
             yield { type: "notice", text: "Athena's reply was repeating itself, so it was stopped and asked to go on." };
             continue;
           }

@@ -4,6 +4,7 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { aboutMatrix } from "./matrix.ts";
 import { runInJail, type BrowserSetup, type Job } from "./jail.ts";
 
 export interface Fault {
@@ -149,6 +150,10 @@ export function landings(probe: Landing[]): string[] {
     lines.push(`- ${p.what}: of ${p.n} points ${parts.join(", ")}; w is ${p.w[0] === p.w[1] ? `${num(p.w[0])} for every point` : `${num(p.w[0])} to ${num(p.w[1])}`}.${p.hides.length ? ` (${p.hides.join("; ")})` : ""}${p.arrays.length ? ` (${p.arrays.join("; ")})` : ""}`);
     if (shown) continue;
     // The matrices as the shader has them, row by row (so that M * vec4(x, y, z, 1) can be read off).
+    for (const m of p.matrices) {
+      const about = aboutMatrix(m.v);
+      if (about) lines.push(`  ${m.name} ${about}.`);
+    }
     for (const m of p.matrices) lines.push(`  ${m.name}, as rows: ${[0, 1, 2, 3].map((r) => `[${[0, 4, 8, 12].map((c) => num(m.v[c + r] ?? 0)).join(", ")}]`).join(" ")}`);
     shown = "yes";
   }

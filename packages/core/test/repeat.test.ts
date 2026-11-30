@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProfile } from "../src/adapt/profile.ts";
-import { Agent, RepeatWatch, type AgentEvent } from "../src/loop/agent.ts";
+import { Agent, CircleWatch, RepeatWatch, type AgentEvent } from "../src/loop/agent.ts";
 import type { ChatRequest, Provider, StreamEvent } from "../src/providers/types.ts";
 import { coreTools } from "../src/tools/index.ts";
 
@@ -90,5 +90,42 @@ describe("a reply that repeats itself", () => {
     const { agent } = await agentWith(provider);
     const events = await collect(agent.run("fix it"));
     expect(events.at(-1)).toMatchObject({ type: "turn_end", reason: "error", error: expect.stringContaining("kept repeating") });
+  });
+
+  // The same ground in other words: sentences out of a small stock, in changing order, with changing numbers.
+  const STOCK = [
+    "the terrain at this point is above the camera so it should be visible from here", "wait, the view matrix has its translation in the last column of the matrix",
+    "so the camera looks along the positive axis and the terrain lies in front of it", "let me be more careful about how the rows and columns are stored in memory",
+    "if the point is in front of the camera then its depth has to be a positive number", "but the report says that none of the points of the terrain are inside of the view",
+  ];
+  const circling = (n: number) => Array.from({ length: n }, (_, i) => `${STOCK[(i * 7 + (i % 5)) % 6]} with ${(i * 13) % 97}.${i}. ${i % 4 ? "" : `Number ${i} again. `}`).join("\n");
+  const fresh = (n: number) => Array.from({ length: n * 12 }, (_, i) => `w${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + (Math.floor(i / 26) % 26))}${String.fromCharCode(97 + (Math.floor(i / 676) % 26))} `).join("");
+  const feed = (text: string, size = 37) => {
+    const w = new CircleWatch();
+    for (let i = 0; i < text.length; i += size) if (w.add(text.slice(i, i + size))) return i;
+    return -1;
+  };
+
+  it("is noticed when a thought goes over the same ground in other words, not when it is only long", () => {
+    expect(feed(circling(400))).toBeGreaterThan(0);
+    expect(new RepeatWatch().add(circling(400))).toBe(false); // not word for word
+    const whole = feed(circling(400), 37);
+    for (const size of [1, 5, 200]) expect(Math.abs(feed(circling(400), size) - whole), `pieces of ${size}`).toBeLessThan(250); // however it arrives
+    expect(feed(fresh(1500))).toBe(-1);
+    // Going back over something once or twice is ordinary.
+    expect(feed(fresh(300) + circling(60) + fresh(300).replaceAll("w", "v") + circling(60))).toBe(-1);
+  });
+
+  it("a circling thought is stopped, and the model is pointed at working it out by running something", async () => {
+    const { provider, requests } = streaming([
+      [{ type: "thinking", text: circling(2000) }, { type: "done", stopReason: "end" }],
+      [{ type: "text", text: "It's the matrix." }, { type: "done", stopReason: "end" }],
+    ]);
+    const { agent } = await agentWith(provider);
+    const events = await collect(agent.run("fix it"));
+    expect(requests[1]!.messages.at(-1)!.content).toMatch(/going over the same ground.*short script/);
+    const kept = agent.messages.find((m) => m.role === "assistant" && (m as { thinking?: string }).thinking) as { thinking: string };
+    expect(kept.thinking.length).toBeLessThan(1700);
+    expect(events.at(-1)).toEqual({ type: "turn_end", reason: "done" });
   });
 });
