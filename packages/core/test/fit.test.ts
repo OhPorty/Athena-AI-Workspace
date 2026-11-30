@@ -67,6 +67,15 @@ describe("files that don't fit together", () => {
     expect(await fitNote(ok, path.join(ok, "a.js"))).toBe("");
   });
 
+  it("finds a module loaded as a plain script", async () => {
+    const files = { "a.js": 'import { b } from "./b.js";\nb();\n', "b.js": "export function b() {}\n", "plain.js": "var x = 1;\n" };
+    const dir = await project({ ...files, "index.html": '<script src="plain.js"></script><script src="a.js"></script>' });
+    expect(await misfits(dir)).toEqual(['index.html loads a.js as a plain script, but it uses import or export: the script tag needs type="module".']);
+    expect(await fitNote(dir, path.join(dir, "a.js"))).toContain("plain script");
+    const ok = await project({ ...files, "index.html": '<script src="plain.js"></script><script type="module" src="./a.js"></script>' });
+    expect(await misfits(ok)).toEqual([]);
+  });
+
   it("sees a change made outside its own tools", async () => {
     const dir = await project({ "a.js": 'import { x } from "./b.js";\n', "b.js": "export const x = 1;\n" });
     expect(await misfits(dir)).toEqual([]);

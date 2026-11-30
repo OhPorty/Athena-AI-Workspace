@@ -48,10 +48,12 @@ interface Script {
   unsure: Set<string>;
   /** Ids looked up on the page. */
   ids: Set<string>;
+  /** It uses import or export, which only a module may. */
+  esm: boolean;
 }
 
 interface Page {
-  scripts: { src?: string; code?: Script }[];
+  scripts: { src?: string; code?: Script; module: boolean }[];
   ids: Set<string>;
 }
 
@@ -105,6 +107,17 @@ export async function misfits(root: string, only?: string): Promise<string[]> {
       if (!known) continue;
       const missing = [...members].filter((m) => !known.has(m) && !project.assigned.has(m) && !BUILTIN.has(m));
       if (missing.length) found.push(`${rel(file)} uses ${missing.map((m) => `${name}.${m}`).join(", ")}, but ${called ? `${imp.name}() in ${rel(target)} returns` : `${imp.name} in ${rel(target)} has`}: ${list(known)}.`);
+    }
+  }
+
+  for (const [pageFile, page] of project.pages) {
+    for (const s of page.scripts) {
+      if (s.module) continue;
+      const target = s.src ? resolveImport(project, pageFile, /^[./]/.test(s.src) ? s.src : `./${s.src}`) : undefined;
+      const script = s.code ?? (target ? project.scripts.get(target) : undefined);
+      if (script?.esm && involved(pageFile, ...(target ? [target] : []))) {
+        found.push(`${rel(pageFile)} ${s.src ? `loads ${s.src} as a plain script, but it` : "has a plain script that"} uses import or export: the script tag needs type="module".`);
+      }
     }
   }
 
@@ -236,8 +249,9 @@ function readPage(html: string): Page {
   const markup = body.replace(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi, (_, attrs: string, code: string) => {
     const src = attrs.match(/\bsrc\s*=\s*["']?([^"'\s>]+)/i)?.[1];
     const type = attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i)?.[1] ?? "";
-    if (src) page.scripts.push({ src });
-    else if (/^(module|text\/javascript|application\/javascript)?$/i.test(type)) page.scripts.push({ code: readScript(code) });
+    const module = /^module$/i.test(type);
+    if (src) page.scripts.push({ src, module });
+    else if (/^(module|text\/javascript|application\/javascript)?$/i.test(type)) page.scripts.push({ code: readScript(code), module });
     return "";
   });
   for (const m of markup.matchAll(/\sid\s*=\s*["']?([\w:.-]+)/gi)) page.ids.add(m[1]!);
@@ -245,7 +259,7 @@ function readPage(html: string): Page {
 }
 
 function readScript(code: string): Script {
-  const s: Script = { imports: [], reexports: [], returns: new Map(), holds: new Map(), made: new Map(), reads: new Map(), unsure: new Set(), ids: new Set() };
+  const s: Script = { imports: [], reexports: [], returns: new Map(), holds: new Map(), made: new Map(), reads: new Map(), unsure: new Set(), ids: new Set(), esm: false };
   let program: AnyNode;
   try {
     program = parse(code, { ecmaVersion: "latest", sourceType: "module", allowHashBang: true, allowAwaitOutsideFunction: true }) as unknown as AnyNode;
@@ -360,7 +374,7 @@ function readScript(code: string): Script {
       if (holds.has(local)) s.holds.set(name, holds.get(local));
     }
   }
-  const esm = exported.size > 0 || s.reexports.length > 0 || s.imports.length > 0;
+  const esm = (s.esm = exported.size > 0 || s.reexports.length > 0 || s.imports.length > 0);
   if (esm || !/\bexports\b/.test(code)) s.exports = exported; // otherwise CommonJS, whose exports aren't read here
   return s;
 }
