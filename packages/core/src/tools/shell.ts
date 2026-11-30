@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { classifyCommand } from "../permissions/commands.ts";
 import { writableRoots } from "./access.ts";
-import { fail, ok, type Tool } from "./types.ts";
+import { fail, ok, type Tool, type ToolResult } from "./types.ts";
 
 const require = createRequire(import.meta.url);
 let modules: string | undefined;
@@ -32,6 +33,36 @@ function clip(text: string): string {
   const head = text.slice(0, MAX_OUTPUT / 2);
   const tail = text.slice(-MAX_OUTPUT / 2);
   return `${head}\n[... ${text.length - MAX_OUTPUT} characters cut from the middle ...]\n${tail}`;
+}
+
+/** The port a process of this group listens on (Linux; undefined elsewhere). */
+export function listeningPort(group: number): number | undefined {
+  try {
+    const ports = new Map<string, number>();
+    for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+      for (const line of readFileSync(f, "utf8").split("\n").slice(1)) {
+        const c = line.trim().split(/\s+/);
+        if (c[3] === "0A") ports.set(c[9]!, parseInt(c[1]!.split(":").pop()!, 16));
+      }
+    }
+    if (!ports.size) return undefined;
+    for (const pid of readdirSync("/proc")) {
+      if (!/^\d+$/.test(pid)) continue;
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        if (Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]) !== group) continue;
+        for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+          const inode = readlinkSync(`/proc/${pid}/fd/${fd}`).match(/^socket:\[(\d+)\]$/)?.[1];
+          if (inode && ports.has(inode)) return ports.get(inode);
+        }
+      } catch {
+        /* gone, or not ours */
+      }
+    }
+  } catch {
+    /* no /proc here */
+  }
+  return undefined;
 }
 
 export const bashTool: Tool = {
@@ -76,7 +107,9 @@ export const bashTool: Tool = {
         detached: true,
       });
       let out = "";
+      let lastOutput = Date.now();
       const add = (d: Buffer) => {
+        lastOutput = Date.now();
         if (out.length < MAX_OUTPUT * 4) out += d.toString();
       };
       child.stdout.on("data", add);
@@ -95,7 +128,39 @@ export const bashTool: Tool = {
       }, timeout);
       const onAbort = () => killTree();
       ctx.signal?.addEventListener("abort", onAbort, { once: true });
+      let settled = false;
+      /** It goes on running, as a background command; the call itself is over. */
+      const leaveRunning = (say: (id: string, body: string) => ToolResult) => {
+        if (settled || !ctx.background) return;
+        settled = true;
+        clearTimeout(timer);
+        clearInterval(looking);
+        ctx.signal?.removeEventListener("abort", onAbort);
+        child.stdout.off("data", add);
+        child.stderr.off("data", add);
+        const job = ctx.background.adopt(command, child, out);
+        resolve(say(job.id, clip(out.trimEnd()) || "(no output)"));
+      };
+      // The command is over, but something it started (with &) still holds its output: that isn't worth waiting for.
+      child.on("exit", (code) => {
+        setTimeout(() => {
+          leaveRunning((id, body) => {
+            const still = `[Something it started is still running, as ${id}: bash_output shows what it prints, kill_shell stops it.]`;
+            return code === 0 ? ok(`${body}\n${still}`) : fail(`${body}\n[Exit code ${code}]\n${still}`);
+          });
+        }, 400);
+      });
+      // A server in the foreground never ends by itself: once it listens and has gone quiet, it moves to the background.
+      const looking = setInterval(() => {
+        if (settled || Date.now() - lastOutput < 2500 || !child.pid) return;
+        const port = listeningPort(child.pid);
+        if (port) leaveRunning((id, body) => ok(`${body}\n[It is serving on port ${port} and goes on as ${id}: bash_output shows what it prints, kill_shell stops it.]`));
+      }, 1500);
+      looking.unref();
       child.on("close", (code, sig) => {
+        clearInterval(looking);
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         ctx.signal?.removeEventListener("abort", onAbort);
         const body = clip(out.trimEnd()) || "(no output)";
@@ -105,6 +170,7 @@ export const bashTool: Tool = {
         else resolve(fail(`${body}\n[Exit code ${code ?? sig}]`));
       });
       child.on("error", (err) => {
+        clearInterval(looking);
         clearTimeout(timer);
         resolve(fail(`Could not start bash: ${err.message}`));
       });

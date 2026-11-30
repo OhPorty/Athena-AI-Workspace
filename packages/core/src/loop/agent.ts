@@ -12,6 +12,8 @@ import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../a
 import { ScriptVM } from "../code/vm.ts";
 import { makeReplTool, REPL_TOOL } from "../tools/repl.ts";
 import { faultKey, type PageCheck } from "../browser/check.ts";
+import { fileProblems } from "../tools/files.ts";
+import { FileWatch, type Changes } from "../tools/watch.ts";
 import { outlineFiles } from "../tools/outline.ts";
 import { misfits, shown } from "../tools/fit.ts";
 import { pageTitle } from "../tools/show.ts";
@@ -133,6 +135,8 @@ interface TurnState {
   /** The page has been run since the last change (by the model, or before the end). */
   pageRan: boolean;
   madePage: boolean;
+  /** The workspace's code files, to see what else than write and edit changes them. Not for another computer's folder. */
+  watch?: FileWatch;
   /** .html files the turn wrote or edited, relative to the workspace: shown as pages when it ends. */
   htmlWritten: string[];
   /** Pages already shown this turn (by the tools that made or showed them). */
@@ -163,6 +167,8 @@ const PLAN_NOTE =
   "[Plan mode: you can look around with read-only tools, but you cannot change anything yet. If the request needs changes, look at what you need to, then call propose_plan with the steps and wait for approval. If it needs no changes, just answer.]";
 
 const CHANGE_TOOLS = new Set(["write", "edit", "rename"]);
+/** These check what they change themselves. */
+const OWN_CHECKS = new Set(["write", "edit", "rename"]);
 
 
 
@@ -335,7 +341,7 @@ export class Agent {
     const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
-    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, pageRan: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue() };
+    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, pageRan: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue(), ...(this.opts.showWrittenPages !== false ? { watch: new FileWatch(this.opts.cwd) } : {}) };
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
     const planFirst = (this.runOpts.planFirst ?? this.opts.planFirst) !== false;
     const baseMode = this.runOpts.mode ?? this.mode;
@@ -504,6 +510,8 @@ export class Agent {
             }
             continue;
           }
+          // Also what changed while nothing was looking (a background command, a helper).
+          if (st.watch) this.noteChanges(await st.watch.changes(), st);
           // Files that don't fit together can't work: said once, with what is really there.
           if (st.scripts && this.opts.showWrittenPages !== false && !remindedMisfits) {
             const found = await misfits(this.opts.cwd).catch(() => []);
@@ -615,6 +623,7 @@ export class Agent {
       st.snapshotTaken = true;
       await this.opts.snapshot(this.memory.currentTurn).catch(() => undefined); // undo is a convenience; never block work on it
     }
+    if (changes) await st.watch?.start();
     let raw: ToolResult | undefined;
     if (hooks?.has("before_tool")) {
       const h = await hooks.run("before_tool", { ...sessionInfo, tool: call.name, args: call.args }, call.name);
@@ -632,6 +641,17 @@ export class Agent {
       const h = await hooks.run("after_tool", { ...sessionInfo, tool: call.name, args: call.args, result: raw.content, is_error: !!raw.isError }, call.name);
       for (const p of h.problems) yield { type: "notice", text: p };
       if (h.act) raw = { ...raw, content: `${raw.content}\n\n[A hook says:] ${h.message}` };
+    }
+    // Files changed another way than by write and edit get the same checks, and count the same.
+    let filesChanged = false;
+    if (changes && st.watch) {
+      const diff = await st.watch.changes();
+      if (!OWN_CHECKS.has(call.name) && (diff.changed.length || diff.deleted.length)) {
+        filesChanged = true;
+        this.noteChanges(diff, st);
+        const about = await this.aboutChanges(diff, ctx);
+        raw = { ...raw, content: `${raw.content}\n\n${about}` };
+      }
     }
     const note = this.monitor.observe(call, raw, tool, !!tool && !tool.readOnly && !raw.isError);
     const result = note ? { ...raw, content: raw.content + note } : raw;
@@ -657,10 +677,37 @@ export class Agent {
     if (call.name === "run_page") st.pageRan = true;
     if (!raw.isError && CHANGE_TOOLS.has(call.name)) plan.record("change", String(call.args.path ?? ""));
     // A successful make_file built the file from its content: that is the check.
-    else if (!raw.isError && ((call.name === "bash" && !isReadOnlyCommand(String(call.args.command ?? ""))) || call.name === "make_file" || call.name === "run_page")) plan.record("run");
-    else if (call.name !== REPL_TOOL) plan.record("other");
+    // (A command that changed code is a change, whatever else it ran: the code as it is now hasn't run yet.)
+    else if (!raw.isError && ((call.name === "bash" && !filesChanged && !isReadOnlyCommand(String(call.args.command ?? ""))) || call.name === "make_file" || call.name === "run_page")) plan.record("run");
+    else if (call.name !== REPL_TOOL && !filesChanged) plan.record("other");
     if (call.name === "todo" || call.name === "propose_plan") yield { type: "plan", steps: plan.steps.map((s) => ({ ...s })) };
     return result;
+  }
+
+  /** Changed files count as the turn's work, however they were changed. */
+  private noteChanges(diff: Changes, st: TurnState) {
+    if (!diff.changed.length && !diff.deleted.length) return;
+    st.changedSomething = true;
+    st.pageRan = false;
+    const rel = (p: string) => path.relative(this.opts.cwd, p).split(path.sep).join("/");
+    for (const p of [...diff.changed, ...diff.deleted]) if (/\.(m?js|html?)$/i.test(p)) st.scripts = true;
+    for (const p of diff.changed) if (/\.html?$/i.test(p) && !st.htmlWritten.includes(rel(p))) st.htmlWritten.push(rel(p));
+    for (const p of diff.changed.slice(0, 12)) st.plan.record("change", rel(p));
+  }
+
+  /** For the result of the command that changed them: which files, and what is wrong with them now. */
+  private async aboutChanges(diff: Changes, ctx: ToolContext): Promise<string> {
+    const rel = (p: string) => path.relative(this.opts.cwd, p);
+    const list = (ps: string[]) => ps.slice(0, 8).map(rel).join(", ") + (ps.length > 8 ? ` and ${ps.length - 8} more` : "");
+    const problems: string[] = [];
+    const looked = diff.changed.slice(0, 6);
+    for (const p of looked) {
+      const bad = await fileProblems(ctx, p).catch(() => "");
+      if (bad) problems.push(`${rel(p)}: ${bad}`);
+    }
+    const what = [diff.changed.length ? `changed ${list(diff.changed)}` : "", diff.deleted.length ? `deleted ${list(diff.deleted)}` : ""].filter(Boolean).join(" and ");
+    if (problems.length) return `[This ${what}. There is a problem to fix:\n${problems.join("\n").slice(0, 2500)}]`;
+    return `[This ${what}. No problems found${diff.changed.length > looked.length ? " in those checked" : ""}.]`;
   }
 
   /** Wait for a tool, passing on the events of the calls its script makes as they happen. */

@@ -164,6 +164,14 @@ function changed(what: string, note: string, { check, fit }: { check: string; fi
   return `${what}, but there is a problem to fix:${failed ? check : ""}${fit}${note ? `\n${note.trim()}` : ""}`;
 }
 
+/** What a changed file's own checks say (problems only), as one text; "" when there are none. */
+export async function fileProblems(ctx: ToolContext, abs: string): Promise<string> {
+  const content = await fs.readFile(abs, "utf8").catch(() => undefined);
+  if (content === undefined) return "";
+  const { check, fit } = await checks(ctx, abs, content);
+  return `${/FAILED|errors in this file now/.test(check) ? check : ""}${fit}`.trim();
+}
+
 async function checks(ctx: ToolContext, abs: string, content: string): Promise<{ check: string; fit: string }> {
   return {
     check: (await editDiagnostics(ctx, abs, content)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell)),

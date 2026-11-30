@@ -52,6 +52,19 @@ export class BackgroundJobs {
     return job;
   }
 
+  /** Take over a command that is still running (its output so far, and from here on). */
+  adopt(command: string, child: ChildProcess, output: string): Job {
+    const job: Job = { id: `bg${this.next++}`, command, child, output, readUpTo: output.length, dropped: 0, started: Date.now() };
+    const add = (d: Buffer) => {
+      if (job.output.length < MAX_KEPT) job.output += d.toString();
+    };
+    child.stdout?.on("data", add);
+    child.stderr?.on("data", add);
+    child.on("close", (code, sig) => (job.exit = code ?? sig ?? "unknown"));
+    this.jobs.set(job.id, job);
+    return job;
+  }
+
   read(id: string): string | undefined {
     const job = this.jobs.get(id);
     if (!job) return undefined;
