@@ -4,6 +4,7 @@ import { allowRead, declinedOutside, writableRoots } from "./access.ts";
 import { editDiagnostics } from "../lsp/diagnostics.ts";
 import { syntaxNote } from "./checks.ts";
 import { displayPath, isInside, resolvePath } from "./paths.ts";
+import { mayHavePrefix, meantContent, meantEdit, PREFIX_NOTE } from "./prefix.ts";
 import { fail, ok, type Tool, type ToolContext } from "./types.ts";
 
 const DEFAULT_LINES = 2000;
@@ -96,14 +97,19 @@ export const writeTool: Tool = {
       if (readAt !== current) return fail(`${shown} changed since you read it. Read it again first.`);
     }
     if (!(await allowWrite(ctx, "write", abs, current === undefined ? "Create" : "Overwrite"))) return fail("The person declined this write.");
-    const content = String(args.content ?? "");
+    let content = String(args.content ?? "");
+    let note = "";
+    if (current !== undefined && mayHavePrefix(content)) {
+      const meant = meantContent(await fs.readFile(abs, "utf8"), content);
+      if (meant.changed) [content, note] = [meant.content, PREFIX_NOTE];
+    }
     await fs.mkdir(path.dirname(abs), { recursive: true });
     await fs.writeFile(abs, content);
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
     // A trailing newline ends the last line; it doesn't start another one.
     const lines = content === "" ? 0 : content.replace(/\n$/, "").split("\n").length;
     const check = (await editDiagnostics(ctx, abs, content)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell));
-    return ok(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} line${lines === 1 ? "" : "s"}).${check}`);
+    return ok(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} line${lines === 1 ? "" : "s"}).${note}${check}`);
   },
 };
 
@@ -130,11 +136,10 @@ export const editTool: Tool = {
     const readAt = ctx.readFiles.get(abs);
     if (readAt === undefined) return fail(`Read ${shown} first, then edit it.`);
     if (readAt !== current) return fail(`${shown} changed since you read it. Read it again first.`);
-    const oldText = String(args.old_text ?? "");
-    const newText = String(args.new_text ?? "");
-    if (oldText === "") return fail("old_text is empty. Give the exact text to replace.");
-    if (oldText === newText) return fail("old_text and new_text are the same, so nothing would change.");
+    if (String(args.old_text ?? "") === "") return fail("old_text is empty. Give the exact text to replace.");
     const text = await fs.readFile(abs, "utf8");
+    const { oldText, newText, changed } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
+    if (oldText === newText) return fail("old_text and new_text are the same, so nothing would change.");
     const count = text.split(oldText).length - 1;
     if (count === 0) return fail(`old_text was not found in ${shown}.${closestHint(text, oldText)}`);
     if (count > 1 && !args.replace_all) {
@@ -145,7 +150,7 @@ export const editTool: Tool = {
     await fs.writeFile(abs, updated);
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
     const check = (await editDiagnostics(ctx, abs, updated)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell));
-    return ok(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}.${check}`);
+    return ok(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}.${changed ? PREFIX_NOTE : ""}${check}`);
   },
 };
 

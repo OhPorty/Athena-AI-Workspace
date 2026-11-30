@@ -4,6 +4,7 @@
 // commands), so the model sees no difference. The connector resolves every
 // path and refuses anything outside the folder; commands run in its sandbox.
 
+import { mayHavePrefix, meantContent, meantEdit, PREFIX_NOTE } from "../tools/prefix.ts";
 import { classifyCommand } from "../permissions/commands.ts";
 import { closestHint } from "../tools/files.ts";
 import { fail, ok, type Tool, type ToolContext } from "../tools/types.ts";
@@ -130,12 +131,18 @@ export function remoteTools(host: RemoteHost): Tool[] {
         if (readAt === undefined) return fail(`${st.path} already exists. Read it first, then write or edit it.`);
         if (readAt !== st.mtime) return fail(`${st.path} changed since you read it. Read it again first.`);
       }
-      const content = String(args.content ?? "");
+      let content = String(args.content ?? "");
+      let note = "";
+      if (st.exists && mayHavePrefix(content)) {
+        const now = await call<ReadResult>(host, "read", { path: place(args.path) });
+        const meant = isErr(now) ? undefined : meantContent(now.text ?? "", content);
+        if (meant?.changed) [content, note] = [meant.content, PREFIX_NOTE];
+      }
       const w = await call<{ path: string; mtime: number }>(host, "write", { path: place(args.path), text: content });
       if (isErr(w)) return fail(w);
       ctx.readFiles.set(key(w.path), w.mtime);
       const lines = content === "" ? 0 : content.replace(/\n$/, "").split("\n").length;
-      return ok(`${st.exists ? "Wrote" : "Created"} ${w.path} (${lines} line${lines === 1 ? "" : "s"}).`);
+      return ok(`${st.exists ? "Wrote" : "Created"} ${w.path} (${lines} line${lines === 1 ? "" : "s"}).${note}`);
     },
   };
 
@@ -154,10 +161,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
       required: ["path", "old_text", "new_text"],
     },
     async run(args, ctx) {
-      const oldText = String(args.old_text ?? "");
-      const newText = String(args.new_text ?? "");
-      if (oldText === "") return fail("old_text is empty. Give the exact text to replace.");
-      if (oldText === newText) return fail("old_text and new_text are the same, so nothing would change.");
+      if (String(args.old_text ?? "") === "") return fail("old_text is empty. Give the exact text to replace.");
       const r = await call<ReadResult>(host, "read", { path: place(args.path) });
       if (isErr(r)) return fail(/no such|not found|doesn't exist/i.test(r) ? `No file at ${place(args.path)}. Use write to create it.` : r);
       if (r.binary) return fail(`${r.path} is a binary file.`);
@@ -165,6 +169,8 @@ export function remoteTools(host: RemoteHost): Tool[] {
       if (readAt === undefined) return fail(`Read ${r.path} first, then edit it.`);
       if (readAt !== r.mtime) return fail(`${r.path} changed since you read it. Read it again first.`);
       const text = r.text ?? "";
+      const { oldText, newText, changed } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
+      if (oldText === newText) return fail("old_text and new_text are the same, so nothing would change.");
       const count = text.split(oldText).length - 1;
       if (count === 0) return fail(`old_text was not found in ${r.path}.${closestHint(text, oldText)}`);
       if (count > 1 && !args.replace_all) return fail(`old_text appears ${count} times in ${r.path}. Include more surrounding lines so it matches once, or set replace_all.`);
@@ -172,7 +178,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
       const w = await call<{ path: string; mtime: number }>(host, "write", { path: r.path, text: updated, expectMtime: r.mtime });
       if (isErr(w)) return fail(w);
       ctx.readFiles.set(key(w.path), w.mtime);
-      return ok(`Edited ${w.path}${count > 1 ? ` (${count} replacements)` : ""}.`);
+      return ok(`Edited ${w.path}${count > 1 ? ` (${count} replacements)` : ""}.${changed ? PREFIX_NOTE : ""}`);
     },
   };
 

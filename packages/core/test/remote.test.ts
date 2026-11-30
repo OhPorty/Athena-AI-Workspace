@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { MachineInfo, RemoteHost } from "../src/remote/host.ts";
+import { remoteTools } from "../src/remote/tools.ts";
 import { createAgent } from "../src/session.ts";
 import type { ChatRequest, Provider, StreamEvent } from "../src/providers/types.ts";
 
@@ -47,6 +48,18 @@ function fakeHost(info: Partial<MachineInfo> = {}) {
 const call = (id: string, name: string, args: Record<string, unknown>): StreamEvent => ({ type: "tool_call", call: { id, name, args } });
 
 describe("a folder on another computer", () => {
+  it("leaves out the prefix of read when a model copies it into an edit or a rewrite", async () => {
+    const { host, files } = fakeHost();
+    files.set("a.py", { text: "def f():\n    return 1\n", mtime: 1 });
+    const ctx = { cwd: "/", readFiles: new Map<string, number>(), allowedRoots: [], ask: async () => true };
+    const tool = (name: string) => remoteTools(host).find((t) => t.name === name)!;
+    await tool("read").run({ path: "a.py" }, ctx);
+    expect((await tool("edit").run({ path: "a.py", old_text: "2\t    return 1", new_text: "2\t    return 2" }, ctx)).content).toContain("left out");
+    expect(files.get("a.py")!.text).toBe("def f():\n    return 2\n");
+    expect((await tool("write").run({ path: "a.py", content: "\tdef f():\n\t    return 2\n\n\tprint(f())\n" }, ctx)).content).toContain("left out");
+    expect(files.get("a.py")!.text).toBe("def f():\n    return 2\n\nprint(f())\n");
+  });
+
   it("gets the remote file and command tools, nothing that touches this computer's disk, and its ATHENA.md", async () => {
     const { host, files, calls } = fakeHost();
     const seen: ChatRequest[] = [];

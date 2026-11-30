@@ -83,6 +83,55 @@ describe("read / write / edit", () => {
   });
 });
 
+describe("the prefix of read, copied into an edit or a rewrite", () => {
+  const JS = "let n = 1;\n\nexport function f() {\n  return n;\n}\n";
+  const put = async (name: string, text: string) => {
+    await fs.writeFile(path.join(dir, name), text);
+    await readTool.run({ path: name }, ctx);
+  };
+  const text = (name: string) => fs.readFile(path.join(dir, name), "utf8");
+  const edit = (name: string, old_text: string, new_text: string) => editTool.run({ path: name, old_text, new_text }, ctx);
+
+  it("is left out of edits: the tab alone, or the number too", async () => {
+    await put("a.js", JS);
+    const r = await edit("a.js", "\tlet n = 1;\n\n\texport function f() {", "\tlet n = 2;\n\n\texport function f() {\n\t  n++;");
+    expect(r.content).toContain("left out");
+    expect(await text("a.js")).toBe("let n = 2;\n\nexport function f() {\n  n++;\n  return n;\n}\n");
+    await edit("a.js", "5\t  return n;\n6\t}", "5\t  return n * 2;\n}"); // the new text with it or without
+    expect(await text("a.js")).toBe("let n = 2;\n\nexport function f() {\n  n++;\n  return n * 2;\n}\n");
+  });
+
+  it("is left out of rewrites when the file shows it doesn't belong", async () => {
+    await put("a.js", JS);
+    expect((await writeTool.run({ path: "a.js", content: "\tlet n = 5;\n\n\texport function f() {\n\t  return n;\n\t}\n" }, ctx)).content).toContain("left out");
+    expect(await text("a.js")).toBe(JS.replace("1", "5"));
+    await writeTool.run({ path: "a.js", content: "1\tlet n = 6;\n2\t\n3\texport function f() {\n4\t  return n;\n5\t}" }, ctx);
+    expect(await text("a.js")).toBe(JS.replace("1", "6").trimEnd());
+  });
+
+  it("never changes text that is right as it stands", async () => {
+    await put("Makefile", "all:\n\tcc a.c\n\tcc b.c\n");
+    expect((await edit("Makefile", "\tcc a.c\n\tcc b.c", "\tcc a.c b.c")).content).not.toContain("left out");
+    expect(await text("Makefile")).toBe("all:\n\tcc a.c b.c\n");
+    await put("t.tsv", "1\tone\n2\ttwo\n");
+    await writeTool.run({ path: "t.tsv", content: "1\tone\n2\ttwo\n3\tthree\n" }, ctx);
+    expect(await text("t.tsv")).toBe("1\tone\n2\ttwo\n3\tthree\n");
+    await writeTool.run({ path: "new.txt", content: "\ta\n\tb\n" }, ctx); // a new file says nothing
+    expect(await text("new.txt")).toBe("\ta\n\tb\n");
+    await put("other.txt", "alpha\nbeta\n");
+    await writeTool.run({ path: "other.txt", content: "1\tx\n2\ty\n" }, ctx); // nothing to do with the old lines
+    expect(await text("other.txt")).toBe("1\tx\n2\ty\n");
+  });
+
+  it("doesn't turn a miss into a match in the middle of a line, or guess at a mix", async () => {
+    await put("a.js", "  foo();\n");
+    expect((await edit("a.js", "\tfoo();", "\tbar();")).isError).toBe(true);
+    await put("b.go", "package a\nfunc f() {\n\tx()\n}\n");
+    expect((await edit("b.go", "\tfunc f() {", "func f() {\n\ty()")).isError).toBe(true);
+    expect(await text("b.go")).toBe("package a\nfunc f() {\n\tx()\n}\n");
+  });
+});
+
 describe("reading outside the workspace", () => {
   it("asks once per folder, and refuses when declined", async () => {
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), "athena-outside-"));
