@@ -17,6 +17,7 @@ import { fileProblems } from "../tools/files.ts";
 import { FileWatch, type Changes } from "../tools/watch.ts";
 import { outlineFiles } from "../tools/outline.ts";
 import { misfits, shown } from "../tools/fit.ts";
+import { leftover, Trials } from "../tools/trials.ts";
 import { pageTitle } from "../tools/show.ts";
 import type { Hooks } from "../extensions/hooks.ts";
 import { ConversationMemory, estimateTokens, POLICIES, REMINDER } from "../memory/memory.ts";
@@ -284,6 +285,8 @@ export class Agent {
   /** The session's permission mode; change it any time with setMode. */
   mode: PermissionMode;
   private readFiles = new Map<string, number>();
+  /** Changes made while the page's fault stayed. */
+  private trials: Trials;
   private allowedRoots: string[] = [];
   private toolsByName: Map<string, Tool>;
   private monitor: SessionMonitor;
@@ -299,6 +302,7 @@ export class Agent {
     const system = this.systemPrompt();
     this.memory =
       opts.memory ?? new ConversationMemory({ systemPrompt: system, policy: POLICIES[this.profile.tier], contextWindow: opts.contextWindow ?? 32768 });
+    this.trials = new Trials(this.memory.trials, (t) => this.memory.saveTrials(t));
     this.memory.setSystemPrompt(system);
     this.memory.setLimits(POLICIES[this.profile.tier], opts.contextWindow ?? 32768);
     // Not for a folder on another computer: its files aren't on this disk.
@@ -615,6 +619,13 @@ export class Agent {
             if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
             st.pageRan = true;
             if (c) st.pageSaid = pageGist(c);
+            const vain = c ? await this.pageHeard(c) : "";
+            if (c?.verdict === "yes" && vain) {
+              plan.record("run");
+              this.remind(vain);
+              yield { type: "notice", text: "Athena was asked about earlier changes that didn't fix the page." };
+              continue;
+            }
             if (c?.verdict === "yes") plan.record("run");
             else if (c?.verdict === "no" && !pageFaults.has(faultKey(c))) {
               pageFaults.add(faultKey(c));
@@ -679,7 +690,7 @@ export class Agent {
             continue;
           }
           const made = yield* this.execute(call, ctx, turnMode, st);
-          const about = this.pageNews(st);
+          const about = await this.pageNews(st);
           // First: at the end of a long result it isn't taken in.
           const result = about ? { ...made, content: `${about}\n\n${made.content}` } : made;
           this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
@@ -716,8 +727,16 @@ export class Agent {
     if (!c || c.verdict === "unknown" || signal?.aborted) return;
     st.pageRun = undefined;
     st.pageSaid = pageGist(c);
+    const vain = await this.pageHeard(c); // (what a person fixed by hand in between, say)
     this.memory.add({ role: "assistant", content: "", toolCalls: [call] });
-    this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content, isError: c.verdict === "no" });
+    this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: vain ? `${content}\n${vain}` : content, isError: c.verdict === "no" });
+  }
+
+  /** The model hears of a run: the next is compared with it. Gives the changes that were tried in vain, when their fault is gone. */
+  private async pageHeard(c: PageCheck): Promise<string> {
+    c.told?.();
+    if (c.verdict === "unknown") return "";
+    return leftover(this.opts.cwd, this.trials.saw(c.verdict === "no" ? faultKey(c) : undefined));
   }
 
   private startPageRun(st: TurnState, signal?: AbortSignal): PageRun {
@@ -757,11 +776,12 @@ export class Agent {
     st.pageRun = undefined;
     if (!c || c.verdict === "unknown") return "";
     st.pageSaid = pageGist(c);
-    return `\n[How the page runs with the files as they are now: ${c.report.slice(0, 2500)}]`;
+    const vain = await this.pageHeard(c);
+    return `\n[How the page runs with the files as they are now: ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}`;
   }
 
   /** For the next result: how the page runs since the last change, when that is news. */
-  private pageNews(st: TurnState): string {
+  private async pageNews(st: TurnState): Promise<string> {
     const run = st.pageRun;
     if (!run?.finished) return "";
     const c = run.check;
@@ -771,9 +791,10 @@ export class Agent {
       st.plan.record("run");
       st.pageRan = true;
     }
+    const vain = await this.pageHeard(c);
     if (st.pageSaid === pageGist(c)) return c.verdict === "no" ? "[The page was run again with the files as they are now: the same as before, so the change made no difference to what is seen.]" : "";
     st.pageSaid = pageGist(c);
-    return `[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]`;
+    return `[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}`;
   }
 
   /**
@@ -824,6 +845,14 @@ export class Agent {
         raw = { ...raw, content: `${raw.content}\n\n${about}` };
       }
     }
+    if (raw.pageCheck) {
+      const vain = await this.pageHeard(raw.pageCheck);
+      if (vain) raw = { ...raw, content: `${raw.content}\n${vain}` };
+    }
+    if (!raw.isError && (call.name === "edit" || call.name === "write")) {
+      const p = path.relative(this.opts.cwd, path.resolve(this.opts.cwd, String(call.args.path ?? ""))).split(path.sep).join("/");
+      this.trials.changed(call.name === "edit" ? { path: p, from: String(call.args.old_text ?? ""), to: String(call.args.new_text ?? "") } : { path: p });
+    }
     const note = this.monitor.observe(call, raw, tool, !!tool && !tool.readOnly && !raw.isError);
     const result = note ? { ...raw, content: raw.content + note } : raw;
     yield { type: "tool_end", call, result, ms: Date.now() - started, parent };
@@ -847,6 +876,7 @@ export class Agent {
     if (!raw.isError && (CHANGE_TOOLS.has(call.name) || changes)) st.pageRan = false;
     if (call.name === "run_page") {
       st.pageRan = true;
+      if (raw.pageCheck) st.pageSaid = pageGist(raw.pageCheck);
       st.pageRun?.stop();
       st.pageRun = undefined;
     }

@@ -117,10 +117,17 @@ real("running a page", { timeout: 120_000, concurrent: true }, () => {
     const dir = await project(GAME());
     const runs = new PageRuns();
     const job = { page: "index.html", steps: [{ do: "wait", seconds: 0.1 }] };
-    expect((await runs.run(setup!, dir, job)).report).not.toContain("Since the last run");
+    const first = await runs.run(setup!, dir, job);
+    expect(first.report).not.toContain("Since the last run");
+    await runs.run(setup!, dir, job);
+    expect((await runs.run(setup!, dir, job)).report).not.toContain("Since the last run"); // the model has heard of none yet
+    first.told!();
     await new Promise((r) => setTimeout(r, 30));
     expect((await runs.run(setup!, dir, job)).report).toContain("Since the last run (no file changed since): no difference.");
     await fs.writeFile(path.join(dir, "js/main.js"), GAME()["js/main.js"].replace("gl.drawArrays(gl.TRIANGLES, 0, 3);", ""));
+    // One that ran in between, unheard, isn't what it is compared with.
+    await runs.run(setup!, dir, job);
+    await new Promise((r) => setTimeout(r, 30));
     const broken = await runs.run(setup!, dir, job);
     expect(broken.report.split("\n")[1]).toMatch(/^Since the last run \(changed since: js\/main\.js\): draw calls at the start [1-9]\d*, now 0; .*It drew before: one of these changes stopped it\.$/);
   });
@@ -200,13 +207,17 @@ http.createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<
     await new Promise((r) => setTimeout(r, 60));
     const one = await runs.run(setup!, dir, job);
     expect(one.report).toContain("served");
-    expect(await runs.run(setup!, dir, job, undefined, true)).toBe(one);
+    const starts = Date.now();
+    expect((await runs.run(setup!, dir, job, undefined, true)).report).toBe(one.report);
+    expect(Date.now() - starts).toBeLessThan(500); // not run again
     await fs.writeFile(path.join(dir, "new.js"), "1");
     await new Promise((r) => setTimeout(r, 60));
-    const two = await runs.run(setup!, dir, job, undefined, true);
-    expect(two).not.toBe(one);
+    await runs.run(setup!, dir, job, undefined, true);
+    expect(Date.now() - starts).toBeGreaterThan(1500);
+    const again = Date.now();
     await fs.rm(path.join(dir, "new.js"));
-    expect(await runs.run(setup!, dir, job, undefined, true)).not.toBe(two);
+    await runs.run(setup!, dir, job, undefined, true);
+    expect(Date.now() - again).toBeGreaterThan(1500);
     // One that is stopped ends at once and leaves nothing to compare with.
     expect((await runs.run(setup!, dir, job, AbortSignal.abort())).verdict).toBe("unknown");
   });
@@ -396,6 +407,22 @@ describe("the page is run when a turn starts and after changes", () => {
     expect(r.stopped).toBe(1);
     const bad = await run({ results: [no("x"), no("later"), yes], rounds: [write("a", 'import { nope } from "./b.js";\nnope();\n'), write("b", "export const other = 1;\n"), wait("w"), say("I'll leave it."), say("Really.")] });
     expect(bad.results.slice(1).join()).not.toContain("The page was run");
+  });
+
+  it("once it works, the changes that made no difference before are put up for decision, once; only those still there", async () => {
+    const edit = (id: string, from: string, to: string) => use("edit", { path: "a.js", old_text: from, new_text: to }, id);
+    const file = "export const x = 1;\nexport const y = 2;\nexport const z = 3;\nexport const w = 4;\n";
+    const r = await run({
+      results: [no("blue 10"), no("blue 11"), no("blue 12"), no("blue 13"), no("crash"), no("blue 14"), yes, yes],
+      rounds: [write("a", file), wait("w0"), edit("e1", "x = 1", "x = 11"), wait("w1"), edit("e2", "y = 2", "y = 22"), wait("w2"), edit("e3", "z = 3", "z = 33"), wait("w3"), edit("e4", "y = 22", "y = 2"), wait("w4"), edit("e5", "w = 4", "w = 44"), wait("w5"), say("Done.")],
+    });
+    const told = r.results.filter((x) => x.includes("so they were not what fixed it"));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain('- a.js: "x = 1" became "x = 11"');
+    expect(told[0]).not.toContain("y = 2"); // taken back
+    expect(told[0]).not.toContain("z = 3"); // it changed what was wrong
+    expect(told[0]).not.toContain("w = 4"); // the one that fixed it
+    expect((await run({ results: [yes, yes], rounds: [write("a", file), wait("w"), say("Done.")] })).results.join()).not.toContain("not what fixed it");
   });
 
   it("the turn's end waits for the run that is going, and nothing is left running", async () => {

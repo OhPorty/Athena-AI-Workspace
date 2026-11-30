@@ -13,6 +13,7 @@
 import type { Tier } from "../adapt/profile.ts";
 import type { ImagePart, Message, ToolCall } from "../providers/types.ts";
 import type { BlobStore } from "./blobs.ts";
+import type { TrialState } from "../tools/trials.ts";
 import type { MemoryStore, RoundRecord, StoredMessage, SummaryNode, TurnRecord } from "./store.ts";
 import { exactDetails, fallbackSummary, type Summarizer } from "./summarize.ts";
 
@@ -266,6 +267,15 @@ export class ConversationMemory implements RecallSource {
 
   addRoundRecord(r: Omit<RoundRecord, "turn">) {
     this.record((s, id) => s.addRound(id, { ...r, turn: this.turn }));
+  }
+
+  get trials(): TrialState | undefined {
+    const saved = this.opts.store && this.opts.sessionId ? this.opts.store.trials(this.opts.sessionId) : undefined;
+    return saved ? (JSON.parse(saved) as TrialState) : undefined;
+  }
+
+  saveTrials(s: TrialState | undefined) {
+    this.record((store, id) => store.setTrials(id, s ? JSON.stringify(s) : null));
   }
 
   private record(write: (store: MemoryStore, sessionId: string) => void) {

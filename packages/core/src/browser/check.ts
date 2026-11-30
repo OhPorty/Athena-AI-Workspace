@@ -62,6 +62,8 @@ export interface PageCheck {
   /** For the model. */
   report: string;
   start?: Moment;
+  /** The model has heard of this run: the next one is compared with it. */
+  told?: () => void;
 }
 
 /** Which page to run, and what starts it, when nobody says: the page written last, else the project's own. */
@@ -163,26 +165,39 @@ export function landings(probe: Landing[]): string[] {
 }
 
 /**
- * Remembers how each page ran last, so a run can say what changed since: the difference a change made is often what
- * gives it away. (One for a conversation; the tool and the check before a turn's end share it.)
+ * Remembers how each page ran, so a run can say what changed since the last one the model heard of (not one that ran
+ * in between and was dropped): the difference a change made is often what gives it away. (One for a conversation; the
+ * tool and the check before a turn's end share it.)
  */
 export class PageRuns {
-  private last = new Map<string, { check: PageCheck; at: number; steps: boolean }>();
+  private last = new Map<string, Run>();
+  private heard = new Map<string, Run>();
 
   /** With reuse, a page nothing was changed around since its last run isn't run again. */
   async run(setup: BrowserSetup, workspace: string, job: Job, signal?: AbortSignal, reuse = false): Promise<PageCheck> {
     const at = Date.now();
     const key = `${job.page ?? ""}|${job.command ?? ""}`;
     const had = this.last.get(key);
-    if (reuse && had && !had.steps && !job.steps && untouched(workspace, had.at)) return had.check;
+    if (reuse && had && !had.steps && !job.steps && untouched(workspace, had.at)) return this.compared(key, had, workspace);
     const check = await checkPage(setup, workspace, job, signal);
     // (One that was stopped, or didn't work, tells nothing to compare with.)
     if (check.verdict === "unknown") return check;
-    const before = this.last.get(key);
-    this.last.set(key, { check, at, steps: !!job.steps });
-    const since = before && whatChanged(before.check, check, changedFiles(workspace, before.at));
-    return since ? { ...check, report: check.report.replace("\n", `\n${since}\n`) } : check;
+    const run = { check, at, steps: !!job.steps };
+    this.last.set(key, run);
+    return this.compared(key, run, workspace);
   }
+
+  private compared(key: string, run: Run, workspace: string): PageCheck {
+    const before = this.heard.get(key);
+    const since = before && before !== run && whatChanged(before.check, run.check, changedFiles(workspace, before.at));
+    return { ...run.check, ...(since ? { report: run.check.report.replace("\n", `\n${since}\n`) } : {}), told: () => void this.heard.set(key, run) };
+  }
+}
+
+interface Run {
+  check: PageCheck;
+  at: number;
+  steps: boolean;
 }
 
 export function whatChanged(before: PageCheck, now: PageCheck, files: string[]): string {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { allowRead, declinedOutside, missingOutside, writableRoots } from "./access.ts";
@@ -17,6 +18,25 @@ async function mtime(p: string): Promise<number | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/** What files held when they were read: one that was only touched since, or put back, hasn't changed. */
+const held = new WeakMap<Map<string, number>, Map<string, string>>();
+const hash = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+
+function markRead(ctx: ToolContext, abs: string, at: number, content: Buffer | string) {
+  ctx.readFiles.set(abs, at);
+  let files = held.get(ctx.readFiles);
+  if (!files) held.set(ctx.readFiles, (files = new Map()));
+  files.set(abs, `${at}:${hash(content)}`);
+}
+
+async function changedSince(ctx: ToolContext, abs: string, readAt: number, current: number): Promise<boolean> {
+  if (readAt === current) return false;
+  const was = held.get(ctx.readFiles)?.get(abs);
+  if (was !== `${readAt}:${hash(await fs.readFile(abs))}`) return true;
+  markRead(ctx, abs, current, await fs.readFile(abs));
+  return false;
 }
 
 function looksBinary(buf: Buffer): boolean {
@@ -59,7 +79,7 @@ export const readTool: Tool = {
     if (stat.isDirectory()) return fail(`${displayPath(ctx.cwd, abs)} is a directory. Use glob to list files.`);
     const buf = await fs.readFile(abs);
     if (looksBinary(buf)) return fail(`${displayPath(ctx.cwd, abs)} is a binary file (${buf.length} bytes).`);
-    ctx.readFiles.set(abs, stat.mtimeMs);
+    markRead(ctx, abs, stat.mtimeMs, buf);
     const all = buf.toString("utf8").split("\n");
     if (all.at(-1) === "") all.pop();
     if (all.length === 0) return ok(`${displayPath(ctx.cwd, abs)} is empty.`);
@@ -97,7 +117,7 @@ export const writeTool: Tool = {
     if (current !== undefined) {
       const readAt = ctx.readFiles.get(abs);
       if (readAt === undefined) return fail(`${shown} already exists. Read it first, then write or edit it.`);
-      if (readAt !== current) return fail(`${shown} changed since you read it. Read it again first.`);
+      if (await changedSince(ctx, abs, readAt, current)) return fail(`${shown} changed since you read it. Read it again first.`);
     }
     if (!(await allowWrite(ctx, "write", abs, current === undefined ? "Create" : "Overwrite"))) return fail("The person declined this write.");
     let content = String(args.content ?? "");
@@ -108,7 +128,7 @@ export const writeTool: Tool = {
     }
     await fs.mkdir(path.dirname(abs), { recursive: true });
     await fs.writeFile(abs, content);
-    ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
+    markRead(ctx, abs, (await mtime(abs)) ?? Date.now(), content);
     // A trailing newline ends the last line; it doesn't start another one.
     const lines = content === "" ? 0 : content.replace(/\n$/, "").split("\n").length;
     const check = await checks(ctx, abs, content);
@@ -138,7 +158,7 @@ export const editTool: Tool = {
     if (current === undefined) return fail(`No file at ${shown}. Use write to create it.`);
     const readAt = ctx.readFiles.get(abs);
     if (readAt === undefined) return fail(`Read ${shown} first, then edit it.`);
-    if (readAt !== current) return fail(`${shown} changed since you read it. Read it again first.`);
+    if (await changedSince(ctx, abs, readAt, current)) return fail(`${shown} changed since you read it. Read it again first.`);
     if (String(args.old_text ?? "") === "") return fail("old_text is empty. Give the exact text to replace.");
     const text = await fs.readFile(abs, "utf8");
     const { oldText, newText, changed: bare } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
@@ -151,7 +171,7 @@ export const editTool: Tool = {
     if (!(await allowWrite(ctx, "edit", abs, "Edit"))) return fail("The person declined this edit.");
     const updated = args.replace_all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText);
     await fs.writeFile(abs, updated);
-    ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
+    markRead(ctx, abs, (await mtime(abs)) ?? Date.now(), updated);
     const check = await checks(ctx, abs, updated);
     return ok(changed(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}`, bare ? PREFIX_NOTE : "", check));
   },

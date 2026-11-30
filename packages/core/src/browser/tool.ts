@@ -59,7 +59,7 @@ export function makeRunPageTool(setup: BrowserSetup, runs = new PageRuns()): Too
       }
       ctx.progress?.(`Running ${job.page}`);
       const c = await runs.run(setup, ctx.cwd, job, ctx.signal);
-      return c.verdict === "no" ? fail(c.report) : ok(c.report);
+      return { ...(c.verdict === "no" ? fail(c.report) : ok(c.report)), pageCheck: c };
     },
   };
 }

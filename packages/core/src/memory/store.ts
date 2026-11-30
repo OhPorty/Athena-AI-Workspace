@@ -155,6 +155,7 @@ export class MemoryStore {
     if (!cols.includes("account_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN account_id TEXT");
     if (!cols.includes("settings")) this.db.exec("ALTER TABLE sessions ADD COLUMN settings TEXT");
     if (!cols.includes("control")) this.db.exec("ALTER TABLE sessions ADD COLUMN control TEXT");
+    if (!cols.includes("trials")) this.db.exec("ALTER TABLE sessions ADD COLUMN trials TEXT");
     const msgCols = (this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name);
     if (!msgCols.includes("images")) this.db.exec("ALTER TABLE messages ADD COLUMN images TEXT");
     // What each turn ran on and how it ended, and what each model call cost. A turn with no reason yet is either
@@ -230,6 +231,15 @@ export class MemoryStore {
         int(r.usage?.inputTokens), int(r.usage?.cachedTokens), int(r.usage?.outputTokens), int(r.firstMs), Math.round(r.totalMs),
         int(r.usage?.loadMs), int(r.usage?.promptMs), int(r.usage?.outputMs), Date.now(),
       );
+  }
+
+  /** Changes tried in vain at a fault that is still there (see tools/trials.ts). */
+  setTrials(sessionId: string, trials: string | null) {
+    this.db.prepare("UPDATE sessions SET trials = ? WHERE id = ?").run(trials, sessionId);
+  }
+
+  trials(sessionId: string): string | undefined {
+    return (this.db.prepare("SELECT trials FROM sessions WHERE id = ?").get(sessionId) as { trials: string | null } | undefined)?.trials ?? undefined;
   }
 
   addSnapshot(sessionId: string, turn: number, snapshot: string) {
