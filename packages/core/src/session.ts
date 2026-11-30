@@ -355,6 +355,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     contextWindow,
     thinking,
     temperature: current.override.temperature,
+    sampling: current.override.sampling,
     wrapShell: opts.wrapShell,
     systemPrompt,
     ask: opts.ask,
@@ -404,7 +405,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
         // A window the person chose stays; otherwise the new model's own default applies.
         contextWindow = Math.min(userWindow ?? current.defaultWindow, current.maxWindow);
         if (update.thinking === undefined && !session!.settings?.thinking) thinking = current.override.thinking;
-        agent.configure({ provider: current.provider, model: current.model, profile: current.profile, contextWindow });
+        agent.configure({ provider: current.provider, model: current.model, profile: current.profile, contextWindow, temperature: current.override.temperature, sampling: current.override.sampling });
       }
       if (update.contextWindow) {
         if (!Number.isFinite(update.contextWindow) || update.contextWindow < 2048) throw new Error("The context window must be at least 2048 tokens.");

@@ -59,6 +59,16 @@ export type Message =
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
 export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high"];
 
+/** How the next word is picked. What isn't set is left to the engine. */
+export interface Sampling {
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
+  presencePenalty?: number;
+  repeatPenalty?: number;
+}
+
 export interface ChatRequest {
   model: string;
   messages: Message[];
@@ -67,6 +77,8 @@ export interface ChatRequest {
   contextWindow?: number;
   maxOutputTokens?: number;
   temperature?: number;
+  /** Sampling settings (a temperature above wins over the one here). */
+  sampling?: Sampling;
   /** Thinking level, for models that think. Undefined leaves it to the model. */
   thinking?: ThinkingLevel;
   signal?: AbortSignal;
@@ -103,6 +115,8 @@ export interface ModelInfo {
 
 export interface Provider {
   readonly id: string;
+  /** Sends a model its own thinking from earlier in the turn (which a new user message would make its template drop). */
+  readonly returnsThinking?: boolean;
   chat(req: ChatRequest): AsyncIterable<StreamEvent>;
   listModels(): Promise<ModelInfo[]>;
   /** Facts about one model, when the engine can report them. */

@@ -353,6 +353,10 @@ export class MemoryStore {
     this.db.prepare("UPDATE sessions SET last_active = ? WHERE id = ?").run(now, sessionId);
   }
 
+  setToolCalls(sessionId: string, seq: number, calls: ToolCall[]) {
+    this.db.prepare("UPDATE messages SET tool_calls = ? WHERE session_id = ? AND seq = ?").run(JSON.stringify(calls), sessionId, seq);
+  }
+
   markCompacted(sessionId: string, seqs: number[]) {
     const stmt = this.db.prepare("UPDATE messages SET compacted = 1 WHERE session_id = ? AND seq = ?");
     for (const seq of seqs) stmt.run(sessionId, seq);

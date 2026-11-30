@@ -2,7 +2,7 @@
 // model (size, tool support) are only a prior: a manual override in config
 // always wins, and SessionMonitor adjusts help live from what the model does.
 
-import type { ModelInfo } from "../providers/types.ts";
+import type { ModelInfo, Sampling } from "../providers/types.ts";
 import type { MonitorThresholds } from "./monitor.ts";
 
 export type Tier = "small" | "standard" | "large";
@@ -13,6 +13,8 @@ export interface ModelOverride {
   textTools?: boolean;
   contextWindow?: number;
   temperature?: number;
+  /** Sampling settings for this model, over the ones Athena knows (top_p and so on). */
+  sampling?: Sampling;
   /** Default thinking level for this model. */
   thinking?: "off" | "low" | "medium" | "high";
 }

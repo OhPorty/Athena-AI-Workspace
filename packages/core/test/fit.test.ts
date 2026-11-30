@@ -1,0 +1,170 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { Agent, type AgentEvent } from "../src/loop/agent.ts";
+import { THRESHOLDS, type Tier } from "../src/adapt/profile.ts";
+import { ConversationMemory, POLICIES } from "../src/memory/memory.ts";
+import type { ChatRequest, Provider, StreamEvent } from "../src/providers/types.ts";
+import { coreTools } from "../src/tools/index.ts";
+import { fitNote, misfits } from "../src/tools/fit.ts";
+
+async function project(files: Record<string, string>) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-fit-"));
+  for (const [f, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, f)), { recursive: true });
+    await fs.writeFile(path.join(dir, f), text);
+  }
+  return dir;
+}
+const INPUT = "export function createInput(c) {\n  const keys = {};\n  return { get key() { return keys; }, rightDown: false, reset() {} };\n}\n";
+
+describe("files that don't fit together", () => {
+  it("finds what broke a real game: a missing export, method, entry point and page element", async () => {
+    const dir = await project({
+      "index.html": '<canvas id="gl"></canvas>\n<script type="module">import { initGame } from "./js/main.js"; initGame();</script>',
+      "js/input.js": INPUT,
+      "js/main.js": 'import { createInput, KEYS } from "./input.js";\nconst canvas = document.getElementById("gameCanvas");\nconst input = createInput(canvas);\nif (input.justPressed.E || input.key.w) input.reset();\n',
+    });
+    expect((await misfits(dir)).sort()).toEqual([
+      'index.html imports initGame from js/main.js, which exports: (none).',
+      'js/main.js imports KEYS from js/input.js, which exports: createInput.',
+      'js/main.js looks up the element "gameCanvas", but index.html has the ids: gl.',
+      "js/main.js uses input.justPressed, but createInput() in js/input.js returns: key, rightDown, reset.",
+    ]);
+  });
+
+  it("says nothing about what fits, or can't be known", async () => {
+    const dir = await project({
+      "index.html": '<div id="a"></div><script type="module" src="js/main.js"></script>',
+      "js/lib.js": "const V = Object.freeze({ add() {}, sub() {} });\nexport { V as Vec };\nexport default class A {}\nexport const open = { ...globalThis };\nexport let later = {};\nlater.x = 1;\nexport const reg = { a: 1 };\nfor (const k of ['b']) reg[k] = 1;\nexport const more = { a: 1 };\nObject.assign(more, globalThis);\nexport function maybe(x) { if (x) return load(); return { a: 1 }; }\n",
+      "js/all.js": 'export * from "./lib.js";\nexport * as ns from "./lib.js";\n',
+      "js/cjs.js": "exports.thing = 1;\n",
+      "js/broken.js": "export const = ;",
+      "js/main.js": [
+        'import D, { Vec, open, later, maybe, reg, more } from "./lib.js";',
+        'import { Vec as V2, ns } from "./all.js";',
+        'import { thing } from "./cjs.js";',
+        'import { whatever } from "./broken.js";',
+        'import data from "./data.json"; import ts from "./x.ts"; import r from "react";',
+        "Vec.add(); open.anything; later.y; reg.b; more.c; V2.sub(); Vec.toString();",
+        "const m = maybe(1); m.b;",
+        "function f(Vec) { return Vec.nope; }",
+        'document.getElementById("a"); document.getElementById("b")?.focus();',
+        'const el = document.createElement("i"); el.id = "c"; document.querySelector("#c"); document.body.innerHTML = `<p id="d"></p>`; document.getElementById("d");',
+      ].join("\n"),
+    });
+    expect(await misfits(dir)).toEqual([]);
+  });
+
+  it("after a write, reports only that file's mismatches, and doesn't mind files still to be written", async () => {
+    const dir = await project({ "a.js": 'import { x } from "./later.js";\nimport { y } from "./b.js";\n', "b.js": "export const z = 1;\n" });
+    expect(await fitNote(dir, path.join(dir, "a.js"))).toBe("\nDoesn't fit the other files:\n- a.js imports y from b.js, which exports: z.");
+    expect(await fitNote(dir, path.join(dir, "b.js"))).toContain("a.js imports y from b.js"); // the other side of it too
+    expect(await misfits(dir)).toContain("a.js imports ./later.js, which doesn't exist.");
+    expect(await fitNote(dir, path.join(dir, "notes.md"))).toBe("");
+    const ok = await project({ "a.js": 'import { z } from "./b.js";\n', "b.js": "export const z = 1;\n" });
+    expect(await fitNote(ok, path.join(ok, "a.js"))).toBe("");
+  });
+
+  it("sees a change made outside its own tools", async () => {
+    const dir = await project({ "a.js": 'import { x } from "./b.js";\n', "b.js": "export const x = 1;\n" });
+    expect(await misfits(dir)).toEqual([]);
+    await fs.writeFile(path.join(dir, "b.js"), "export const other = 12345;\n");
+    expect(await misfits(dir)).toHaveLength(1);
+  });
+});
+
+function scripted(rounds: StreamEvent[][]): Provider & { requests: ChatRequest[] } {
+  const requests: ChatRequest[] = [];
+  return {
+    id: "scripted",
+    requests,
+    async *chat(req) {
+      requests.push(structuredClone({ ...req, signal: undefined }));
+      yield* rounds.shift() ?? [{ type: "text", text: "Done." } as StreamEvent, { type: "done", stopReason: "end" } as StreamEvent];
+    },
+    listModels: async () => [],
+  };
+}
+const call = (id: string, name: string, args: Record<string, unknown>): StreamEvent[] => [{ type: "tool_call", call: { id, name, args } }, { type: "done", stopReason: "tool_calls" }];
+const say = (text: string): StreamEvent[] => [{ type: "text", text }, { type: "done", stopReason: "end" }];
+
+async function run(rounds: StreamEvent[][], tier: Tier = "standard", memory?: ConversationMemory) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-fit-run-"));
+  const provider = scripted(rounds);
+  const agent = new Agent({ provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", ask: async () => true, mode: "full-auto", planFirst: false, profile: { tier, textTools: false, thresholds: THRESHOLDS[tier], why: "" }, memory });
+  const events: AgentEvent[] = [];
+  for await (const ev of agent.run("go")) events.push(ev);
+  const nudges = agent.messages.filter((m) => m.role === "user").slice(1).map((m) => m.content);
+  return { dir, agent, events, nudges, results: events.flatMap((e) => (e.type === "tool_end" ? [e.result] : [])) };
+}
+
+describe("finishing a turn", () => {
+  it("asks once about files that don't fit together", async () => {
+    const { nudges, events } = await run([
+      call("1", "write", { path: "b.js", content: "export const z = 1;\n" }),
+      call("2", "write", { path: "a.js", content: 'import { y } from "./b.js";\n' }),
+      call("3", "bash", { command: "node -e 1" }),
+      say("Done."),
+      say("It's fine."),
+    ]);
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0]).toContain("a.js imports y from b.js, which exports: z.");
+    expect(events.at(-1)).toMatchObject({ type: "turn_end", reason: "done" });
+  });
+
+  it("reminds standard models too (not large ones) when nothing has run since a change, without gating their steps", async () => {
+    const rounds = () => [call("1", "write", { path: "a.js", content: "export const a = 1;\n" }), say("Done."), say("Can't be run here.")];
+    for (const tier of ["small", "standard"] as Tier[]) expect((await run(rounds(), tier)).nudges, tier).toEqual([expect.stringContaining("nothing has run successfully since")]);
+    expect((await run(rounds(), "large")).nudges).toEqual([]);
+    const gated = await run([
+      call("1", "todo", { steps: [{ text: "s", status: "in_progress" }] }),
+      call("2", "write", { path: "a.txt.js", content: "export const a = 1;\n" }),
+      call("3", "todo", { steps: [{ text: "s", status: "done" }] }),
+      say("Done."),
+    ]);
+    expect(gated.results.every((r) => !r.isError)).toBe(true);
+  });
+
+  it("leaves turns alone that changed no code, and asks nothing about old mismatches", async () => {
+    const r = await run([call("1", "write", { path: "notes.md", content: "hi" }), say("Done.")]);
+    expect(r.nudges).toEqual([]);
+  });
+});
+
+describe("a note standing for cleared text, copied into a file", () => {
+  it("is refused, with where the real text is; text that only mentions one is not", async () => {
+    const memory = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.standard, contextWindow: 32768 });
+    const stand = "[712 characters, cleared to save space; recall m2 shows them]";
+    const { dir, results } = await run(
+      [
+        call("1", "write", { path: "t.js", content: "export const real = 1;\n" }),
+        call("2", "write", { path: "t.js", content: stand }),
+        call("3", "edit", { path: "t.js", old_text: "export const real = 1;", new_text: `a();\n  [read output cleared to save space (3 lines). recall id m3 shows it, or run the call again.]\n` }),
+        call("4", "write", { path: "x.js", content: `const s = "${stand}";\nexport { s };\n` }),
+        call("5", "write", { path: "y.js", content: "// nothing\n[712 characters, cleared to save space; recall m999 shows them]" }),
+        call("6", "bash", { command: `cat > z.txt <<'E'\n${stand}\nE` }),
+      ],
+      "standard",
+      memory,
+    );
+    expect(results.map((r) => !!r.isError)).toEqual([false, true, true, false, false, true]);
+    expect(results[1]!.content).toMatch(/Nothing was changed.*Read t\.js.*open m2 with recall/s);
+    expect(await fs.readFile(path.join(dir, "t.js"), "utf8")).toBe("export const real = 1;\n");
+  });
+
+  it("covers every stand-in memory itself makes", () => {
+    const mem = new ConversationMemory({ systemPrompt: "s", policy: { ...POLICIES.small, keepToolResults: 1, batch: 0, maxResultShare: 0.01 }, contextWindow: 8192 });
+    mem.beginTurn("go");
+    for (let i = 0; i < 4; i++) {
+      mem.add({ role: "assistant", content: "", toolCalls: [{ id: `c${i}`, name: "write", args: { path: "f", content: "x".repeat(900) } }] });
+      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: "line\n".repeat(400) });
+    }
+    const ctx = mem.context();
+    const arg = ctx.flatMap((m) => (m.role === "assistant" ? (m.toolCalls ?? []) : []))[0]!.args.content;
+    const stubbed = ctx.find((m) => m.role === "tool")!.content;
+    const clipped = ctx.filter((m) => m.role === "tool").at(-1)!.content;
+    for (const t of [arg, stubbed, clipped]) expect(mem.copiedStandIn({ content: t }), String(t).slice(0, 80)).toMatch(/^m\d+$/);
+  });
+});

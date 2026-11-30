@@ -18,6 +18,18 @@ describe("conversation blocks", () => {
     expect(blocks[3]).toMatchObject({ k: "tool", name: "read", result: "1\tx = 1", running: false });
   });
 
+  it("shows a reminder that came as a call's result as the same note", () => {
+    const blocks = fromHistory([
+      { role: "user", content: "go" },
+      { role: "assistant", content: "Done.", toolCalls: [{ id: "reminder-2", name: "reminder", args: {} }] },
+      { role: "tool", toolCallId: "reminder-2", toolName: "reminder", content: "[You changed a.js and nothing has run successfully since.]" },
+      { role: "assistant", content: "Ran it." },
+      { role: "user", content: "[Some files don't fit together yet:\n- pages/[id].js imports x from b.js.]" },
+    ]);
+    expect(blocks.map((b) => b.k)).toEqual(["user", "assistant", "note", "assistant", "note"]);
+    expect(blocks[2]).toMatchObject({ text: "Athena was reminded to run what it changed before finishing." });
+  });
+
   it("streams text into one live block and closes it when a tool starts", () => {
     let s = reduce(empty, { type: "turn_start" });
     s = reduce(s, { type: "event", event: { type: "text", text: "Hel" } });

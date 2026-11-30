@@ -25,12 +25,13 @@ const uid = () => `b${++n}`;
 
 /** Messages Athena adds for the model's sake ("[Your last reply was empty…]") show as small notes in plain words. */
 function isInternal(text: string): boolean {
-  return /^\[[^\]]*\]$/s.test(text.trim()) || text.startsWith("[A hook asked you to continue");
+  return /^\[[^\]]*\]$/s.test(text.trim()) || internalNote(text) !== undefined;
 }
 export function internalNote(text: string): string | undefined {
   if (text.startsWith("[Your last reply was empty")) return "Athena's reply came back empty, so it was asked to continue.";
   if (text.startsWith("[You changed")) return "Athena was reminded to run what it changed before finishing.";
   if (text.startsWith("[These plan steps are not marked done")) return "Athena was reminded that some plan steps weren't marked done.";
+  if (text.startsWith("[Some files don't fit together")) return "Athena was told that some files don't fit together yet.";
   if (text.startsWith("[A hook asked you to continue")) return "A hook asked Athena to continue.";
   return undefined;
 }
@@ -75,12 +76,16 @@ export function fromHistory(messages: Message[]): Block[] {
           out.length = 0;
           out.push(...replaced);
         }
+        // A reminder in the middle of a turn: shown as a note, where its result is.
+        if (c.name === "reminder") continue;
         const b: Extract<Block, { k: "tool" }> = { k: "tool", id: c.id, name: c.name, args: c.args, running: false };
         tools.set(c.id, b);
         // A page Athena made from its answer shows as the page card alone.
         if (!(c.name === "page" && c.args.auto)) out.push(b);
       }
     } else if (m.role === "tool") {
+      const note = m.toolName === "reminder" ? internalNote(m.content) : undefined;
+      if (note) out.push({ k: "note", id: uid(), text: note, tone: "dim" });
       const b = tools.get(m.toolCallId);
       if (b) {
         b.result = m.content;

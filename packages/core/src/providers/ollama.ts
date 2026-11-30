@@ -31,6 +31,7 @@ interface OllamaChunk {
 
 export class OllamaProvider implements Provider {
   readonly id = "ollama";
+  readonly returnsThinking = true;
   private baseUrl: string;
   private defaultContextWindow: number;
   private infoCache = new Map<string, Promise<ModelInfo>>();
@@ -58,7 +59,7 @@ export class OllamaProvider implements Provider {
         : undefined,
       options: {
         num_ctx: req.contextWindow ?? this.defaultContextWindow,
-        ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+        ...samplingOptions(req),
         ...(req.maxOutputTokens !== undefined ? { num_predict: req.maxOutputTokens } : {}),
       },
       ...(think !== undefined ? { think } : {}),
@@ -172,6 +173,14 @@ export class OllamaProvider implements Provider {
     if (!res.ok) throw new ProviderError(`ollama: embedding with ${model} failed (${res.status})`, res.status);
     return ((await res.json()) as { embeddings: number[][] }).embeddings;
   }
+}
+
+function samplingOptions(req: ChatRequest): Record<string, number> {
+  const s = req.sampling ?? {};
+  const all = {
+    temperature: req.temperature ?? s.temperature, top_p: s.topP, top_k: s.topK, min_p: s.minP, presence_penalty: s.presencePenalty, repeat_penalty: s.repeatPenalty,
+  };
+  return Object.fromEntries(Object.entries(all).filter((e): e is [string, number] => e[1] !== undefined));
 }
 
 /** Ollama counts in nanoseconds. */

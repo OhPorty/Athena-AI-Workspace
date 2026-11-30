@@ -7,15 +7,17 @@ import path from "node:path";
 import { SessionMonitor } from "../adapt/monitor.ts";
 import { THRESHOLDS, type ModelProfile } from "../adapt/profile.ts";
 import { findMadeFiles, type MadeFile } from "../files/made.ts";
+import { samplingFor } from "../adapt/sampling.ts";
 import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
 import { ScriptVM } from "../code/vm.ts";
 import { makeReplTool, REPL_TOOL } from "../tools/repl.ts";
+import { misfits, shown } from "../tools/fit.ts";
 import { pageTitle } from "../tools/show.ts";
 import type { Hooks } from "../extensions/hooks.ts";
 import { ConversationMemory, estimateTokens, POLICIES } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
 import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
-import { newCallId, type ImagePart, type Message, type Provider, type StopReason, type ThinkingLevel, type ToolCall, type Usage } from "../providers/types.ts";
+import { newCallId, type ImagePart, type Message, type Provider, type Sampling, type StopReason, type ThinkingLevel, type ToolCall, type Usage } from "../providers/types.ts";
 import {
   BackgroundJobs,
   PlanState,
@@ -89,6 +91,8 @@ export interface AgentOptions {
   scratchDir?: string;
   contextWindow?: number;
   temperature?: number;
+  /** The person's own sampling settings for this model. */
+  sampling?: Sampling;
   /** Thinking level for models that think. Undefined leaves it to the model. */
   thinking?: ThinkingLevel;
   /** Wraps every shell command (eval runs use this for a sandbox). */
@@ -120,6 +124,8 @@ interface TurnState {
   snapshotTaken: boolean;
   changedSomething: boolean;
   savedMemory: boolean;
+  /** The turn wrote JavaScript or a page. */
+  scripts: boolean;
   madePage: boolean;
   /** .html files the turn wrote or edited, relative to the workspace: shown as pages when it ends. */
   htmlWritten: string[];
@@ -243,9 +249,14 @@ export class Agent {
    * conversation, its memory and everything read so far carry over; memory
    * resizes to the new window, and a different-sized model gets its own help level.
    */
-  configure(update: { provider?: Provider; model?: string; profile?: ModelProfile; contextWindow?: number; thinking?: ThinkingLevel | null }) {
+  configure(update: { provider?: Provider; model?: string; profile?: ModelProfile; contextWindow?: number; thinking?: ThinkingLevel | null; temperature?: number; sampling?: Sampling }) {
     if (update.provider) this.opts.provider = update.provider;
-    if (update.model) this.opts.model = update.model;
+    if (update.model) {
+      this.opts.model = update.model;
+      // These belong to the model, not to the conversation.
+      this.opts.temperature = update.temperature;
+      this.opts.sampling = update.sampling;
+    }
     if (update.contextWindow) this.opts.contextWindow = update.contextWindow;
     if (update.thinking !== undefined) this.opts.thinking = update.thinking ?? undefined;
     if (update.profile) {
@@ -254,6 +265,11 @@ export class Agent {
       this.memory.setSystemPrompt(this.systemPrompt());
     }
     this.memory.setLimits(POLICIES[this.profile.tier], this.opts.contextWindow ?? 32768);
+  }
+
+  /** A word to the model in the middle of its turn. (Models that write their calls as text get it as a message.) */
+  private remind(text: string) {
+    this.memory.remind(text, !!this.opts.provider.returnsThinking && !this.profile.textTools);
   }
 
   /** Something the model should know at the start of the next turn (e.g. the person undid its changes). */
@@ -311,7 +327,7 @@ export class Agent {
     const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
-    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue() };
+    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue() };
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
     const planFirst = (this.runOpts.planFirst ?? this.opts.planFirst) !== false;
     const baseMode = this.runOpts.mode ?? this.mode;
@@ -336,6 +352,7 @@ export class Agent {
     let emptyInARow = 0;
     let remindedUnfinished = false;
     let remindedUnchecked = false;
+    let remindedMisfits = false;
     let textPlanAsked = false;
     let repeatsInARow = 0;
     try {
@@ -381,6 +398,7 @@ export class Agent {
             tools: schemas,
             contextWindow: this.opts.contextWindow,
             temperature: this.opts.temperature,
+            sampling: samplingFor(this.opts.model, this.opts.thinking, this.opts.sampling),
             thinking: this.opts.thinking,
             signal: round.signal,
           })) {
@@ -426,10 +444,7 @@ export class Agent {
             repeatsInARow++;
             this.memory.add({ role: "assistant", content: text, thinking: thinking || undefined });
             if (repeatsInARow > 1) return yield { type: "turn_end", reason: "error", error: "The model kept repeating the same thought, so this reply was stopped. Send a message to continue, or try another model." };
-            this.memory.add({
-              role: "user",
-              content: "[Your last reply kept repeating the same thought word for word, so it was stopped. Don't think it through again: make your next tool call now, as an actual tool call (not written inside your thinking), or give your answer.]",
-            });
+            this.remind("[Your last reply kept repeating the same thought word for word, so it was stopped. Don't think it through again: make your next tool call now, as an actual tool call (not written inside your thinking), or give your answer.]");
             yield { type: "notice", text: "Athena's reply was repeating itself, so it was stopped and asked to go on." };
             continue;
           }
@@ -454,7 +469,7 @@ export class Agent {
           }
           emptyInARow++;
           if (emptyInARow > 2) return yield { type: "turn_end", reason: "error", error: "The model kept returning empty replies." };
-          this.memory.add({ role: "user", content: "[Your last reply was empty. Continue the task: make your next tool call, or give your final answer.]" });
+          this.remind("[Your last reply was empty. Continue the task: make your next tool call, or give your final answer.]");
           yield { type: "notice", text: "Athena's reply came back empty, so it was asked to continue." };
           continue;
         }
@@ -479,13 +494,20 @@ export class Agent {
             }
             continue;
           }
-          // Small models: changed files that nothing has run since get one reminder (done means seen working).
-          if (plan.requireProof && plan.changedSinceRun.length && !remindedUnchecked) {
+          // Files that don't fit together can't work: said once, with what is really there.
+          if (st.scripts && this.opts.showWrittenPages !== false && !remindedMisfits) {
+            const found = await misfits(this.opts.cwd).catch(() => []);
+            if (found.length) {
+              remindedMisfits = true;
+              this.remind(`[Some files don't fit together yet:\n${shown(found)}\nFix these, or say why they're fine, before you finish.]`);
+              yield { type: "notice", text: `Athena was told that ${found.length === 1 ? "one thing doesn't" : `${found.length} things don't`} fit together between files.` };
+              continue;
+            }
+          }
+          // All but the largest models: changed files that nothing has run since get one reminder (done means seen working).
+          if (this.profile.tier !== "large" && plan.changedSinceRun.length && !remindedUnchecked) {
             remindedUnchecked = true;
-            this.memory.add({
-              role: "user",
-              content: `[You changed ${plan.changedSinceRun.join(", ")} and nothing has run successfully since. Run the tests or the program and check the output before you finish, or say why it can't be run.]`,
-            });
+            this.remind(`[You changed ${plan.changedSinceRun.join(", ")} and nothing has run successfully since. Run the tests or the program and check the output before you finish, or say why it can't be run.]`);
             yield { type: "notice", text: `Athena was reminded to run what it changed (${plan.changedSinceRun.join(", ")}) before finishing.` };
             continue;
           }
@@ -493,10 +515,7 @@ export class Agent {
           const open = plan.unfinished();
           if (open.length && !remindedUnfinished) {
             remindedUnfinished = true;
-            this.memory.add({
-              role: "user",
-              content: `[These plan steps are not marked done: ${open.map((s) => `"${s.text}"`).join(", ")}. Continue with them, or if you stopped on purpose, say why in your answer.]`,
-            });
+            this.remind(`[These plan steps are not marked done: ${open.map((s) => `"${s.text}"`).join(", ")}. Continue with them, or if you stopped on purpose, say why in your answer.]`);
             yield { type: "notice", text: `Athena was reminded that ${open.length === 1 ? "a plan step wasn't" : `${open.length} plan steps weren't`} marked done.` };
             continue;
           }
@@ -506,7 +525,7 @@ export class Agent {
             if (h.act) {
               hookContinued = true;
               yield { type: "notice", text: `A hook asked to continue: ${h.message}` };
-              this.memory.add({ role: "user", content: `[A hook asked you to continue:]\n${h.message}` });
+              this.remind(`[A hook asked you to continue:]\n${h.message}`);
               continue;
             }
           }
@@ -602,6 +621,7 @@ export class Agent {
       st.madePage = true;
       yield { type: "files", files: result.files };
     }
+    if (!raw.isError && CHANGE_TOOLS.has(call.name) && /\.(m?js|html?)$/i.test(String(call.args.path ?? ""))) st.scripts = true;
     if (!raw.isError && (call.name === "write" || call.name === "edit") && this.opts.showWrittenPages !== false) {
       const rel = path.relative(this.opts.cwd, path.resolve(this.opts.cwd, String(call.args.path ?? "")));
       if (/\.html?$/i.test(rel) && !rel.startsWith("..") && !path.isAbsolute(rel) && !st.htmlWritten.includes(rel)) st.htmlWritten.push(rel);
@@ -688,6 +708,16 @@ export class Agent {
     if (call.parseError) return { content: `The arguments for ${call.name} could not be read: ${call.parseError}. Send them again as a JSON object.`, isError: true };
     const checked = validateArgs(tool.parameters, call.args);
     if (checked.error) return { content: checked.error, isError: true };
+    // A note that stands for cleared text must never end up in a file in place of that text.
+    const copied = tool.readOnly ? undefined : this.memory.copiedStandIn(checked.args);
+    if (copied) {
+      return {
+        content: `Nothing was changed: these arguments contain a note that stands for text cleared from view ("cleared to save space"), not the text itself. ${
+          typeof checked.args.path === "string" ? `Read ${checked.args.path} to see it as it is now, or open` : "Open"
+        } ${copied} with recall, then send the real text.`,
+        isError: true,
+      };
+    }
     if (this.opts.readOnly && !allowedInPlan(tool.name, tool.readOnly, checked.args)) {
       return { content: "This agent can only look, not change anything. Report what should be changed instead.", isError: true };
     }

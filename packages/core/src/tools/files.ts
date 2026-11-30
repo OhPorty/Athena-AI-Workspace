@@ -3,6 +3,7 @@ import path from "node:path";
 import { allowRead, declinedOutside, writableRoots } from "./access.ts";
 import { editDiagnostics } from "../lsp/diagnostics.ts";
 import { syntaxNote } from "./checks.ts";
+import { fitNote } from "./fit.ts";
 import { displayPath, isInside, resolvePath } from "./paths.ts";
 import { mayHavePrefix, meantContent, meantEdit, PREFIX_NOTE } from "./prefix.ts";
 import { fail, ok, type Tool, type ToolContext } from "./types.ts";
@@ -108,7 +109,7 @@ export const writeTool: Tool = {
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
     // A trailing newline ends the last line; it doesn't start another one.
     const lines = content === "" ? 0 : content.replace(/\n$/, "").split("\n").length;
-    const check = (await editDiagnostics(ctx, abs, content)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell));
+    const check = ((await editDiagnostics(ctx, abs, content)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell))) + (await fitNote(ctx.cwd, abs).catch(() => ""));
     return ok(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} line${lines === 1 ? "" : "s"}).${note}${check}`);
   },
 };
@@ -149,7 +150,7 @@ export const editTool: Tool = {
     const updated = args.replace_all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText);
     await fs.writeFile(abs, updated);
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
-    const check = (await editDiagnostics(ctx, abs, updated)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell));
+    const check = ((await editDiagnostics(ctx, abs, updated)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell))) + (await fitNote(ctx.cwd, abs).catch(() => ""));
     return ok(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}.${changed ? PREFIX_NOTE : ""}${check}`);
   },
 };

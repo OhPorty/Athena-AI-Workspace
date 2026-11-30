@@ -31,6 +31,7 @@ interface Chunk {
 
 export class OpenAICompatProvider implements Provider {
   readonly id: string;
+  readonly returnsThinking = true;
   private baseUrl: string;
   private headers: Record<string, string>;
   private noThinkingFields = new Set<string>();
@@ -55,7 +56,7 @@ export class OpenAICompatProvider implements Provider {
       tools: req.tools?.length
         ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
         : undefined,
-      ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+      ...samplingFields(req),
       ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
       ...(this.noThinkingFields.has(req.model) ? {} : thinkingFields(req.thinking)),
     };
@@ -209,6 +210,13 @@ function thinkingFields(level: ChatRequest["thinking"]): Record<string, unknown>
   if (!level) return {};
   if (level === "off") return { chat_template_kwargs: { enable_thinking: false }, reasoning_effort: "minimal" };
   return { chat_template_kwargs: { enable_thinking: true }, reasoning_effort: level };
+}
+
+/** Only the fields every server of this kind knows: hosted ones refuse the rest (top_k, min_p, repeat_penalty). */
+function samplingFields(req: ChatRequest): Record<string, number> {
+  const s = req.sampling ?? {};
+  const all = { temperature: req.temperature ?? s.temperature, top_p: s.topP, presence_penalty: s.presencePenalty };
+  return Object.fromEntries(Object.entries(all).filter((e): e is [string, number] => e[1] !== undefined));
 }
 
 function mapFinish(finish: string | null | undefined, hadCalls: boolean): StopReason {

@@ -43,6 +43,9 @@ export const estimateTokens = (text: string) => Math.ceil(text.length / CHARS_PE
 const MEMORY_NOTE =
   "Older parts of this conversation are shortened to save space: summaries (ids like s3) and cleared tool output (ids like m12). Nothing is lost. When you need something that isn't shown, use the recall tool to search or to open an id, instead of guessing or asking the person to repeat it.";
 
+/** The call a mid-turn reminder comes as the result of (see remind). No tool has this name. */
+export const REMINDER = "reminder";
+
 export interface RecallSource {
   recall(args: { query?: string; id?: string }): string;
 }
@@ -135,6 +138,22 @@ export class ConversationMemory implements RecallSource {
     if (this.opts.store && this.opts.sessionId) this.opts.store.addMessage(this.opts.sessionId, entry);
   }
 
+  /**
+   * Say something to the model in the middle of its turn. Normally a message like the person's. But for a model that
+   * gets its thinking back, such a message looks like a new request, and its template drops all thinking before it:
+   * there it comes as the result of a call on the model's own last message, which is plain tool use to any template.
+   */
+  remind(text: string, asResult: boolean) {
+    const last = this.entries.at(-1);
+    const m = last?.message;
+    const thought = this.entries.some((e) => e.turn === this.turn && e.message.role === "assistant" && e.message.thinking);
+    if (!asResult || !thought || !last || m?.role !== "assistant" || m.toolCalls?.length) return this.add({ role: "user", content: text });
+    const call: ToolCall = { id: `${REMINDER}-${last.seq}`, name: REMINDER, args: {} };
+    last.message = { ...m, toolCalls: [call] };
+    if (this.opts.store && this.opts.sessionId) this.opts.store.setToolCalls(this.opts.sessionId, last.seq, [call]);
+    this.add({ role: "tool", toolCallId: call.id, toolName: REMINDER, content: text });
+  }
+
   /** Before a turn: summarize finished turns beyond the ones kept, then fold old summaries. */
   async summarizeOld(summarizer?: Summarizer): Promise<void> {
     // Runs before the next turn begins, so every turn up to the current number is finished.
@@ -187,6 +206,27 @@ export class ConversationMemory implements RecallSource {
     const tokens = tokensOf(out);
     this.lastSize = { tokens, toolTokens, fits: tokens + toolTokens <= window };
     return out;
+  }
+
+  /**
+   * A stand-in for cleared text that has been copied, alone on a line, into text a tool would write: the id of the
+   * message that has the real text. (Text that merely mentions one, inside a line, is nobody's mistake.)
+   */
+  copiedStandIn(value: unknown): string | undefined {
+    if (typeof value === "string") {
+      for (const p of STAND_INS) {
+        const seq = value.match(p)?.[1];
+        if (seq && this.entries.some((e) => e.seq === Number(seq))) return `m${seq}`;
+      }
+      return undefined;
+    }
+    if (value && typeof value === "object") {
+      for (const v of Object.values(value)) {
+        const id = this.copiedStandIn(v);
+        if (id) return id;
+      }
+    }
+    return undefined;
   }
 
   /** Record how turns go (for finding out later what happened; never shown to the model). */
@@ -262,7 +302,7 @@ export class ConversationMemory implements RecallSource {
 
   /** Stub older tool results in the current turn, in batches. */
   private compactCurrentTurn(keep = this.opts.policy.keepToolResults, batch = this.opts.policy.batch) {
-    const open = this.entries.filter((e) => e.turn === this.turn && e.message.role === "tool" && !e.compacted);
+    const open = this.entries.filter((e) => e.turn === this.turn && e.message.role === "tool" && e.message.toolName !== REMINDER && !e.compacted);
     if (open.length <= keep + batch) return;
     const victims = open.slice(0, open.length - keep);
     for (const v of victims) v.compacted = true;
@@ -353,7 +393,7 @@ function describe(m: Message): string {
 }
 
 function toolsUsed(es: StoredMessage[]): string {
-  const calls = es.flatMap((e) => (e.message.role === "assistant" ? (e.message.toolCalls ?? []) : []));
+  const calls = es.flatMap((e) => (e.message.role === "assistant" ? (e.message.toolCalls ?? []) : [])).filter((c) => c.name !== REMINDER);
   if (!calls.length) return "";
   const labels = calls.map((c) => {
     const main = c.args.path ?? c.args.command ?? c.args.pattern ?? c.args.query ?? c.args.id;
@@ -369,6 +409,13 @@ function stub(e: StoredMessage): string {
   const lines = m.content.split("\n").length;
   return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it, or run the call again.]`;
 }
+
+/** The stand-ins above, as they'd look copied onto a line of their own. */
+const STAND_INS = [
+  /^\s*\[\d+ characters, cleared to save space; recall m(\d+) shows them\]\s*$/m,
+  /^\s*\[\w+ output cleared to save space \([^)]*\)\. recall id m(\d+) shows it[^\]]*\]\s*$/m,
+  /^\s*\[\.\.\. \d+ characters cut here to save space; recall id m(\d+) shows all of it \.\.\.\]\s*$/m,
+];
 
 /** `seq` is the assistant message that made the call; recall on it shows the full arguments. */
 function shrinkArgs(c: ToolCall, seq: number): ToolCall {
