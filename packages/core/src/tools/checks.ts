@@ -5,11 +5,11 @@
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { parseModule, usesModules } from "./js.ts";
 
 const RUNNERS: Record<string, (file: string) => string[]> = {
   ".py": (f) => ["python3", "-c", "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1])", f],
   ".js": (f) => ["node", "--check", f],
-  ".mjs": (f) => ["node", "--check", f],
   ".cjs": (f) => ["node", "--check", f],
   ".sh": (f) => ["bash", "-n", f],
   ".bash": (f) => ["bash", "-n", f],
@@ -36,6 +36,14 @@ export async function syntaxNote(abs: string, cwd: string, wrap?: (argv: string[
       return " Syntax check passed.";
     } catch (err) {
       return `\nSyntax check FAILED: ${(err as Error).message}`;
+    }
+  }
+  // A module is read as one whatever package.json says: without one there, node --check passes a broken module.
+  if (ext === ".mjs" || ext === ".js") {
+    const code = await fs.readFile(abs, "utf8");
+    if (ext === ".mjs" || usesModules(code)) {
+      const { program, error } = parseModule(code);
+      return program ? " Syntax check passed." : error ? `\nSyntax check FAILED: ${error}` : "";
     }
   }
   const runner = RUNNERS[ext];

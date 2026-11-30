@@ -11,6 +11,7 @@ import { samplingFor } from "../adapt/sampling.ts";
 import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
 import { ScriptVM } from "../code/vm.ts";
 import { makeReplTool, REPL_TOOL } from "../tools/repl.ts";
+import { outlineFiles } from "../tools/outline.ts";
 import { misfits, shown } from "../tools/fit.ts";
 import { pageTitle } from "../tools/show.ts";
 import type { Hooks } from "../extensions/hooks.ts";
@@ -213,6 +214,8 @@ export class Agent {
       opts.memory ?? new ConversationMemory({ systemPrompt: system, policy: POLICIES[this.profile.tier], contextWindow: opts.contextWindow ?? 32768 });
     this.memory.setSystemPrompt(system);
     this.memory.setLimits(POLICIES[this.profile.tier], opts.contextWindow ?? 32768);
+    // Not for a folder on another computer: its files aren't on this disk.
+    if (opts.showWrittenPages !== false) this.memory.setOutliner((paths, max) => outlineFiles(opts.cwd, paths, max));
     this.toolsByName = new Map([...opts.tools, proposePlanTool].map((t) => [t.name, t]));
     this.monitor = new SessionMonitor(this.profile.thresholds);
   }
@@ -730,8 +733,25 @@ export class Agent {
     const reason = this.runOpts.preapproved?.(tool.name) ? undefined : modeApproval(mode, tool.name, tool.readOnly, checked.args);
     if (reason) {
       const summary = tool.name === "bash" ? String(checked.args.command) : `${tool.name} ${String(checked.args.path ?? checked.args.question ?? "")}`;
-      if (!(await ctx.ask({ tool: tool.name, summary, reason }))) {
+      // One question per call: when the tool would ask about this very thing itself, its reason goes along.
+      const own = tool.alwaysAsks?.(checked.args, ctx);
+      if (!(await ctx.ask({ tool: tool.name, summary, reason: own ? `${reason} ${own}` : reason }))) {
         return { content: "The person declined this. Ask them how they'd like to proceed, or find another way.", isError: true };
+      }
+      if (own) {
+        const ask = ctx.ask;
+        let answered = false;
+        ctx = {
+          ...ctx,
+          ask: (req) => {
+            // Only the question that was just answered, once; anything else is asked.
+            if (!answered && req.tool === tool.name && req.reason === own) {
+              answered = true;
+              return Promise.resolve(true);
+            }
+            return ask(req);
+          },
+        };
       }
     }
     try {

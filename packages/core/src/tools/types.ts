@@ -61,6 +61,8 @@ export interface Tool {
   parameters: JSONSchema;
   /** Read-only tools never change anything (used by plan mode later). */
   readOnly: boolean;
+  /** Why a call asks the person whatever the mode, if it does (the tool itself does the asking). */
+  alwaysAsks?(args: Record<string, unknown>, ctx: ToolContext): string | undefined;
   run(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;
 }
 

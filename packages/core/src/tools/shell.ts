@@ -48,12 +48,16 @@ export const bashTool: Tool = {
     },
     required: ["command"],
   },
+  alwaysAsks(args, ctx) {
+    const verdict = classifyCommand(String(args.command ?? "").trim(), writableRoots(ctx));
+    return verdict.ask ? `This command ${verdict.reasons.join("; ")}.` : undefined;
+  },
   async run(args, ctx) {
     const command = String(args.command ?? "").trim();
     if (!command) return fail("command is empty.");
-    const verdict = classifyCommand(command, writableRoots(ctx));
-    if (verdict.ask) {
-      const allowed = await ctx.ask({ tool: "bash", summary: command, reason: `This command ${verdict.reasons.join("; ")}.` });
+    const reason = bashTool.alwaysAsks!(args, ctx);
+    if (reason) {
+      const allowed = await ctx.ask({ tool: "bash", summary: command, reason });
       if (!allowed) return fail("The person declined this command. Ask them how they'd like to proceed, or find another way.");
     }
     if (args.background) {

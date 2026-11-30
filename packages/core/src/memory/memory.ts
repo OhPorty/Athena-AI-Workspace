@@ -38,6 +38,7 @@ export const POLICIES: Record<Tier, CompactionPolicy> = {
 };
 
 const CHARS_PER_TOKEN = 3.5;
+const FILE_TOOLS = new Set(["read", "write", "edit"]);
 export const estimateTokens = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
 const MEMORY_NOTE =
@@ -70,6 +71,12 @@ export class ConversationMemory implements RecallSource {
   private nodes: SummaryNode[] = [];
   private turn = 0;
   private systemPrompt: string;
+  private outline?: (paths: string[], maxChars: number) => string;
+  /**
+   * What the files of this turn offer, written when results were last cleared. It comes with the last cleared result
+   * and stays as it is until more are cleared, so the prompt up to there stays the same between rounds.
+   */
+  private filesNow?: { seq: number; text: string };
   /** What the last context() came to: the messages, the tools sent with them, and whether it all fits the window. */
   lastSize = { tokens: 0, toolTokens: 0, fits: true };
 
@@ -104,6 +111,11 @@ export class ConversationMemory implements RecallSource {
   setLimits(policy: CompactionPolicy, contextWindow: number) {
     this.opts.policy = policy;
     this.opts.contextWindow = contextWindow;
+  }
+
+  /** Writes outlines of files as they are now (paths newest first, and how long it may get). */
+  setOutliner(outline: (paths: string[], maxChars: number) => string) {
+    this.outline = outline;
   }
 
   beginTurn(userText: string, images?: ImagePart[]) {
@@ -306,7 +318,16 @@ export class ConversationMemory implements RecallSource {
     if (open.length <= keep + batch) return;
     const victims = open.slice(0, open.length - keep);
     for (const v of victims) v.compacted = true;
+    const text = this.outline?.(this.filesTouched(), Math.min(6000, Math.floor(this.opts.contextWindow * 0.06 * CHARS_PER_TOKEN)));
+    this.filesNow = text ? { seq: victims.at(-1)!.seq, text } : undefined;
     if (this.opts.store && this.opts.sessionId) this.opts.store.markCompacted(this.opts.sessionId, victims.map((v) => v.seq));
+  }
+
+  /** Files read or changed in this turn, newest first. */
+  private filesTouched(): string[] {
+    const calls = this.entries.filter((e) => e.turn === this.turn).flatMap((e) => (e.message.role === "assistant" ? (e.message.toolCalls ?? []) : []));
+    const paths = calls.filter((c) => FILE_TOOLS.has(c.name) && typeof c.args.path === "string").map((c) => String(c.args.path));
+    return [...new Set(paths.reverse())];
   }
 
   private maxResultChars(): number {
@@ -337,15 +358,22 @@ export class ConversationMemory implements RecallSource {
     // Current turn, with stubs for compacted tool output.
     const current = this.entries.filter((e) => e.turn === this.turn);
     const compactedCalls = new Set(current.filter((e) => e.compacted && e.message.role === "tool").map((e) => (e.message as { toolCallId: string }).toolCallId));
+    /** Calls whose long arguments are left out: where the whole call is. */
+    const callAt = new Map<string, number>();
+    for (const e of current) {
+      if (e.message.role !== "assistant") continue;
+      for (const c of e.message.toolCalls ?? []) if (compactedCalls.has(c.id) && Object.values(c.args).some(isLong)) callAt.set(c.id, e.seq);
+    }
     const maxChars = limits.resultChars ?? this.maxResultChars();
     for (const e of current) {
       const m = e.message;
       if (m.role === "tool") {
-        const content = e.compacted ? stub(e) : clip(m.content, maxChars, e.seq);
+        const files = e.compacted && this.filesNow?.seq === e.seq ? `\nThe files of this turn as they are on disk now (read one to see all of it):\n${this.filesNow.text}` : "";
+        const content = e.compacted ? stub(e, callAt.get(m.toolCallId)) + files : clip(m.content, maxChars, e.seq);
         out.push({ ...m, content });
       } else if (m.role === "assistant" && m.toolCalls?.some((c) => compactedCalls.has(c.id))) {
         // The thinking behind calls whose results are gone goes with them.
-        out.push({ role: "assistant", content: m.content, toolCalls: m.toolCalls.map((c) => (compactedCalls.has(c.id) ? shrinkArgs(c, e.seq) : c)) });
+        out.push({ role: "assistant", content: m.content, toolCalls: m.toolCalls.map((c) => (compactedCalls.has(c.id) ? shrinkArgs(c) : c)) });
       } else if (m.role === "assistant" && m.thinking && limits.dropThinking) {
         const { thinking: _t, ...rest } = m;
         out.push(rest);
@@ -404,10 +432,10 @@ function toolsUsed(es: StoredMessage[]): string {
   return unique.length > 12 ? `${unique.slice(0, 12).join(", ")} and ${unique.length - 12} more` : unique.join(", ");
 }
 
-function stub(e: StoredMessage): string {
+function stub(e: StoredMessage, callSeq?: number): string {
   const m = e.message as { toolName: string; content: string; isError?: boolean };
   const lines = m.content.split("\n").length;
-  return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it, or run the call again.]`;
+  return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it${callSeq ? `, m${callSeq} the whole call` : ""}, or run the call again.]`;
 }
 
 /** The stand-ins above, as they'd look copied onto a line of their own. */
@@ -417,13 +445,14 @@ const STAND_INS = [
   /^\s*\[\.\.\. \d+ characters cut here to save space; recall id m(\d+) shows all of it \.\.\.\]\s*$/m,
 ];
 
-/** `seq` is the assistant message that made the call; recall on it shows the full arguments. */
-function shrinkArgs(c: ToolCall, seq: number): ToolCall {
-  const args: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(c.args)) {
-    args[k] = typeof v === "string" && v.length > 300 ? `[${v.length} characters, cleared to save space; recall m${seq} shows them]` : v;
-  }
-  return { ...c, args };
+const isLong = (v: unknown) => typeof v === "string" && v.length > 300;
+
+/**
+ * A cleared call keeps its short arguments. Long ones are left out altogether: a note in their place looks like the
+ * argument itself, and models have sent it back as a file's content.
+ */
+function shrinkArgs(c: ToolCall): ToolCall {
+  return { ...c, args: Object.fromEntries(Object.entries(c.args).filter(([, v]) => !isLong(v))) };
 }
 
 function clip(text: string, maxChars: number, seq: number): string {

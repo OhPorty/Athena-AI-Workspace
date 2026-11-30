@@ -40,12 +40,12 @@ describe("files that don't fit together", () => {
       "js/lib.js": "const V = Object.freeze({ add() {}, sub() {} });\nexport { V as Vec };\nexport default class A {}\nexport const open = { ...globalThis };\nexport let later = {};\nlater.x = 1;\nexport const reg = { a: 1 };\nfor (const k of ['b']) reg[k] = 1;\nexport const more = { a: 1 };\nObject.assign(more, globalThis);\nexport function maybe(x) { if (x) return load(); return { a: 1 }; }\n",
       "js/all.js": 'export * from "./lib.js";\nexport * as ns from "./lib.js";\n',
       "js/cjs.js": "exports.thing = 1;\n",
-      "js/broken.js": "export const = ;",
+      "js/jsx.js": "export const C = () => <div/>;",
       "js/main.js": [
         'import D, { Vec, open, later, maybe, reg, more } from "./lib.js";',
         'import { Vec as V2, ns } from "./all.js";',
         'import { thing } from "./cjs.js";',
-        'import { whatever } from "./broken.js";',
+        'import { whatever } from "./jsx.js";',
         'import data from "./data.json"; import ts from "./x.ts"; import r from "react";',
         "Vec.add(); open.anything; later.y; reg.b; more.c; V2.sub(); Vec.toString();",
         "const m = maybe(1); m.b;",
@@ -65,6 +65,13 @@ describe("files that don't fit together", () => {
     expect(await fitNote(dir, path.join(dir, "notes.md"))).toBe("");
     const ok = await project({ "a.js": 'import { z } from "./b.js";\n', "b.js": "export const z = 1;\n" });
     expect(await fitNote(ok, path.join(ok, "a.js"))).toBe("");
+  });
+
+  it("says so about a file that doesn't parse, instead of staying silent", async () => {
+    const dir = await project({ "a.js": 'import { b } from "./b.js";\nif (!b) { return; }\n', "b.js": "export const c = 1;\n", "m.js": 'import { d } from "./a.js";\n' });
+    const all = await misfits(dir);
+    expect(all).toEqual(expect.arrayContaining([expect.stringMatching(/^a\.js doesn't parse \(line 2: 'return' outside of function — if \(!b\)/)]));
+    expect(await fitNote(dir, path.join(dir, "m.js"))).toContain("m.js imports from a.js, which doesn't parse");
   });
 
   it("finds a module loaded as a plain script", async () => {
@@ -171,7 +178,7 @@ describe("a note standing for cleared text, copied into a file", () => {
       mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: "line\n".repeat(400) });
     }
     const ctx = mem.context();
-    const arg = ctx.flatMap((m) => (m.role === "assistant" ? (m.toolCalls ?? []) : []))[0]!.args.content;
+    const arg = "[900 characters, cleared to save space; recall m2 shows them]"; // as conversations from before have it
     const stubbed = ctx.find((m) => m.role === "tool")!.content;
     const clipped = ctx.filter((m) => m.role === "tool").at(-1)!.content;
     for (const t of [arg, stubbed, clipped]) expect(mem.copiedStandIn({ content: t }), String(t).slice(0, 80)).toMatch(/^m\d+$/);

@@ -9,17 +9,12 @@
 
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { parse } from "acorn";
+import { parseModule, type AnyNode, usesModules } from "./js.ts";
 
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", "coverage", "vendor", ".next", ".cache"]);
 const MAX_FILES = 400;
 const MAX_BYTES = 300_000;
 const MAX_SHOWN = 8;
-
-interface AnyNode {
-  type: string;
-  [key: string]: unknown;
-}
 
 /** The members an object is known to have; undefined when that can't be known. */
 type Members = Set<string> | undefined;
@@ -50,6 +45,8 @@ interface Script {
   ids: Set<string>;
   /** It uses import or export, which only a module may. */
   esm: boolean;
+  /** Why it doesn't parse as the module it is: then nothing else is known about it. */
+  broken?: string;
 }
 
 interface Page {
@@ -82,6 +79,8 @@ export async function misfits(root: string, only?: string): Promise<string[]> {
   const involved = (...files: string[]) => !only || files.includes(only);
 
   for (const [file, script] of [...project.scripts, ...inline(project)]) {
+    // (After a write, the syntax check has said it about the file itself.)
+    if (script.broken && !only) found.push(`${rel(file)} doesn't parse (${script.broken}), so what it uses and offers couldn't be checked.`);
     const bad = new Map<string, string[]>();
     for (const imp of script.imports) {
       const target = resolveImport(project, file, imp.from);
@@ -91,6 +90,7 @@ export async function misfits(root: string, only?: string): Promise<string[]> {
         continue;
       }
       if (!involved(file, target) || imp.name === "*") continue;
+      if (only === file && project.scripts.get(target)?.broken && !bad.has(target)) found.push(`${rel(file)} imports from ${rel(target)}, which doesn't parse: ${project.scripts.get(target)!.broken}.`);
       const names = exportsOf(project, target);
       if (names && !names.has(imp.name)) bad.set(target, [...(bad.get(target) ?? []), imp.name === "default" ? "a default export" : imp.name]);
     }
@@ -260,11 +260,10 @@ function readPage(html: string): Page {
 
 function readScript(code: string): Script {
   const s: Script = { imports: [], reexports: [], returns: new Map(), holds: new Map(), made: new Map(), reads: new Map(), unsure: new Set(), ids: new Set(), esm: false };
-  let program: AnyNode;
-  try {
-    program = parse(code, { ecmaVersion: "latest", sourceType: "module", allowHashBang: true, allowAwaitOutsideFunction: true }) as unknown as AnyNode;
-  } catch {
-    return s; // nothing is known about it
+  const { program, error } = parseModule(code);
+  if (!program) {
+    if (error && usesModules(code)) s.broken = error;
+    return s; // nothing else is known about it
   }
   const exported = new Set<string>();
   const returns = new Map<string, Members>();

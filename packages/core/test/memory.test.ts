@@ -43,7 +43,8 @@ describe("ConversationMemory: current turn", () => {
     mem.add({ role: "tool", toolCallId: "w", toolName: "write", content: "Created big.py" });
     for (let i = 1; i <= 4; i++) round(mem, i);
     const call = mem.context().find((m) => m.role === "assistant" && m.toolCalls?.[0]?.id === "w") as Extract<Message, { role: "assistant" }>;
-    expect(call.toolCalls![0]!.args).toEqual({ path: "big.py", content: "[5000 characters, cleared to save space; recall m2 shows them]" });
+    expect(call.toolCalls![0]!.args).toEqual({ path: "big.py" }); // nothing in its place that could be taken for the content
+    expect(mem.context().find((m) => m.role === "tool" && m.toolCallId === "w")!.content).toContain("recall id m3 shows it, m2 the whole call");
     expect(mem.recall({ id: "m2" })).toContain("x".repeat(100));
   });
 
