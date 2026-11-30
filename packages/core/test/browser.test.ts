@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { THRESHOLDS } from "../src/adapt/profile.ts";
-import { checkPage, defaultTarget, judge, PageRuns, whatChanged, type PageCheck } from "../src/browser/check.ts";
+import { checkPage, defaultTarget, faultKey, judge, PageRuns, whatChanged, type PageCheck } from "../src/browser/check.ts";
 import { browserSetup, findBrowser, jailArgs, type BrowserSetup, type Job } from "../src/browser/jail.ts";
 import { makeRunPageTool } from "../src/browser/tool.ts";
 import { Agent, type AgentEvent } from "../src/loop/agent.ts";
@@ -172,6 +172,25 @@ http.createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<
       port.close();
       await fs.rm(secret);
     }
+  });
+
+  it("says where what is drawn goes, when nothing is to be seen", async () => {
+    const away = await check(GAME({ vs: "`#version 300 es\\nin vec2 a; uniform float x; uniform mat4 m; void main(){ gl_Position = m * vec4(a + vec2(x + 5., 0.), 0., 1.); }`", extra: "gl.uniformMatrix4fv(gl.getUniformLocation(p, 'm'), false, [1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,0,1]);" }));
+    expect(away.report).toMatch(/- drawArrays of 3: of 3 points 0 inside the view, 3 off to the right; w is 1 for every point\./);
+    expect(away.report).toContain("m, as rows: [1, 0, 0, 2] [0, 1, 0, 0] [0, 0, 1, 0] [0, 0, 0, 1]");
+    expect(away.report).toContain("none of their points is in the view");
+    const behind = await check(GAME({ vs: "`#version 300 es\\nin vec2 a; uniform float x; void main(){ gl_Position = vec4(a + x, 0., -1.); }`" }));
+    expect(behind.report).toContain("3 with gl_Position.w <= 0 (behind the camera); w is -1 for every point");
+    // In view, and the colour of the background: that is another matter.
+    const same = await check(GAME({ extra: "gl.clear(gl.COLOR_BUFFER_BIT);" }));
+    expect(same.report).toMatch(/of 3 points [23] inside the view/);
+    expect(same.report.match(/drawArrays of 3/g)).toHaveLength(1); // one frame
+    expect(same.report).toContain("what hides them comes after the vertex shader");
+    // Old shaders too; and one that shows something has nothing to explain.
+    const old = GAME({ vs: "`attribute vec2 a; uniform float x; void main(){ gl_Position = vec4(a + vec2(x, 9.), 0., 1.); }`" });
+    old["js/main.js"] = old["js/main.js"].replace('"webgl2"', '"webgl"').replace("#version 300 es\\nprecision highp float; out vec4 o; void main(){ o = vec4(.2,.7,.2,1.); }", "precision highp float; void main(){ gl_FragColor = vec4(.2,.7,.2,1.); }");
+    expect((await check(old)).report).toMatch(/of 3 points 0 inside the view, (1 off to the right, )?[23] above the view/);
+    expect((await check(GAME())).report).not.toContain("points");
   });
 
   it("knows the workspace by its real path too, and doesn't run an unchanged page again", async () => {
@@ -354,12 +373,21 @@ describe("the page is run when a turn starts and after changes", () => {
 
   it("after a change the next result says how the page runs now; the same again in one line; and the end needs no other run when it works", async () => {
     const r = await run({ results: [no("one"), no("two"), no("two"), yes], rounds: [write("a"), wait("w1"), write("b"), wait("w2"), write("c"), wait("w3"), say("Done.")] });
-    expect(r.results[2]).toMatch(/\[The page was run with the files as they are now\. It doesn't work: two\]/);
+    expect(r.results[2]).toMatch(/^\[The page was run with the files as they are now\. It doesn't work: two\]/);
     expect(r.results[4]).toContain("the same as before");
     expect(r.results[6]).toContain("It ran without errors");
     expect(r.results[1]).not.toContain("The page was run");
     expect(r.ran).toBe(4);
     expect(r.end).toMatchObject({ reason: "done" });
+  });
+
+  it("a thought that goes in circles gets how the page really runs, and the same fault with other numbers is the same", async () => {
+    const loop: StreamEvent[] = [{ type: "thinking", text: "The terrain is below the camera. Let me check the depth test again before I change anything. ".repeat(60) }, { type: "done", stopReason: "end" }];
+    const r = await run({ results: [no("draws 10"), no("draws 12")], rounds: [write("a"), loop, say("It can't be.")] });
+    expect(r.sent[2]).toContain("How the page runs with the files as they are now: It doesn't work: draws 12");
+    expect(r.sent[2]!.split("Let me check the depth test").length).toBe(2);
+    expect(faultKey(no("draws 10"))).toBe(faultKey(no("draws 12")));
+    expect(faultKey(no("draws"))).not.toBe(faultKey(no("drew")));
   });
 
   it("a run overtaken by another change is dropped, and none is made while the files don't fit together", async () => {

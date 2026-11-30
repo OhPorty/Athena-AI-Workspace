@@ -30,7 +30,19 @@ interface Moment {
   controls?: string[];
 }
 
+/** Where the points of a draw call land: what its vertex shader gives for them. */
+export interface Landing {
+  what: string;
+  n: number;
+  c: Record<"inside" | "behind" | "left" | "right" | "below" | "above" | "near" | "far" | "nan", number>;
+  w: [number, number];
+  matrices: { name: string; v: number[] }[];
+  hides: string[];
+  arrays: string[];
+}
+
 interface Raw {
+  probe?: Landing[];
   faults: Fault[];
   notes: string[];
   steps: { step: Record<string, unknown>; failed?: string; value?: string; frames: number; draws: number; change?: number; text?: string; newFaults?: number; locked?: boolean }[];
@@ -97,6 +109,7 @@ export function judge(raw: Raw, job: Job): PageCheck {
   if (verdict === "no") lines.push(`It doesn't work (${what}). What went wrong, first things first:`, ...faults.slice(0, 10).map((f) => `- ${KIND[f.kind] ?? f.kind}: ${f.text.trim().replace(/\s+/g, " ")}${f.where ? ` (${f.where})` : ""}`));
   else if (verdict === "yes") lines.push(`It ran without errors (${what}). Whether it looks and plays right can only partly be told from this:`);
   else lines.push(`Couldn't tell (${what}): ${raw.broken ?? "the page didn't load"}.`);
+  if (raw.probe?.length && verdict === "no") lines.push(...landings(raw.probe));
   const pic = (p?: Picture) => (p ? `${p.size}, ${p.colours} colours, top ${p.rows[0]}, middle ${p.rows[1]}, bottom ${p.rows[2]}` : "no picture");
   if (s) {
     lines.push(`At the start: ${s.canvases ? `${s.canvases} canvas${s.canvases > 1 ? "es" : ""}, ${s.frames} frames, ${s.draws} draw calls (${s.vertices ?? 0} vertices), ${pic(s.picture)}` : "no canvas"}.${s.text ? ` Text: "${s.text.slice(0, 300)}"` : ""}${s.controls?.length ? ` Controls: ${s.controls.slice(0, 12).join(", ")}` : ""}`);
@@ -123,6 +136,25 @@ export function judge(raw: Raw, job: Job): PageCheck {
   if (e && s && e !== s && s.canvases && !dead) lines.push(`At the end: ${e.frames} frames, ${e.draws} draw calls, ${pic(e.picture)}.`);
   for (const n of raw.notes) lines.push(`Note: ${n}`);
   return { verdict, faults, report: lines.join("\n").slice(0, 5000), start: s };
+}
+
+/** What became of what was drawn, as numbers: a model can't see the picture, but it can read these. */
+export function landings(probe: Landing[]): string[] {
+  const num = (x: number) => String(Number(x.toPrecision(4)));
+  const said: Record<string, string> = { inside: "inside the view", behind: "with gl_Position.w <= 0 (behind the camera)", left: "off to the left", right: "off to the right", below: "below the view", above: "above the view", near: "before the near plane", far: "beyond the far plane", nan: "not a number" };
+  const lines = ["Where the biggest draw calls of a frame put their points (from running the vertex shader on the same data):"];
+  let shown = "";
+  for (const p of probe) {
+    const parts = Object.entries(p.c).filter(([k, v]) => v || k === "inside").map(([k, v]) => `${v} ${said[k]}`);
+    lines.push(`- ${p.what}: of ${p.n} points ${parts.join(", ")}; w is ${p.w[0] === p.w[1] ? `${num(p.w[0])} for every point` : `${num(p.w[0])} to ${num(p.w[1])}`}.${p.hides.length ? ` (${p.hides.join("; ")})` : ""}${p.arrays.length ? ` (${p.arrays.join("; ")})` : ""}`);
+    if (shown) continue;
+    // The matrices as the shader has them, row by row (so that M * vec4(x, y, z, 1) can be read off).
+    for (const m of p.matrices) lines.push(`  ${m.name}, as rows: ${[0, 1, 2, 3].map((r) => `[${[0, 4, 8, 12].map((c) => num(m.v[c + r] ?? 0)).join(", ")}]`).join(" ")}`);
+    shown = "yes";
+  }
+  if (probe.every((p) => p.c.inside === 0)) lines.push("  So none of their points is in the view: what is drawn can't be seen, whatever its colour.");
+  else lines.push("  So some points are in the view: what hides them comes after the vertex shader (colour, culling, depth, blending).");
+  return lines;
 }
 
 /**
@@ -211,4 +243,4 @@ function untouched(root: string, time: number): boolean {
 }
 
 /** The same problems again, whatever else the report says. */
-export const faultKey = (c: PageCheck) => c.faults.map((f) => `${f.kind}:${f.text.slice(0, 120)}:${f.where ?? ""}`).sort().join("\n");
+export const faultKey = (c: PageCheck) => c.faults.map((f) => `${f.kind}:${f.text.slice(0, 120).replace(/\d+/g, "#")}:${f.where ?? ""}`).sort().join("\n");

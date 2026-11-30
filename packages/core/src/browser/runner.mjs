@@ -122,6 +122,125 @@ function instrument() {
   const problem = (kind, text) => {
     if (t.problems.length < 30 && !t.problems.some((p) => p.kind === kind && p.text === text)) t.problems.push({ kind, text: String(text).slice(0, 400) });
   };
+  const buffers = new WeakMap();
+  const vertexShaders = new WeakMap();
+  let kept = 0;
+  /* The biggest draw calls of a frame, with where their points land: the vertex shader is run again, apart, on the same numbers. */
+  const GL2 = window.WebGL2RenderingContext?.prototype;
+  const real2 = GL2 && Object.fromEntries(["drawArrays", "compileShader", "linkProgram", "bufferData", "attachShader"].map((n) => [n, GL2[n]]));
+  const getContext2 = window.OffscreenCanvas?.prototype.getContext;
+  const probe = (gl, name, a) => {
+    const size = Number(a[name.startsWith("drawArrays") ? 2 : 1]) || 0;
+    t.probedFrame ??= t.frames;
+    if (t.frames !== t.probedFrame || (t.probe.length >= 3 && t.probe.every((p) => p.size >= size))) return;
+    const program = gl.getParameter(gl.CURRENT_PROGRAM);
+    const source = vertexShaders.get(program);
+    if (!source || (gl.getUniformBlockIndex && gl.getProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS))) return;
+    const g = (t.lab ??= getContext2.call(new OffscreenCanvas(1, 1), "webgl2"));
+    const f3 = /^\s*#version 300 es/.test(source);
+    const made = g.createProgram();
+    for (const [kind, text] of [[g.VERTEX_SHADER, source], [g.FRAGMENT_SHADER, f3 ? "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.); }" : "precision mediump float; void main() { gl_FragColor = vec4(1.); }"]]) {
+      const s = g.createShader(kind);
+      g.shaderSource(s, text);
+      real2.compileShader.call(g, s);
+      real2.attachShader.call(g, made, s);
+    }
+    g.transformFeedbackVaryings(made, ["gl_Position"], g.INTERLEAVED_ATTRIBS);
+    real2.linkProgram.call(g, made);
+    if (!g.getProgramParameter(made, g.LINK_STATUS)) return;
+    g.useProgram(made);
+    const matrices = [];
+    for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
+      const u = gl.getActiveUniform(program, i);
+      const base = u.name.replace(/\[0\]$/, "");
+      for (let k = 0; k < u.size; k++) {
+        const n = u.size > 1 ? `${base}[${k}]` : u.name;
+        const at = g.getUniformLocation(made, n);
+        const v = gl.getUniform(program, gl.getUniformLocation(program, n));
+        if (u.type === gl.FLOAT_MAT4 && k === 0 && at) matrices.push({ name: base, v: Array.from(v) });
+        if (!at) continue;
+        const list = v?.length === undefined ? [Number(v)] : Array.from(v, Number);
+        const set = { [gl.FLOAT_MAT4]: "uniformMatrix4fv", [gl.FLOAT_MAT3]: "uniformMatrix3fv", [gl.FLOAT_MAT2]: "uniformMatrix2fv", [gl.FLOAT]: "uniform1fv", [gl.FLOAT_VEC2]: "uniform2fv", [gl.FLOAT_VEC3]: "uniform3fv", [gl.FLOAT_VEC4]: "uniform4fv", [gl.INT]: "uniform1iv", [gl.BOOL]: "uniform1iv" }[u.type];
+        if (!set) return; // a texture decides where points go, say
+        if (set.includes("Matrix")) g[set](at, false, list);
+        else g[set](at, list);
+      }
+    }
+    let points = Infinity;
+    const array = g.createVertexArray();
+    g.bindVertexArray(array);
+    const arrays = [];
+    for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES); i++) {
+      const { name: n } = gl.getActiveAttrib(program, i);
+      const from = gl.getAttribLocation(program, n);
+      const to = g.getAttribLocation(made, n);
+      if (from < 0 || to < 0) continue;
+      const get = (x) => gl.getVertexAttrib(from, x);
+      if (!get(gl.VERTEX_ATTRIB_ARRAY_ENABLED)) {
+        g.vertexAttrib4fv(to, get(gl.CURRENT_VERTEX_ATTRIB));
+        arrays.push(`${n} has no array`);
+        continue;
+      }
+      const data = buffers.get(get(gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING));
+      if (!data) return;
+      const [parts, type, stride] = [get(gl.VERTEX_ATTRIB_ARRAY_SIZE), get(gl.VERTEX_ATTRIB_ARRAY_TYPE), get(gl.VERTEX_ATTRIB_ARRAY_STRIDE)];
+      const bytes = { [gl.FLOAT]: 4, [gl.UNSIGNED_BYTE]: 1, [gl.BYTE]: 1, [gl.UNSIGNED_SHORT]: 2, [gl.SHORT]: 2 }[type];
+      if (!bytes) return;
+      const offset = gl.getVertexAttribOffset(from, gl.VERTEX_ATTRIB_ARRAY_POINTER);
+      const each = gl.getVertexAttrib && GL2 && gl instanceof WebGL2RenderingContext ? get(gl.VERTEX_ATTRIB_ARRAY_DIVISOR) : 0;
+      const b = g.createBuffer();
+      g.bindBuffer(g.ARRAY_BUFFER, b);
+      real2.bufferData.call(g, g.ARRAY_BUFFER, data, g.STATIC_DRAW);
+      g.enableVertexAttribArray(to);
+      g.vertexAttribPointer(to, parts, type, get(gl.VERTEX_ATTRIB_ARRAY_NORMALIZED), stride, offset);
+      if (each) g.vertexAttribDivisor(to, each);
+      else points = Math.min(points, Math.floor((data.length - offset - parts * bytes) / (stride || parts * bytes)) + 1);
+    }
+    if (!Number.isFinite(points) || points < 1) return;
+    const first = name.startsWith("drawArrays") ? Number(a[1]) || 0 : 0;
+    const n = Math.min(20000, name.startsWith("drawArrays") ? Math.min(size, points - first) : points);
+    const out = g.createBuffer();
+    g.bindBuffer(g.TRANSFORM_FEEDBACK_BUFFER, out);
+    real2.bufferData.call(g, g.TRANSFORM_FEEDBACK_BUFFER, n * 16, g.STREAM_READ);
+    g.bindBufferBase(g.TRANSFORM_FEEDBACK_BUFFER, 0, out);
+    g.enable(g.RASTERIZER_DISCARD);
+    g.beginTransformFeedback(g.POINTS);
+    real2.drawArrays.call(g, g.POINTS, first, n);
+    g.endTransformFeedback();
+    const pos = new Float32Array(n * 4);
+    g.getBufferSubData(g.TRANSFORM_FEEDBACK_BUFFER, 0, pos);
+    g.bindBufferBase(g.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+    g.deleteBuffer(out);
+    if (g.getError()) return;
+    const c = { inside: 0, behind: 0, left: 0, right: 0, below: 0, above: 0, near: 0, far: 0, nan: 0 };
+    let [lo, hi] = [Infinity, -Infinity];
+    for (let i = 0; i < n; i++) {
+      const [x, y, z, w] = pos.subarray(i * 4, i * 4 + 4);
+      if (![x, y, z, w].every(Number.isFinite)) {
+        c.nan++;
+        continue;
+      }
+      lo = Math.min(lo, w);
+      hi = Math.max(hi, w);
+      if (w <= 0) c.behind++;
+      else if (x < -w) c.left++;
+      else if (x > w) c.right++;
+      else if (y < -w) c.below++;
+      else if (y > w) c.above++;
+      else if (z < -w) c.near++;
+      else if (z > w) c.far++;
+      else c.inside++;
+    }
+    const hides = [];
+    if (gl.isEnabled(gl.CULL_FACE)) hides.push("CULL_FACE is on");
+    if (gl.isEnabled(gl.SCISSOR_TEST)) hides.push("SCISSOR_TEST is on");
+    if (!gl.getParameter(gl.COLOR_WRITEMASK).some(Boolean)) hides.push("colorMask is all false");
+    if (gl.getParameter(gl.FRAMEBUFFER_BINDING)) hides.push("it draws into a framebuffer, not the canvas");
+    const view = gl.getParameter(gl.VIEWPORT);
+    if (view[2] !== gl.drawingBufferWidth || view[3] !== gl.drawingBufferHeight) hides.push(`the viewport is ${Array.from(view).join(",")}, the canvas ${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`);
+    t.probe.push({ size, what: `${name} of ${size}`, n, c, w: [lo, hi], matrices: matrices.slice(0, 4), hides, arrays });
+    t.probe.sort((p, q) => q.size - p.size).splice(3);
+  };
   for (const P of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
     if (!P) continue;
     const p = P.prototype;
@@ -132,6 +251,13 @@ function instrument() {
         t.draws++;
         t.vertices += Number(a[at]) || 0;
         const r = real.apply(this, a);
+        if (t.probe) {
+          try {
+            probe(this, name, a);
+          } catch {
+            /* what can't be worked out isn't reported */
+          }
+        }
         if (t.draws <= 400) {
           const e = this.getError();
           if (e) problem("webgl", `${name} gave ${{ 1280: "INVALID_ENUM", 1281: "INVALID_VALUE", 1282: "INVALID_OPERATION", 1285: "OUT_OF_MEMORY", 1286: "INVALID_FRAMEBUFFER_OPERATION" }[e] ?? `error ${e}`}`);
@@ -139,6 +265,38 @@ function instrument() {
         return r;
       };
     }
+    // What the probe below needs to work out again where points land: what buffers hold, and which shaders a program has.
+    const bound = (gl, target) => (target === 0x8892 ? gl.getParameter(0x8894) : null);
+    const bufferData = p.bufferData;
+    p.bufferData = function (target, data, usage, from = 0, length) {
+      const r = bufferData.apply(this, arguments);
+      const b = bound(this, target);
+      if (b && kept < 96e6) {
+        const step = data?.BYTES_PER_ELEMENT ?? 1;
+        const copy = typeof data === "number" ? new Uint8Array(data) : data?.buffer ? new Uint8Array(data.buffer, data.byteOffset + from * step, length ? length * step : data.byteLength - from * step).slice() : data ? new Uint8Array(data).slice() : undefined;
+        if (copy) {
+          kept += copy.length - (buffers.get(b)?.length ?? 0);
+          buffers.set(b, copy);
+        }
+      }
+      return r;
+    };
+    const bufferSub = p.bufferSubData;
+    p.bufferSubData = function (target, offset, data, from = 0, length) {
+      const r = bufferSub.apply(this, arguments);
+      const mine = buffers.get(bound(this, target));
+      if (mine && data) {
+        const step = data.BYTES_PER_ELEMENT ?? 1;
+        const part = data.buffer ? new Uint8Array(data.buffer, data.byteOffset + from * step, length ? length * step : data.byteLength - from * step) : new Uint8Array(data);
+        if (offset + part.length <= mine.length) mine.set(part, offset);
+      }
+      return r;
+    };
+    const attach = p.attachShader;
+    p.attachShader = function (g, s) {
+      if (s && this.getShaderParameter(s, 0x8b4f) === 0x8b31) vertexShaders.set(g, this.getShaderSource(s));
+      return attach.call(this, g, s);
+    };
     const compile = p.compileShader;
     p.compileShader = function (s) {
       compile.call(this, s);
@@ -389,6 +547,20 @@ try {
       last = now;
     }
     out.end = { frames: last.frames, draws: last.draws, gl: last.gl, canvases: last.canvases, picture: describe(last.shot), text: last.text };
+    // It draws and nothing is to be seen: where does it all go?
+    if (last.gl && last.draws && out.end.picture?.oneColour >= 99) {
+      await limit(page.evaluate(() => void (window.__athena.probe = [])), 3000, "stuck");
+      await sleep(400);
+      out.probe = await limit(
+        page.evaluate(() => {
+          const p = window.__athena.probe;
+          window.__athena.probe = undefined;
+          return p;
+        }),
+        3000,
+        "stuck",
+      );
+    }
   }
 } catch (e) {
   if (e.message === "stuck") fault("stuck", "The page stopped responding (a script is keeping it busy without a break).");

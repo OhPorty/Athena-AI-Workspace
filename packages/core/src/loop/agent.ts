@@ -222,6 +222,21 @@ export class RepeatWatch {
   }
 }
 
+/** A thought that went in circles, each sentence once, and of a long one the end. */
+export function withoutRepeats(text: string, keep = 1500): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const s of text.split(/(?<=[.!?:]\s)|\n+/)) {
+    const key = s.trim().toLowerCase().replace(/\s+/g, " ");
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(s.trim());
+  }
+  let n = 0;
+  const from = out.findLastIndex((s) => (n += s.length + 1) > keep) + 1;
+  return (from < out.length ? out.slice(from) : out.slice(-1)).join(" ").slice(0, keep);
+}
+
 export class Agent {
   readonly memory: ConversationMemory;
   profile: ModelProfile;
@@ -471,8 +486,8 @@ export class Agent {
           round.abort();
           // Often the repeated thought holds the tool call the model meant to make (once per repeat): make it, once.
           const meant = parseTextToolCalls(repeated === "thinking" ? thinking : text, this.toolsByName.keys());
-          // Keep the thought once, not over and over.
-          if (repeated === "thinking") thinking = thinking.slice(0, Math.max(thinkingWatch.start, 0)).trimEnd() + "\n[…the same thought repeated; stopped]";
+          // Keep what it came to, each thing once: a loop left in the conversation starts itself again.
+          if (repeated === "thinking") thinking = withoutRepeats(thinking) + "\n[…the same thought repeated; stopped]";
           else text = text.slice(0, Math.max(textWatch.start, 0)).trimEnd();
           if (meant.calls.length) {
             calls = meant.calls.slice(0, 1);
@@ -481,7 +496,8 @@ export class Agent {
             repeatsInARow++;
             this.memory.add({ role: "assistant", content: text, thinking: thinking || undefined });
             if (repeatsInARow > 1) return yield { type: "turn_end", reason: "error", error: "The model kept repeating the same thought, so this reply was stopped. Send a message to continue, or try another model." };
-            this.remind("[Your last reply kept repeating the same thought word for word, so it was stopped. Don't think it through again: make your next tool call now, as an actual tool call (not written inside your thinking), or give your answer.]");
+            const page = await this.pageNow(st, signal);
+            this.remind("[Your last reply kept repeating the same thought word for word, so it was stopped. Don't think it through again: make your next tool call now, as an actual tool call (not written inside your thinking), or give your answer.]" + page);
             yield { type: "notice", text: "Athena's reply was repeating itself, so it was stopped and asked to go on." };
             continue;
           }
@@ -617,7 +633,8 @@ export class Agent {
           }
           const made = yield* this.execute(call, ctx, turnMode, st);
           const about = this.pageNews(st);
-          const result = about ? { ...made, content: made.content + about } : made;
+          // First: at the end of a long result it isn't taken in.
+          const result = about ? { ...made, content: `${about}\n\n${made.content}` } : made;
           this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
           if (call.name === "propose_plan" && !result.isError && turnMode === "plan") {
             turnMode = baseMode === "plan" ? "ask" : baseMode;
@@ -685,6 +702,17 @@ export class Agent {
     this.startPageRun(st, signal);
   }
 
+  /** When a thought goes in circles: something new to go by, how the page really runs now. */
+  private async pageNow(st: TurnState, signal?: AbortSignal): Promise<string> {
+    const tool = this.toolsByName.get("run_page");
+    if (!st.scripts || !tool || !this.opts.runPage || !this.opts.pageTarget?.()) return "";
+    const c = await (st.pageRun ?? this.startPageRun(st, signal)).done;
+    st.pageRun = undefined;
+    if (!c || c.verdict === "unknown") return "";
+    st.pageSaid = pageGist(c);
+    return `\n[How the page runs with the files as they are now: ${c.report.slice(0, 2500)}]`;
+  }
+
   /** For the next result: how the page runs since the last change, when that is news. */
   private pageNews(st: TurnState): string {
     const run = st.pageRun;
@@ -696,9 +724,9 @@ export class Agent {
       st.plan.record("run");
       st.pageRan = true;
     }
-    if (st.pageSaid === pageGist(c)) return c.verdict === "no" ? "\n\n[The page was run again with the files as they are now: the same as before.]" : "";
+    if (st.pageSaid === pageGist(c)) return c.verdict === "no" ? "[The page was run again with the files as they are now: the same as before, so the change made no difference to what is seen.]" : "";
     st.pageSaid = pageGist(c);
-    return `\n\n[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]`;
+    return `[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]`;
   }
 
   /**
