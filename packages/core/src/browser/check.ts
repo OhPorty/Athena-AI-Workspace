@@ -63,7 +63,10 @@ export function defaultTarget(workspace: string, written: string[] = []): Job | 
   const page = [...written].reverse().find((f) => /\.html?$/i.test(f) && has(f)) ?? ["index.html", "public/index.html"].find(has);
   if (!page) return undefined;
   // A page alone in a folder of documents has nothing to run.
-  if (!/<script\b/i.test(readFileSync(path.join(workspace, page), "utf8"))) return undefined;
+  const html = readFileSync(path.join(workspace, page), "utf8");
+  if (!/<script\b/i.test(html)) return undefined;
+  // One that has to be built first can't be run as it is.
+  if (/<script\b[^>]*\ssrc\s*=\s*["']?[^"'\s>]+\.(tsx?|jsx|mts|vue|svelte)\b/i.test(html)) return undefined;
   const server = has("server.js") ? "node server.js" : has("server.mjs") ? "node server.mjs" : undefined;
   return { page, ...(server && page === "index.html" ? { command: server } : {}) };
 }
@@ -127,14 +130,19 @@ export function judge(raw: Raw, job: Job): PageCheck {
  * gives it away. (One for a conversation; the tool and the check before a turn's end share it.)
  */
 export class PageRuns {
-  private last = new Map<string, { check: PageCheck; at: number }>();
+  private last = new Map<string, { check: PageCheck; at: number; steps: boolean }>();
 
-  async run(setup: BrowserSetup, workspace: string, job: Job, signal?: AbortSignal): Promise<PageCheck> {
+  /** With reuse, a page nothing was changed around since its last run isn't run again. */
+  async run(setup: BrowserSetup, workspace: string, job: Job, signal?: AbortSignal, reuse = false): Promise<PageCheck> {
     const at = Date.now();
-    const check = await checkPage(setup, workspace, job, signal);
     const key = `${job.page ?? ""}|${job.command ?? ""}`;
+    const had = this.last.get(key);
+    if (reuse && had && !had.steps && !job.steps && untouched(workspace, had.at)) return had.check;
+    const check = await checkPage(setup, workspace, job, signal);
+    // (One that was stopped, or didn't work, tells nothing to compare with.)
+    if (check.verdict === "unknown") return check;
     const before = this.last.get(key);
-    this.last.set(key, { check, at });
+    this.last.set(key, { check, at, steps: !!job.steps });
     const since = before && whatChanged(before.check, check, changedFiles(workspace, before.at));
     return since ? { ...check, report: check.report.replace("\n", `\n${since}\n`) } : check;
   }
@@ -179,6 +187,27 @@ function changedFiles(root: string, since: number): string[] {
     /* gone while looking */
   }
   return out;
+}
+
+/** Nothing in the workspace was written, added or removed since then. When it can't be told: touched. */
+function untouched(root: string, time: number): boolean {
+  const since = time - 20; // clocks of filesystems are a little coarse
+  let seen = 0;
+  const walk = (dir: string): boolean => {
+    if (statSync(dir).mtimeMs >= since) return false;
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      if (++seen > 5000) return false;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory() ? !walk(p) : statSync(p).mtimeMs >= since) return false;
+    }
+    return true;
+  };
+  try {
+    return walk(root);
+  } catch {
+    return false;
+  }
 }
 
 /** The same problems again, whatever else the report says. */

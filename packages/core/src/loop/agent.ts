@@ -12,6 +12,7 @@ import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../a
 import { ScriptVM } from "../code/vm.ts";
 import { makeReplTool, REPL_TOOL } from "../tools/repl.ts";
 import { faultKey, type PageCheck } from "../browser/check.ts";
+import type { Job } from "../browser/jail.ts";
 import { fileProblems } from "../tools/files.ts";
 import { FileWatch, type Changes } from "../tools/watch.ts";
 import { outlineFiles } from "../tools/outline.ts";
@@ -120,6 +121,8 @@ export interface AgentOptions {
   codeMode?: boolean;
   /** Run the page a turn made (the .html files it wrote, if any) in a locked-in browser, before the turn may end. */
   runPage?: (written: string[], signal?: AbortSignal) => Promise<PageCheck | undefined>;
+  /** The project's own page, if it has one: run when a turn starts, so the model begins with what really happens. */
+  pageTarget?: () => Job | undefined;
   /** Show .html files the model writes in the workspace as pages at the end of the turn. Default true; off for folders on another computer. */
   showWrittenPages?: boolean;
 }
@@ -134,6 +137,10 @@ interface TurnState {
   scripts: boolean;
   /** The page has been run since the last change (by the model, or before the end). */
   pageRan: boolean;
+  /** A run of the page in the background, after a change. */
+  pageRun?: PageRun;
+  /** What the model was last told about the page. */
+  pageSaid?: string;
   madePage: boolean;
   /** The workspace's code files, to see what else than write and edit changes them. Not for another computer's folder. */
   watch?: FileWatch;
@@ -144,6 +151,19 @@ interface TurnState {
   /** Events from calls a running script makes, passed on as they happen. */
   queue: EventQueue;
 }
+
+interface PageRun {
+  done: Promise<PageCheck | undefined>;
+  /** Set when it has finished. */
+  check?: PageCheck;
+  finished: boolean;
+  stop: () => void;
+}
+
+/** How long a turn waits for the page before it starts; a slower run's report comes with a later result. */
+const PAGE_WAIT_MS = 15_000;
+/** Two reports that tell the model the same. */
+const pageGist = (c: PageCheck) => `${c.verdict}\n${faultKey(c)}\n${c.start?.picture?.rows.join() ?? ""}`;
 
 /** Events produced while a tool runs (by the calls its script makes), for the turn to pass on as they happen. */
 class EventQueue {
@@ -371,6 +391,7 @@ export class Agent {
     let textPlanAsked = false;
     let repeatsInARow = 0;
     try {
+      yield* this.runPageFirst(st, signal);
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
         const tools = this.toolsFor(turnMode);
@@ -525,9 +546,12 @@ export class Agent {
           // A page that doesn't work isn't done. Said as long as something new is wrong with it; the same thing once.
           if (st.scripts && !st.pageRan && this.opts.runPage) {
             yield { type: "notice", text: "Athena is running the page to see whether it works." };
-            const c = await this.opts.runPage(st.htmlWritten, signal).catch(() => undefined);
+            // One that is already running, or has run since the last change, counts.
+            const c = await (st.pageRun ?? this.startPageRun(st, signal)).done;
+            st.pageRun = undefined;
             if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
             st.pageRan = true;
+            if (c) st.pageSaid = pageGist(c);
             if (c?.verdict === "yes") plan.record("run");
             else if (c?.verdict === "no" && !pageFaults.has(faultKey(c))) {
               pageFaults.add(faultKey(c));
@@ -591,7 +615,9 @@ export class Agent {
             this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: "Stopped by the person before this ran.", isError: true });
             continue;
           }
-          const result = yield* this.execute(call, ctx, turnMode, st);
+          const made = yield* this.execute(call, ctx, turnMode, st);
+          const about = this.pageNews(st);
+          const result = about ? { ...made, content: made.content + about } : made;
           this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
           if (call.name === "propose_plan" && !result.isError && turnMode === "plan") {
             turnMode = baseMode === "plan" ? "ask" : baseMode;
@@ -602,7 +628,77 @@ export class Agent {
     } catch (err) {
       if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
       return yield { type: "turn_end", reason: "error", error: (err as Error).message };
+    } finally {
+      st.pageRun?.stop();
     }
+  }
+
+  /** The project's page, run before the model starts: in the conversation like a run it asked for itself. */
+  private async *runPageFirst(st: TurnState, signal?: AbortSignal): AsyncGenerator<AgentEvent> {
+    const tool = this.toolsByName.get("run_page");
+    if (!this.opts.runPage || !tool || (this.runOpts.only && !this.runOpts.only(tool))) return;
+    const job = this.opts.pageTarget?.();
+    if (!job) return;
+    const call: ToolCall = { id: `page-first-${this.memory.currentTurn}`, name: "run_page", args: { ...(job.page ? { page: job.page } : {}), ...(job.command ? { command: job.command } : {}) } };
+    yield { type: "tool_start", call };
+    const started = Date.now();
+    const run = this.startPageRun(st, signal);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([run.done, new Promise((r) => (timer = setTimeout(r, PAGE_WAIT_MS)))]);
+    clearTimeout(timer);
+    const c = run.check;
+    const content = c ? `Run by itself as this turn starts (nothing has been changed yet).\n${c.report}` : run.finished ? "The page couldn't be run." : "The page is still running.";
+    yield { type: "tool_end", call, result: { content, isError: c?.verdict === "no" }, ms: Date.now() - started };
+    if (!c || c.verdict === "unknown" || signal?.aborted) return;
+    st.pageRun = undefined;
+    st.pageSaid = pageGist(c);
+    this.memory.add({ role: "assistant", content: "", toolCalls: [call] });
+    this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content, isError: c.verdict === "no" });
+  }
+
+  private startPageRun(st: TurnState, signal?: AbortSignal): PageRun {
+    st.pageRun?.stop();
+    const ac = new AbortController();
+    const pass = () => ac.abort();
+    if (signal?.aborted) pass();
+    signal?.addEventListener("abort", pass, { once: true });
+    const run: PageRun = {
+      finished: false,
+      stop: pass,
+      done: this.opts.runPage!(st.htmlWritten, ac.signal)
+        .catch(() => undefined)
+        .then((c) => {
+          signal?.removeEventListener("abort", pass);
+          run.finished = true;
+          return (run.check = ac.signal.aborted ? undefined : c);
+        }),
+    };
+    return (st.pageRun = run);
+  }
+
+  /** After a change: run the page meanwhile, once the files fit together (half of a change doesn't work anyway). */
+  private async rerunPage(st: TurnState, signal?: AbortSignal): Promise<void> {
+    st.pageRun?.stop();
+    st.pageRun = undefined;
+    if (!this.opts.runPage || !this.opts.pageTarget || !st.scripts || this.opts.showWrittenPages === false) return;
+    if ((await misfits(this.opts.cwd).catch(() => [""])).length) return;
+    this.startPageRun(st, signal);
+  }
+
+  /** For the next result: how the page runs since the last change, when that is news. */
+  private pageNews(st: TurnState): string {
+    const run = st.pageRun;
+    if (!run?.finished) return "";
+    const c = run.check;
+    st.pageRun = undefined;
+    if (!c || c.verdict === "unknown") return "";
+    if (c.verdict === "yes") {
+      st.plan.record("run");
+      st.pageRan = true;
+    }
+    if (st.pageSaid === pageGist(c)) return c.verdict === "no" ? "\n\n[The page was run again with the files as they are now: the same as before.]" : "";
+    st.pageSaid = pageGist(c);
+    return `\n\n[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]`;
   }
 
   /**
@@ -674,12 +770,18 @@ export class Agent {
     // Track work for the plan's done-means-checked rule.
     const plan = st.plan;
     if (!raw.isError && (CHANGE_TOOLS.has(call.name) || changes)) st.pageRan = false;
-    if (call.name === "run_page") st.pageRan = true;
+    if (call.name === "run_page") {
+      st.pageRan = true;
+      st.pageRun?.stop();
+      st.pageRun = undefined;
+    }
     if (!raw.isError && CHANGE_TOOLS.has(call.name)) plan.record("change", String(call.args.path ?? ""));
     // A successful make_file built the file from its content: that is the check.
     // (A command that changed code is a change, whatever else it ran: the code as it is now hasn't run yet.)
     else if (!raw.isError && ((call.name === "bash" && !filesChanged && !isReadOnlyCommand(String(call.args.command ?? ""))) || call.name === "make_file" || call.name === "run_page")) plan.record("run");
     else if (call.name !== REPL_TOOL && !filesChanged) plan.record("other");
+    // (A command that looks like it might change something, but changed nothing, leaves the page as it was.)
+    if (!raw.isError && (filesChanged || CHANGE_TOOLS.has(call.name))) await this.rerunPage(st, ctx.signal);
     if (call.name === "todo" || call.name === "propose_plan") yield { type: "plan", steps: plan.steps.map((s) => ({ ...s })) };
     return result;
   }
@@ -689,6 +791,8 @@ export class Agent {
     if (!diff.changed.length && !diff.deleted.length) return;
     st.changedSomething = true;
     st.pageRan = false;
+    st.pageRun?.stop();
+    st.pageRun = undefined;
     const rel = (p: string) => path.relative(this.opts.cwd, p).split(path.sep).join("/");
     for (const p of [...diff.changed, ...diff.deleted]) if (/\.(m?js|html?)$/i.test(p)) st.scripts = true;
     for (const p of diff.changed) if (/\.html?$/i.test(p) && !st.htmlWritten.includes(rel(p))) st.htmlWritten.push(rel(p));

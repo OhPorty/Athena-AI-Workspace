@@ -375,9 +375,10 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     runPage: runIn
       ? async (written, signal) => {
           const job = defaultTarget(opts.cwd, written);
-          return job && pageRuns.run(runIn, opts.cwd, job, signal);
+          return job && pageRuns.run(runIn, opts.cwd, job, signal, true);
         }
       : undefined,
+    pageTarget: runIn ? () => defaultTarget(opts.cwd) : undefined,
     // Pages are shown from this computer's disk; a folder on another computer has none here.
     showWrittenPages: !remote,
     snapshot: snaps

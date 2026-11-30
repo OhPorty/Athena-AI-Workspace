@@ -82,6 +82,8 @@ export function jailArgs(setup: BrowserSetup, workspace: string): string[] {
     "--ro-bind", setup.playwright, "/pw",
     "--ro-bind", realpathSync(process.execPath), "/node",
     "--ro-bind", runner, "/runner.mjs",
+    // Also where it really is: commands name the workspace by its own path. (Not over the jail's own folders.)
+    ...(path.resolve(workspace).split("/").length > 2 ? ["--ro-bind", workspace, path.resolve(workspace)] : []),
     "--ro-bind", workspace, "/ws", "--chdir", "/ws",
   ];
 }
@@ -111,6 +113,7 @@ export function runInJail(setup: BrowserSetup, workspace: string, job: Job, sign
       }
     };
     const timer = setTimeout(kill, (seconds + 10) * 1000);
+    if (signal?.aborted) kill();
     signal?.addEventListener("abort", kill, { once: true });
     const end = (said: string) => {
       clearTimeout(timer);

@@ -174,6 +174,24 @@ http.createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<
     }
   });
 
+  it("knows the workspace by its real path too, and doesn't run an unchanged page again", async () => {
+    const dir = await project({ "index.html": "<script></script>", "server.mjs": 'import http from "node:http";\nhttp.createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<p>served</p>"); }).listen(4568);' });
+    const job = { page: "index.html", command: `cd ${dir} && node server.mjs` };
+    const runs = new PageRuns();
+    await new Promise((r) => setTimeout(r, 60));
+    const one = await runs.run(setup!, dir, job);
+    expect(one.report).toContain("served");
+    expect(await runs.run(setup!, dir, job, undefined, true)).toBe(one);
+    await fs.writeFile(path.join(dir, "new.js"), "1");
+    await new Promise((r) => setTimeout(r, 60));
+    const two = await runs.run(setup!, dir, job, undefined, true);
+    expect(two).not.toBe(one);
+    await fs.rm(path.join(dir, "new.js"));
+    expect(await runs.run(setup!, dir, job, undefined, true)).not.toBe(two);
+    // One that is stopped ends at once and leaves nothing to compare with.
+    expect((await runs.run(setup!, dir, job, AbortSignal.abort())).verdict).toBe("unknown");
+  });
+
   it("is a tool that asks nobody, and only runs what is in the workspace", async () => {
     const tool = makeRunPageTool(setup!);
     expect(tool.readOnly).toBe(true);
@@ -221,6 +239,7 @@ describe("what is run, and with what", () => {
     expect(defaultTarget(dir, ["game.html"])).toEqual({ page: "game.html" });
     expect(defaultTarget(dir, ["game.html", "doc.html"])).toBeUndefined(); // a document: nothing to run
     expect(defaultTarget(await project({ "a.txt": "" }))).toBeUndefined();
+    expect(defaultTarget(await project({ "index.html": '<script type="module" src="/src/main.tsx"></script>' }))).toBeUndefined(); // has to be built
   });
   it("says what is missing", () => {
     expect(browserSetup({ enabled: false })).toEqual({ missing: "it is switched off in the settings" });
@@ -229,6 +248,9 @@ describe("what is run, and with what", () => {
     for (const wall of ["--unshare-all", "--clearenv", "--cap-drop ALL", "--die-with-parent", "--new-session", "--ro-bind /work /ws"]) expect(args).toContain(wall);
     expect(args).not.toMatch(/--(dev-)?bind(-try)? /);
     expect(args).not.toContain("--share-net");
+    const at = (ws: string) => jailArgs({ program: process.execPath, bwrap: "", playwright: "/p" }, ws).join(" ");
+    expect(at("/home/me/game")).toContain("--ro-bind /home/me/game /home/me/game");
+    for (const ws of ["/", "/tmp", "/usr"]) expect(at(ws)).not.toContain(`--ro-bind ${ws} ${ws} --ro-bind ${ws} /ws`);
   });
 });
 
@@ -273,5 +295,84 @@ describe("before a turn may end", () => {
     const call: StreamEvent[] = [{ type: "tool_call", call: { id: "p", name: "run_page", args: {} } }, { type: "done", stopReason: "tool_calls" }];
     expect((await run([], [write("1"), call, say("Done.")], [...coreTools, tool])).ran).toBe(0);
     expect((await run([{ verdict: "yes", faults: [], report: "" }], [write("1"), call.map((e) => structuredClone(e)), write("2"), say("Done.")], [...coreTools, tool])).ran).toBe(1);
+  });
+});
+
+describe("the page is run when a turn starts and after changes", () => {
+  const page = { name: "run_page", description: "", readOnly: true, parameters: { type: "object" as const, properties: {} }, run: async () => ({ content: "fine" }) };
+  const no = (text: string) => ({ verdict: "no", faults: [{ kind: "error", text }], report: `It doesn't work: ${text}` }) as PageCheck;
+  const yes = { verdict: "yes", faults: [], report: "It ran without errors" } as PageCheck;
+  const use = (name: string, args: object, id = name): StreamEvent[] => [{ type: "tool_call", call: { id, name, args: args as Record<string, unknown> } }, { type: "done", stopReason: "tool_calls" }];
+  const say = (t: string): StreamEvent[] => [{ type: "text", text: t }, { type: "done", stopReason: "end" }];
+  const write = (id: string, content = `export const a = "${id}";\n`) => use("write", { path: `${id}.js`, content }, id);
+  const wait = (id: string) => use("bash", { command: "sleep 0.2" }, id);
+
+  async function run(opts: { results: (PageCheck | "hang")[]; rounds: StreamEvent[][]; target?: boolean; tools?: typeof coreTools }) {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "athena-page-first-"));
+    const sent: string[] = [];
+    const provider: Provider = {
+      id: "s",
+      async *chat(req) {
+        sent.push(JSON.stringify(req.messages));
+        yield* opts.rounds.shift() ?? say("Done.");
+      },
+      listModels: async () => [],
+    };
+    let ran = 0;
+    let stopped = 0;
+    const agent = new Agent({
+      provider, model: "m", tools: opts.tools ?? [...coreTools, page], cwd, systemPrompt: "s", ask: async () => true, mode: "full-auto", profile: { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "" },
+      pageTarget: () => (opts.target === false ? undefined : { page: "index.html" }),
+      runPage: (_w, signal) => {
+        ran++;
+        signal?.addEventListener("abort", () => stopped++);
+        const r = opts.results.shift();
+        return r === "hang" ? new Promise(() => undefined) : new Promise((res) => setTimeout(() => res(r), 60));
+      },
+    });
+    const events: AgentEvent[] = [];
+    for await (const ev of agent.run("It's all blue.")) events.push(ev);
+    const results = agent.messages.filter((m) => m.role === "tool").map((m) => m.content);
+    return { ran, stopped, sent, events, results, roles: agent.messages.map((m) => m.role), end: events.at(-1) };
+  }
+
+  it("the model begins with what the page did, as a run in the conversation and not in the person's words", async () => {
+    const r = await run({ results: [no("blue")], rounds: [say("I see.")] });
+    expect(r.sent[0]).toContain("It doesn't work: blue");
+    expect(r.roles.slice(-4)).toEqual(["user", "assistant", "tool", "assistant"]);
+    expect(r.results[0]).toMatch(/^Run by itself as this turn starts/);
+    expect(r.events.filter((e) => e.type === "tool_start" || e.type === "tool_end").length).toBe(2);
+    expect(r.ran).toBe(1);
+  });
+
+  it("not where there is no page, or the model has no such tool; nothing is said when it can't be told", async () => {
+    expect((await run({ results: [], rounds: [say("Hi.")], target: false })).ran).toBe(0);
+    expect((await run({ results: [], rounds: [say("Hi.")], tools: coreTools })).ran).toBe(0);
+    const r = await run({ results: [{ verdict: "unknown", faults: [], report: "?" }], rounds: [say("Hi.")] });
+    expect(r.results).toEqual([]);
+  });
+
+  it("after a change the next result says how the page runs now; the same again in one line; and the end needs no other run when it works", async () => {
+    const r = await run({ results: [no("one"), no("two"), no("two"), yes], rounds: [write("a"), wait("w1"), write("b"), wait("w2"), write("c"), wait("w3"), say("Done.")] });
+    expect(r.results[2]).toMatch(/\[The page was run with the files as they are now\. It doesn't work: two\]/);
+    expect(r.results[4]).toContain("the same as before");
+    expect(r.results[6]).toContain("It ran without errors");
+    expect(r.results[1]).not.toContain("The page was run");
+    expect(r.ran).toBe(4);
+    expect(r.end).toMatchObject({ reason: "done" });
+  });
+
+  it("a run overtaken by another change is dropped, and none is made while the files don't fit together", async () => {
+    const r = await run({ results: [no("x"), "hang", yes], rounds: [write("a"), write("b"), wait("w"), say("Done.")] });
+    expect(r.results.join()).toContain("It ran without errors");
+    expect(r.stopped).toBe(1);
+    const bad = await run({ results: [no("x"), no("later"), yes], rounds: [write("a", 'import { nope } from "./b.js";\nnope();\n'), write("b", "export const other = 1;\n"), wait("w"), say("I'll leave it."), say("Really.")] });
+    expect(bad.results.slice(1).join()).not.toContain("The page was run");
+  });
+
+  it("the turn's end waits for the run that is going, and nothing is left running", async () => {
+    const r = await run({ results: [no("x"), yes], rounds: [write("a"), say("Done.")] });
+    expect(r.ran).toBe(2);
+    expect(r.end).toMatchObject({ reason: "done" });
   });
 });
