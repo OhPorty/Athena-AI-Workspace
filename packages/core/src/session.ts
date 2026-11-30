@@ -167,6 +167,8 @@ interface ModelChoice {
   override: ModelOverride;
   /** The window this model runs with unless the conversation says otherwise. */
   defaultWindow: number;
+  /** The most it can be: servers such as llama.cpp and Strata run with a fixed window and refuse longer prompts. */
+  maxWindow: number;
 }
 
 async function chooseModel(config: AthenaConfig, wanted: string, given?: Provider): Promise<ModelChoice> {
@@ -178,8 +180,9 @@ async function chooseModel(config: AthenaConfig, wanted: string, given?: Provide
   const override = config.models?.[spec] ?? config.models?.[wanted] ?? {};
   const info: ModelInfo = (await provider.describe?.(model).catch(() => undefined)) ?? { id: model };
   // Ollama reports a model's trained maximum, not what it runs with; Athena sets that itself (32k by default).
+  const maxWindow = providerCfg.type === "openai-compat" && info.contextWindow ? info.contextWindow : Infinity;
   const defaultWindow = override.contextWindow ?? config.contextWindow ?? (providerCfg.type === "ollama" ? undefined : info.contextWindow) ?? 32768;
-  return { providerName, model, spec, provider, info, profile: buildProfile(providerName, info, override), override, defaultWindow };
+  return { providerName, model, spec, provider, info, profile: buildProfile(providerName, info, override), override, defaultWindow: Math.min(defaultWindow, maxWindow), maxWindow };
 }
 
 export async function createAgent(opts: CreateAgentOptions): Promise<AgentSession> {
@@ -199,7 +202,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   let current = await chooseModel(config, opts.model, opts.provider);
   session ??= store.createSession(opts.cwd, current.spec, opts.accountId);
   const saved = session.settings ?? {};
-  let contextWindow = saved.contextWindow ?? current.defaultWindow;
+  let contextWindow = Math.min(saved.contextWindow ?? current.defaultWindow, current.maxWindow);
   let thinking: ThinkingLevel | undefined = saved.thinking ?? current.override.thinking;
 
   const mode: PermissionMode =
@@ -399,13 +402,13 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
       if (update.model && update.model !== current.spec) {
         current = await chooseModel(config, update.model);
         // A window the person chose stays; otherwise the new model's own default applies.
-        contextWindow = userWindow ?? current.defaultWindow;
+        contextWindow = Math.min(userWindow ?? current.defaultWindow, current.maxWindow);
         if (update.thinking === undefined && !session!.settings?.thinking) thinking = current.override.thinking;
         agent.configure({ provider: current.provider, model: current.model, profile: current.profile, contextWindow });
       }
       if (update.contextWindow) {
         if (!Number.isFinite(update.contextWindow) || update.contextWindow < 2048) throw new Error("The context window must be at least 2048 tokens.");
-        contextWindow = Math.round(update.contextWindow);
+        contextWindow = Math.min(Math.round(update.contextWindow), current.maxWindow);
       }
       if (update.thinking !== undefined) thinking = update.thinking ?? undefined;
       agent.configure({ contextWindow, thinking: thinking ?? null });

@@ -12,7 +12,7 @@ import { ScriptVM } from "../code/vm.ts";
 import { makeReplTool, REPL_TOOL } from "../tools/repl.ts";
 import { pageTitle } from "../tools/show.ts";
 import type { Hooks } from "../extensions/hooks.ts";
-import { ConversationMemory, POLICIES } from "../memory/memory.ts";
+import { ConversationMemory, estimateTokens, POLICIES } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
 import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
 import { newCallId, type ImagePart, type Message, type Provider, type StopReason, type ThinkingLevel, type ToolCall, type Usage } from "../providers/types.ts";
@@ -265,12 +265,26 @@ export class Agent {
 
   async *run(userText: string, signal?: AbortSignal, images?: ImagePart[], runOpts: RunOptions = {}): AsyncGenerator<AgentEvent> {
     this.runOpts = runOpts;
+    this.recording = false;
+    let end: { reason: string; error?: string } | undefined;
     try {
-      yield* this.turn(userText, signal, images);
+      for await (const ev of this.turn(userText, signal, images)) {
+        if (ev.type === "turn_end") end = { reason: ev.reason, error: ev.error };
+        yield ev;
+      }
+    } catch (err) {
+      end = { reason: "error", error: (err as Error).message };
+      throw err;
     } finally {
+      // Every turn that began has a recorded end, also one whose listener went away.
+      if (this.recording) this.memory.endTurnRecord(end?.reason ?? "interrupted", end?.error);
+      this.recording = false;
       this.runOpts = {};
     }
   }
+
+  /** The current turn has begun (and has a record to finish). */
+  private recording = false;
 
   private async *turn(userText: string, signal?: AbortSignal, images?: ImagePart[]): AsyncGenerator<AgentEvent> {
     const hooks = this.opts.hooks;
@@ -288,6 +302,10 @@ export class Agent {
     await this.memory.summarizeOld(this.opts.summarizer);
     const notes = this.notes.splice(0).map((n) => `[${n}]`);
     this.memory.beginTurn((notes.length ? `${notes.join("\n")}\n\n${userText}` : userText) + hookContext, images);
+    this.memory.startTurnRecord({ model: `${this.opts.provider.id}:${this.opts.model}`, tier: this.profile.tier, thinking: this.opts.thinking, contextWindow: this.opts.contextWindow });
+    this.recording = true;
+    let roundNo = 0;
+    let saidTooBig = false;
     let hookContinued = false;
     // A second of slack: some filesystems keep coarse modification times.
     const turnStarted = Date.now() - 1000;
@@ -325,7 +343,17 @@ export class Agent {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
         const tools = this.toolsFor(turnMode);
         ctx.mode = turnMode;
-        const context = this.memory.context();
+        const schemas = textMode ? undefined : toSchemas(tools);
+        const toolTokens = schemas?.length ? estimateTokens(JSON.stringify(schemas)) : 0;
+        const context = this.memory.context(toolTokens);
+        const size = this.memory.lastSize;
+        if (!size.fits && !saidTooBig) {
+          saidTooBig = true;
+          yield {
+            type: "notice",
+            text: `This may not fit the model's context window of ${this.opts.contextWindow ?? 32768} tokens: the conversation takes about ${size.tokens} and the descriptions of ${tools.length} tools about ${size.toolTokens}. A larger window or fewer MCP servers would help.`,
+          };
+        }
         if (turnMode === "plan") context.push({ role: "system", content: PLAN_NOTE });
         let text = "";
         let thinking = "";
@@ -339,36 +367,50 @@ export class Agent {
         const passAbort = () => round.abort();
         signal?.addEventListener("abort", passAbort);
         let repeated: "thinking" | "text" | undefined;
-        for await (const ev of this.opts.provider.chat({
-          model: this.opts.model,
-          messages: textMode ? toTextTranscript(context) : context,
-          tools: textMode ? undefined : toSchemas(tools),
-          contextWindow: this.opts.contextWindow,
-          temperature: this.opts.temperature,
-          thinking: this.opts.thinking,
-          signal: round.signal,
-        })) {
-          if (ev.type === "text") {
-            text += ev.text;
-            yield ev;
-            // (Not for models that write their tool calls as text: a file they write may well repeat a passage.)
-            if (!textMode && textWatch.add(ev.text)) {
-              repeated = "text";
-              break;
+        const sentAt = Date.now();
+        let firstMs: number | undefined;
+        const recordRound = (outcome: string, error?: string) =>
+          this.memory.addRoundRecord({
+            round: ++roundNo, model: `${this.opts.provider.id}:${this.opts.model}`, outcome, error, toolCalls: calls.length, toolsOffered: tools.length,
+            estTokens: size.tokens, estToolTokens: size.toolTokens, usage, firstMs, totalMs: Date.now() - sentAt,
+          });
+        try {
+          for await (const ev of this.opts.provider.chat({
+            model: this.opts.model,
+            messages: textMode ? toTextTranscript(context) : context,
+            tools: schemas,
+            contextWindow: this.opts.contextWindow,
+            temperature: this.opts.temperature,
+            thinking: this.opts.thinking,
+            signal: round.signal,
+          })) {
+            firstMs ??= Date.now() - sentAt;
+            if (ev.type === "text") {
+              text += ev.text;
+              yield ev;
+              // (Not for models that write their tool calls as text: a file they write may well repeat a passage.)
+              if (!textMode && textWatch.add(ev.text)) {
+                repeated = "text";
+                break;
+              }
+            } else if (ev.type === "thinking") {
+              thinking += ev.text;
+              yield ev;
+              if (thinkingWatch.add(ev.text)) {
+                repeated = "thinking";
+                break;
+              }
+            } else if (ev.type === "tool_call") calls.push(ev.call);
+            else if (ev.type === "done") {
+              stopReason = ev.stopReason;
+              usage = ev.usage;
             }
-          } else if (ev.type === "thinking") {
-            thinking += ev.text;
-            yield ev;
-            if (thinkingWatch.add(ev.text)) {
-              repeated = "thinking";
-              break;
-            }
-          } else if (ev.type === "tool_call") calls.push(ev.call);
-          else if (ev.type === "done") {
-            stopReason = ev.stopReason;
-            usage = ev.usage;
           }
+        } catch (err) {
+          recordRound(signal?.aborted ? "aborted" : "error", (err as Error).message);
+          throw err;
         }
+        recordRound(signal?.aborted ? "aborted" : repeated ? "repeated" : stopReason);
         signal?.removeEventListener("abort", passAbort);
         if (repeated) {
           round.abort();

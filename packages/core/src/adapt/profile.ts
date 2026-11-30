@@ -21,6 +21,8 @@ export interface ModelProfile {
   tier: Tier;
   /** Billions of parameters actually active per token, when known. */
   activeParamsB?: number;
+  /** Billions of parameters in all, when known (more than the active ones for a mixture of experts). */
+  totalParamsB?: number;
   textTools: boolean;
   thresholds: MonitorThresholds;
   why: string;
@@ -43,16 +45,27 @@ export function activeParams(id: string, parameterCount?: number): number | unde
   return named ? Number(named[1]) : undefined;
 }
 
+/** All parameters in billions, active or not. */
+export function totalParams(id: string, parameterCount?: number): number | undefined {
+  if (parameterCount) return parameterCount / 1e9;
+  const moe = id.match(/(\d+(?:\.\d+)?)b[-_]a(\d+(?:\.\d+)?)b/i);
+  return moe ? Number(moe[1]) : activeParams(id);
+}
+
 export function buildProfile(providerName: string, info: ModelInfo, override: ModelOverride = {}): ModelProfile {
   const active = activeParams(info.id, info.parameterCount);
+  const total = totalParams(info.id, info.parameterCount);
   let tier: Tier;
   let why: string;
   if (override.tier) {
     tier = override.tier;
     why = "set in config";
   } else if (active !== undefined) {
-    tier = active <= 9 ? "small" : active <= 40 ? "standard" : "large";
-    why = `${active.toFixed(1)}B active parameters`;
+    // A mixture of experts knows what its whole size can hold but thinks with its active part: it behaves like
+    // something in between (the geometric mean). For any other model the two are the same.
+    const size = Math.sqrt(active * Math.max(total ?? active, active));
+    tier = size <= 9 ? "small" : size <= 40 ? "standard" : "large";
+    why = total && total > active * 1.2 ? `${total.toFixed(1)}B parameters, ${active.toFixed(1)}B active` : `${active.toFixed(1)}B active parameters`;
   } else if (HOSTED.has(providerName)) {
     tier = "large";
     why = "hosted model of unknown size";
@@ -61,5 +74,5 @@ export function buildProfile(providerName: string, info: ModelInfo, override: Mo
     why = "size unknown";
   }
   const textTools = override.textTools ?? info.supportsTools === false;
-  return { tier, activeParamsB: active, textTools, thresholds: THRESHOLDS[tier], why };
+  return { tier, activeParamsB: active, totalParamsB: total, textTools, thresholds: THRESHOLDS[tier], why };
 }

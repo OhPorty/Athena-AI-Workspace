@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as DB } from "node:sqlite";
-import type { ImagePart, Message, ToolCall } from "../providers/types.ts";
+import type { ImagePart, Message, ToolCall, Usage } from "../providers/types.ts";
 
 // node:sqlite prints an "experimental" warning on first use; it's stable enough for this and the warning is noise.
 const originalEmit = process.emitWarning;
@@ -36,6 +36,34 @@ export interface SummaryNode {
   coversSeqs: number[];
   coversNodes: number[];
   coveredBy?: number;
+}
+
+export interface TurnRecord {
+  turn: number;
+  /** The model this turn ran on (a conversation can switch between turns). */
+  model: string;
+  tier?: string;
+  thinking?: string;
+  contextWindow?: number;
+}
+
+/** One call to the model. */
+export interface RoundRecord {
+  turn: number;
+  round: number;
+  model: string;
+  /** The stop reason, or "repeated", "aborted" or "error". */
+  outcome: string;
+  error?: string;
+  toolCalls: number;
+  toolsOffered: number;
+  /** What Athena thought it was sending: the messages, and the tools' descriptions. */
+  estTokens: number;
+  estToolTokens: number;
+  usage?: Usage;
+  /** Time to the first piece of the reply, and to its end. */
+  firstMs?: number;
+  totalMs: number;
 }
 
 export interface SessionInfo {
@@ -129,6 +157,45 @@ export class MemoryStore {
     if (!cols.includes("control")) this.db.exec("ALTER TABLE sessions ADD COLUMN control TEXT");
     const msgCols = (this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name);
     if (!msgCols.includes("images")) this.db.exec("ALTER TABLE messages ADD COLUMN images TEXT");
+    // What each turn ran on and how it ended, and what each model call cost. A turn with no reason yet is either
+    // still running or was cut off with the server.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS turns (
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        turn INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        tier TEXT,
+        thinking TEXT,
+        context_window INTEGER,
+        reason TEXT,
+        error TEXT,
+        started_at REAL NOT NULL,
+        ended_at REAL,
+        PRIMARY KEY (session_id, turn)
+      );
+      CREATE TABLE IF NOT EXISTS rounds (
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        turn INTEGER NOT NULL,
+        round INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        error TEXT,
+        tool_calls INTEGER NOT NULL,
+        tools_offered INTEGER NOT NULL,
+        est_tokens INTEGER NOT NULL,
+        est_tool_tokens INTEGER NOT NULL,
+        input_tokens INTEGER,
+        cached_tokens INTEGER,
+        output_tokens INTEGER,
+        first_ms INTEGER,
+        total_ms INTEGER NOT NULL,
+        load_ms INTEGER,
+        prompt_ms INTEGER,
+        output_ms INTEGER,
+        created_at REAL NOT NULL,
+        PRIMARY KEY (session_id, turn, round)
+      );
+    `);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS snapshots (
         session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -138,6 +205,31 @@ export class MemoryStore {
         created_at REAL NOT NULL
       );
     `);
+  }
+
+  startTurn(sessionId: string, t: TurnRecord) {
+    this.db
+      .prepare("INSERT OR REPLACE INTO turns (session_id, turn, model, tier, thinking, context_window, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(sessionId, t.turn, t.model, t.tier ?? null, t.thinking ?? null, t.contextWindow ?? null, Date.now());
+  }
+
+  endTurn(sessionId: string, turn: number, reason: string, error?: string) {
+    this.db.prepare("UPDATE turns SET reason = ?, error = ?, ended_at = ? WHERE session_id = ? AND turn = ?").run(reason, error ?? null, Date.now(), sessionId, turn);
+  }
+
+  addRound(sessionId: string, r: RoundRecord) {
+    const int = (n: number | undefined) => (n === undefined || !Number.isFinite(n) ? null : Math.round(n));
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO rounds (session_id, turn, round, model, outcome, error, tool_calls, tools_offered, est_tokens, est_tool_tokens,
+         input_tokens, cached_tokens, output_tokens, first_ms, total_ms, load_ms, prompt_ms, output_ms, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        sessionId, r.turn, r.round, r.model, r.outcome, r.error ?? null, r.toolCalls, r.toolsOffered, r.estTokens, r.estToolTokens,
+        int(r.usage?.inputTokens), int(r.usage?.cachedTokens), int(r.usage?.outputTokens), int(r.firstMs), Math.round(r.totalMs),
+        int(r.usage?.loadMs), int(r.usage?.promptMs), int(r.usage?.outputMs), Date.now(),
+      );
   }
 
   addSnapshot(sessionId: string, turn: number, snapshot: string) {
@@ -222,7 +314,7 @@ export class MemoryStore {
     let deleted = false;
     this.db.exec("BEGIN");
     try {
-      for (const table of ["messages", "nodes", "snapshots"]) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId);
+      for (const table of ["messages", "nodes", "snapshots", "turns", "rounds"]) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId);
       deleted = Number(this.db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId).changes) > 0;
       this.db.exec("COMMIT");
     } catch (e) {

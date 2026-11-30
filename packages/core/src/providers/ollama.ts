@@ -23,6 +23,9 @@ interface OllamaChunk {
   done_reason?: string;
   prompt_eval_count?: number;
   eval_count?: number;
+  load_duration?: number;
+  prompt_eval_duration?: number;
+  eval_duration?: number;
   error?: string;
 }
 
@@ -49,7 +52,7 @@ export class OllamaProvider implements Provider {
     const body = {
       model: req.model,
       stream: true,
-      messages: req.messages.map(toOllamaMessage),
+      messages: req.messages.map((m) => toOllamaMessage(m, req.thinking !== "off")),
       tools: req.tools?.length
         ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
         : undefined,
@@ -96,7 +99,13 @@ export class OllamaProvider implements Provider {
         yield {
           type: "done",
           stopReason: sawToolCall ? "tool_calls" : chunk.done_reason === "length" ? "max_tokens" : "end",
-          usage: { inputTokens: chunk.prompt_eval_count, outputTokens: chunk.eval_count },
+          usage: {
+            inputTokens: chunk.prompt_eval_count,
+            outputTokens: chunk.eval_count,
+            loadMs: ms(chunk.load_duration),
+            promptMs: ms(chunk.prompt_eval_duration),
+            outputMs: ms(chunk.eval_duration),
+          },
         };
       }
     }
@@ -165,12 +174,17 @@ export class OllamaProvider implements Provider {
   }
 }
 
-function toOllamaMessage(m: Message): Record<string, unknown> {
+/** Ollama counts in nanoseconds. */
+const ms = (ns: number | undefined) => (ns === undefined ? undefined : ns / 1e6);
+
+function toOllamaMessage(m: Message, withThinking: boolean): Record<string, unknown> {
   switch (m.role) {
     case "assistant":
       return {
         role: "assistant",
         content: m.content,
+        // Its own thinking from earlier in this turn (memory keeps only that); the model's template decides what to show.
+        ...(withThinking && m.thinking ? { thinking: m.thinking } : {}),
         tool_calls: m.toolCalls?.map((c) => ({ function: { name: c.name, arguments: c.args } })),
       };
     case "tool":

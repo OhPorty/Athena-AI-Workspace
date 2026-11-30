@@ -2,7 +2,7 @@
 // Studio, vLLM, OpenRouter, and anything else that speaks /v1/chat/completions.
 
 import { getJson, sseData, postStream } from "./http.ts";
-import type { ChatRequest, Message, ModelInfo, Provider, StopReason, StreamEvent } from "./types.ts";
+import type { ChatRequest, Message, ModelInfo, Provider, StopReason, StreamEvent, Usage } from "./types.ts";
 import { ProviderError } from "./types.ts";
 import { newCallId, parseArgs } from "./types.ts";
 
@@ -23,7 +23,9 @@ interface Delta {
 
 interface Chunk {
   choices?: { delta?: Delta; finish_reason?: string | null }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
+  /** llama.cpp and Strata. */
+  timings?: { cache_n?: number; prompt_ms?: number; predicted_ms?: number };
   error?: { message?: string };
 }
 
@@ -32,6 +34,11 @@ export class OpenAICompatProvider implements Provider {
   private baseUrl: string;
   private headers: Record<string, string>;
   private noThinkingFields = new Set<string>();
+  /**
+   * The field each model's thinking arrived in. Thinking from earlier in the turn goes back in the same field,
+   * so a server only ever gets a field it uses itself (null: it refused even that).
+   */
+  private thinkingField = new Map<string, "reasoning_content" | "reasoning" | null>();
 
   constructor(opts: OpenAICompatOptions) {
     this.id = opts.id ?? "openai-compat";
@@ -44,7 +51,7 @@ export class OpenAICompatProvider implements Provider {
       model: req.model,
       stream: true,
       stream_options: { include_usage: true },
-      messages: req.messages.map(toOpenAIMessage),
+      messages: req.messages.map((m) => toOpenAIMessage(m, req.thinking === "off" ? null : this.thinkingField.get(req.model))),
       tools: req.tools?.length
         ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
         : undefined,
@@ -53,9 +60,16 @@ export class OpenAICompatProvider implements Provider {
       ...(this.noThinkingFields.has(req.model) ? {} : thinkingFields(req.thinking)),
     };
     let stream: ReadableStream<Uint8Array>;
+    const sentThinking = body.messages.some((m) => "reasoning_content" in m || "reasoning" in m);
     try {
       stream = await postStream(`${this.baseUrl}/chat/completions`, body, this.headers, req.signal);
     } catch (err) {
+      // A server that won't take its model's thinking back gets the request again without it (and never again).
+      if (sentThinking && err instanceof ProviderError && (err.status === 400 || err.status === 422) && /reasoning/i.test(err.message)) {
+        this.thinkingField.set(req.model, null);
+        yield* this.chat(req);
+        return;
+      }
       // A server that refuses the thinking fields gets the request again without them (and never again).
       if (req.thinking && !this.noThinkingFields.has(req.model) && /reasoning|chat_template|unrecognized|unsupported|extra/i.test((err as Error).message)) {
         this.noThinkingFields.add(req.model);
@@ -66,17 +80,28 @@ export class OpenAICompatProvider implements Provider {
 
     const pending = new Map<number, { id?: string; name: string; args: string }>();
     let finish: string | null | undefined;
-    let usage: { inputTokens?: number; outputTokens?: number } | undefined;
+    let usage: Usage | undefined;
 
     for await (const data of sseData(stream)) {
       if (data === "[DONE]") break;
       const chunk = JSON.parse(data) as Chunk;
       if (chunk.error) throw new Error(`provider: ${chunk.error.message ?? "unknown error"}`);
-      if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
+      if (chunk.usage) {
+        usage = { ...usage, inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
+        const cached = chunk.usage.prompt_tokens_details?.cached_tokens;
+        if (cached !== undefined) usage.cachedTokens = cached;
+      }
+      if (chunk.timings) {
+        const t = chunk.timings;
+        usage = { ...usage, promptMs: t.prompt_ms, outputMs: t.predicted_ms, ...(t.cache_n !== undefined ? { cachedTokens: t.cache_n } : {}) };
+      }
       for (const choice of chunk.choices ?? []) {
         const d = choice.delta;
         const thinking = d?.reasoning_content ?? d?.reasoning;
-        if (thinking) yield { type: "thinking", text: thinking };
+        if (thinking) {
+          if (!this.thinkingField.has(req.model)) this.thinkingField.set(req.model, d?.reasoning_content ? "reasoning_content" : "reasoning");
+          yield { type: "thinking", text: thinking };
+        }
         if (d?.content) yield { type: "text", text: d.content };
         for (const tc of d?.tool_calls ?? []) {
           const entry = pending.get(tc.index) ?? { name: "", args: "" };
@@ -106,6 +131,58 @@ export class OpenAICompatProvider implements Provider {
       contextWindow: m.meta?.n_ctx ?? m.context_length ?? m.meta?.n_ctx_train,
       parameterCount: m.meta?.n_params,
     }));
+  }
+
+  /**
+   * Facts about one model, from whatever the server offers: /v1/models (llama.cpp, Strata, vLLM, OpenRouter), and
+   * on llama.cpp and Strata /props, or on LM Studio /api/v0/models, for the window it actually runs with.
+   * Everything is optional; a server that answers none of it is just a model of unknown size.
+   */
+  async describe(model: string): Promise<ModelInfo> {
+    interface Listed {
+      id: string;
+      context_length?: number;
+      max_model_len?: number;
+      supported_parameters?: string[];
+      architecture?: { input_modalities?: string[] };
+      meta?: { n_ctx?: number; n_params?: number };
+    }
+    interface Props {
+      default_generation_settings?: { n_ctx?: number };
+      modalities?: { vision?: boolean };
+      chat_template_caps?: { supports_tools?: boolean; supports_tool_calls?: boolean };
+    }
+    const info: ModelInfo = { id: model };
+    const get = <T>(url: string) => getJson<T>(url, this.headers, 2000).catch(() => undefined);
+    const data = (await get<{ data?: Listed[] }>(`${this.baseUrl}/models`))?.data;
+    const list = Array.isArray(data) ? data : [];
+    // A server with one model answers to any name.
+    const m = list.find((x) => x.id === model) ?? (list.length === 1 ? list[0] : undefined);
+    info.parameterCount = m?.meta?.n_params;
+    info.contextWindow = m?.meta?.n_ctx ?? m?.max_model_len ?? m?.context_length;
+    const modalities = m?.architecture?.input_modalities;
+    if (modalities) info.supportsVision = modalities.includes("image");
+    if (m?.supported_parameters?.includes("tools")) info.supportsTools = true;
+    if (m?.supported_parameters?.includes("reasoning")) info.supportsThinking = true;
+    // Hosted lists and vLLM have said it all; the rest is for servers running on someone's own computer.
+    if (m?.max_model_len || m?.supported_parameters) return info;
+    const root = this.baseUrl.replace(/\/v1$/, "");
+    const props = await get<Props>(`${root}/props`);
+    if (props?.default_generation_settings || props?.chat_template_caps) {
+      info.contextWindow = props.default_generation_settings?.n_ctx || info.contextWindow;
+      if (props.modalities?.vision !== undefined) info.supportsVision = props.modalities.vision;
+      // Only a yes counts: these servers also handle tools for templates that don't mention them.
+      if (props.chat_template_caps?.supports_tool_calls || props.chat_template_caps?.supports_tools) info.supportsTools = true;
+      return info;
+    }
+    const lm = (await get<{ data?: { id: string; type?: string; loaded_context_length?: number; capabilities?: string[] }[] }>(`${root}/api/v0/models`))?.data;
+    const l = Array.isArray(lm) ? lm.find((x) => x.id === model) : undefined;
+    if (l) {
+      info.contextWindow = l.loaded_context_length ?? info.contextWindow;
+      if (l.type) info.supportsVision = l.type === "vlm";
+      if (l.capabilities?.includes("tool_use")) info.supportsTools = true;
+    }
+    return info;
   }
 
   /** /v1/embeddings: llama.cpp (--embedding), LM Studio, vLLM, OpenAI and others serve it. */
@@ -141,12 +218,13 @@ function mapFinish(finish: string | null | undefined, hadCalls: boolean): StopRe
   return "other";
 }
 
-function toOpenAIMessage(m: Message): Record<string, unknown> {
+function toOpenAIMessage(m: Message, thinkingField?: "reasoning_content" | "reasoning" | null): Record<string, unknown> {
   switch (m.role) {
     case "assistant":
       return {
         role: "assistant",
         content: m.content || (m.toolCalls?.length ? null : ""),
+        ...(thinkingField && m.thinking ? { [thinkingField]: m.thinking } : {}),
         tool_calls: m.toolCalls?.length
           ? m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } }))
           : undefined,

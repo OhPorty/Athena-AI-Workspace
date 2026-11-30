@@ -12,6 +12,14 @@ export type JSONSchema = {
   minimum?: number;
   maximum?: number;
   additionalProperties?: boolean | JSONSchema;
+  const?: unknown;
+  anyOf?: JSONSchema[];
+  oneOf?: JSONSchema[];
+  allOf?: JSONSchema[];
+  $ref?: string;
+  $defs?: Record<string, JSONSchema>;
+  definitions?: Record<string, JSONSchema>;
+  $schema?: string;
 };
 
 /**
@@ -67,6 +75,12 @@ export interface ChatRequest {
 export interface Usage {
   inputTokens?: number;
   outputTokens?: number;
+  /** Prompt tokens the engine reused from its cache instead of reading again, when it says. */
+  cachedTokens?: number;
+  /** Time the engine spent loading the model, reading the prompt and writing the reply (ms), when it says. */
+  loadMs?: number;
+  promptMs?: number;
+  outputMs?: number;
 }
 
 export type StopReason = "end" | "tool_calls" | "max_tokens" | "aborted" | "other";

@@ -13,7 +13,7 @@
 import type { Tier } from "../adapt/profile.ts";
 import type { ImagePart, Message, ToolCall } from "../providers/types.ts";
 import type { BlobStore } from "./blobs.ts";
-import type { MemoryStore, StoredMessage, SummaryNode } from "./store.ts";
+import type { MemoryStore, RoundRecord, StoredMessage, SummaryNode, TurnRecord } from "./store.ts";
 import { exactDetails, fallbackSummary, type Summarizer } from "./summarize.ts";
 
 export interface CompactionPolicy {
@@ -59,12 +59,16 @@ export interface MemoryOptions {
 
 /** Images from this many most recent turns are sent to the model; older ones become a short note. */
 const IMAGE_TURNS = 2;
+/** Roughly what an image takes in the window (engines differ). */
+const IMAGE_TOKENS = 800;
 
 export class ConversationMemory implements RecallSource {
   private entries: StoredMessage[] = [];
   private nodes: SummaryNode[] = [];
   private turn = 0;
   private systemPrompt: string;
+  /** What the last context() came to: the messages, the tools sent with them, and whether it all fits the window. */
+  lastSize = { tokens: 0, toolTokens: 0, fits: true };
 
   constructor(private opts: MemoryOptions) {
     this.systemPrompt = opts.systemPrompt;
@@ -151,17 +155,60 @@ export class ConversationMemory implements RecallSource {
     }
   }
 
-  /** What the model is sent this round. Compacts (persistently) when needed. */
-  context(): Message[] {
+  /**
+   * What the model is sent this round. Compacts (persistently) when needed. `toolTokens` is what the tools'
+   * descriptions take: they share the window with the messages.
+   */
+  context(toolTokens = 0): Message[] {
     this.compactCurrentTurn();
     let out = this.assemble();
-    const budget = this.opts.contextWindow * this.opts.policy.budgetShare;
+    const window = this.opts.contextWindow;
+    // Messages keep to their share; and everything together leaves the reply room.
+    const room = window - replyRoom(window) - toolTokens;
+    const budget = Math.min(window * this.opts.policy.budgetShare, room);
     if (tokensOf(out) > budget) {
       // Still too big: stub everything in this turn but the last two results.
       this.compactCurrentTurn(2, 0);
       out = this.assemble();
     }
+    // Past what fits, engines cut the start of the prompt (or refuse it), so give things up here first, in order:
+    // long results, then old thinking, then long answers of earlier turns. All of it stays recallable.
+    const maxChars = this.maxResultChars();
+    const steps: AssembleLimits[] = [
+      { resultChars: Math.floor(maxChars / 2) },
+      { resultChars: Math.floor(maxChars / 4), dropThinking: true },
+      { resultChars: 1500, dropThinking: true, answerChars: 1500 },
+      { resultChars: 600, dropThinking: true, answerChars: 500 },
+    ];
+    for (const step of steps) {
+      if (tokensOf(out) <= room) break;
+      out = this.assemble({ ...step, resultChars: Math.min(maxChars, Math.max(600, step.resultChars ?? maxChars)) });
+    }
+    const tokens = tokensOf(out);
+    this.lastSize = { tokens, toolTokens, fits: tokens + toolTokens <= window };
     return out;
+  }
+
+  /** Record how turns go (for finding out later what happened; never shown to the model). */
+  startTurnRecord(t: Omit<TurnRecord, "turn">) {
+    this.record((s, id) => s.startTurn(id, { ...t, turn: this.turn }));
+  }
+
+  endTurnRecord(reason: string, error?: string) {
+    this.record((s, id) => s.endTurn(id, this.turn, reason, error));
+  }
+
+  addRoundRecord(r: Omit<RoundRecord, "turn">) {
+    this.record((s, id) => s.addRound(id, { ...r, turn: this.turn }));
+  }
+
+  private record(write: (store: MemoryStore, sessionId: string) => void) {
+    if (!this.opts.store || !this.opts.sessionId) return;
+    try {
+      write(this.opts.store, this.opts.sessionId);
+    } catch {
+      /* a record is never worth failing a turn over (the conversation may just have been deleted) */
+    }
   }
 
   recall({ query, id }: { query?: string; id?: string }): string {
@@ -222,7 +269,11 @@ export class ConversationMemory implements RecallSource {
     if (this.opts.store && this.opts.sessionId) this.opts.store.markCompacted(this.opts.sessionId, victims.map((v) => v.seq));
   }
 
-  private assemble(): Message[] {
+  private maxResultChars(): number {
+    return Math.floor(this.opts.contextWindow * this.opts.policy.maxResultShare * CHARS_PER_TOKEN);
+  }
+
+  private assemble(limits: AssembleLimits = {}): Message[] {
     const top = this.nodes.filter((n) => n.coveredBy === undefined);
     const shortened = top.length > 0 || this.entries.some((e) => e.compacted || (e.turn < this.turn && e.message.role === "tool"));
     const out: Message[] = [{ role: "system", content: shortened ? `${this.systemPrompt}\n\n${MEMORY_NOTE}` : this.systemPrompt }];
@@ -239,20 +290,25 @@ export class ConversationMemory implements RecallSource {
       const first = es[0]!.seq;
       const last = es.at(-1)!.seq;
       const note = tools ? `\n\n[Tools used in this turn: ${tools}. Details: recall ids m${first}-m${last}.]` : "";
-      out.push({ role: "assistant", content: (answer?.message.content ?? "(no answer)") + note });
+      const said = answer?.message.content ?? "(no answer)";
+      out.push({ role: "assistant", content: (answer && limits.answerChars ? clip(said, limits.answerChars, answer.seq) : said) + note });
     }
 
     // Current turn, with stubs for compacted tool output.
     const current = this.entries.filter((e) => e.turn === this.turn);
     const compactedCalls = new Set(current.filter((e) => e.compacted && e.message.role === "tool").map((e) => (e.message as { toolCallId: string }).toolCallId));
-    const maxChars = Math.floor(this.opts.contextWindow * this.opts.policy.maxResultShare * CHARS_PER_TOKEN);
+    const maxChars = limits.resultChars ?? this.maxResultChars();
     for (const e of current) {
       const m = e.message;
       if (m.role === "tool") {
         const content = e.compacted ? stub(e) : clip(m.content, maxChars, e.seq);
         out.push({ ...m, content });
       } else if (m.role === "assistant" && m.toolCalls?.some((c) => compactedCalls.has(c.id))) {
-        out.push({ ...m, toolCalls: m.toolCalls.map((c) => (compactedCalls.has(c.id) ? shrinkArgs(c, e.seq) : c)) });
+        // The thinking behind calls whose results are gone goes with them.
+        out.push({ role: "assistant", content: m.content, toolCalls: m.toolCalls.map((c) => (compactedCalls.has(c.id) ? shrinkArgs(c, e.seq) : c)) });
+      } else if (m.role === "assistant" && m.thinking && limits.dropThinking) {
+        const { thinking: _t, ...rest } = m;
+        out.push(rest);
       } else out.push(this.withImages(e));
     }
     return out;
@@ -337,5 +393,21 @@ function snippet(text: string, term: string): string {
 }
 
 function tokensOf(messages: Message[]): number {
-  return messages.reduce((n, m) => n + estimateTokens(textOf(m)), 0);
+  return messages.reduce((n, m) => {
+    const images = m.role === "user" ? (m.images?.filter((i) => i.data).length ?? 0) : 0;
+    const thinking = m.role === "assistant" && m.thinking ? estimateTokens(m.thinking) : 0;
+    return n + estimateTokens(textOf(m)) + thinking + images * IMAGE_TOKENS;
+  }, 0);
+}
+
+/** Room kept for the reply (with its thinking): an eighth of the window, within reason. */
+function replyRoom(window: number): number {
+  return Math.min(8192, Math.max(1024, Math.floor(window / 8)));
+}
+
+/** Tighter limits for when the prompt wouldn't fit the window otherwise. */
+interface AssembleLimits {
+  resultChars?: number;
+  answerChars?: number;
+  dropThinking?: boolean;
 }

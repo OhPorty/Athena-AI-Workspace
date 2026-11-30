@@ -63,7 +63,12 @@ describe("profile", () => {
   });
 
   it("picks a tier, with config overrides winning", () => {
-    expect(buildProfile("ollama", { id: "qwen3.6:35b-a3b" }).tier).toBe("small");
+    // A mixture of experts is placed between its whole size and its active part.
+    expect(buildProfile("ollama", { id: "qwen3.6:35b-a3b" })).toMatchObject({ tier: "standard", activeParamsB: 3, totalParamsB: 35 });
+    expect(buildProfile("ollama", { id: "qwen3.6:35b-a3b", parameterCount: 34.7e9 })).toMatchObject({ tier: "standard", why: "34.7B parameters, 3.0B active" });
+    expect(buildProfile("ollama", { id: "moe:7b-a1b" }).tier).toBe("small");
+    expect(buildProfile("ollama", { id: "moe:235b-a22b" }).tier).toBe("large");
+    expect(buildProfile("ollama", { id: "qwen3.5:4b", parameterCount: 4.7e9 }).tier).toBe("small");
     expect(buildProfile("ollama", { id: "llama3.3:70b" }).tier).toBe("large");
     expect(buildProfile("anthropic", { id: "claude-opus-5-5" }).tier).toBe("large");
     expect(buildProfile("ollama", { id: "mystery" }).tier).toBe("standard");

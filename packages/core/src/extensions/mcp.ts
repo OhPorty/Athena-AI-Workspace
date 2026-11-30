@@ -11,6 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JSONSchema } from "../providers/types.ts";
+import { resolveSchema } from "../tools/schema.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
 
 export type McpServerConfig = (
@@ -54,7 +55,7 @@ async function connect(name: string, cfg: McpServerConfig): Promise<Connection> 
     name: `mcp__${safeName(name)}__${safeName(t.name)}`,
     description: `[${name} MCP server] ${t.description ?? t.name}`.slice(0, 1200),
     readOnly: t.annotations?.readOnlyHint === true,
-    parameters: (t.inputSchema as JSONSchema) ?? { type: "object" },
+    parameters: t.inputSchema ? resolveSchema(t.inputSchema as JSONSchema) : { type: "object" },
     async run(args) {
       try {
         const res = await client.callTool({ name: t.name, arguments: args });
