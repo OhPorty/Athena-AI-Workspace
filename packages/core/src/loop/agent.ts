@@ -11,6 +11,7 @@ import { samplingFor } from "../adapt/sampling.ts";
 import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
 import { ScriptVM } from "../code/vm.ts";
 import { makeReplTool, REPL_TOOL } from "../tools/repl.ts";
+import { faultKey, type PageCheck } from "../browser/check.ts";
 import { outlineFiles } from "../tools/outline.ts";
 import { misfits, shown } from "../tools/fit.ts";
 import { pageTitle } from "../tools/show.ts";
@@ -115,6 +116,8 @@ export interface AgentOptions {
    * Every call a script makes goes through the same checks as a direct one. Off by default.
    */
   codeMode?: boolean;
+  /** Run the page a turn made (the .html files it wrote, if any) in a locked-in browser, before the turn may end. */
+  runPage?: (written: string[], signal?: AbortSignal) => Promise<PageCheck | undefined>;
   /** Show .html files the model writes in the workspace as pages at the end of the turn. Default true; off for folders on another computer. */
   showWrittenPages?: boolean;
 }
@@ -127,6 +130,8 @@ interface TurnState {
   savedMemory: boolean;
   /** The turn wrote JavaScript or a page. */
   scripts: boolean;
+  /** The page has been run since the last change (by the model, or before the end). */
+  pageRan: boolean;
   madePage: boolean;
   /** .html files the turn wrote or edited, relative to the workspace: shown as pages when it ends. */
   htmlWritten: string[];
@@ -330,7 +335,7 @@ export class Agent {
     const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
-    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue() };
+    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, pageRan: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue() };
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
     const planFirst = (this.runOpts.planFirst ?? this.opts.planFirst) !== false;
     const baseMode = this.runOpts.mode ?? this.mode;
@@ -356,6 +361,7 @@ export class Agent {
     let remindedUnfinished = false;
     let remindedUnchecked = false;
     let remindedMisfits = false;
+    const pageFaults = new Set<string>();
     let textPlanAsked = false;
     let repeatsInARow = 0;
     try {
@@ -508,6 +514,20 @@ export class Agent {
               continue;
             }
           }
+          // A page that doesn't work isn't done. Said as long as something new is wrong with it; the same thing once.
+          if (st.scripts && !st.pageRan && this.opts.runPage) {
+            yield { type: "notice", text: "Athena is running the page to see whether it works." };
+            const c = await this.opts.runPage(st.htmlWritten, signal).catch(() => undefined);
+            if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
+            st.pageRan = true;
+            if (c?.verdict === "yes") plan.record("run");
+            else if (c?.verdict === "no" && !pageFaults.has(faultKey(c))) {
+              pageFaults.add(faultKey(c));
+              this.remind(`[Before you finish, the page was run in a browser, and it doesn't work yet.\n${c.report}\nFix this, or say plainly in your answer that it doesn't work.]`);
+              yield { type: "notice", text: `The page doesn't work yet (${c.faults[0]?.text.trim().split("\n")[0]?.slice(0, 120) ?? "see the report"}), so Athena was told.` };
+              continue;
+            }
+          }
           // All but the largest models: changed files that nothing has run since get one reminder (done means seen working).
           if (this.profile.tier !== "large" && plan.changedSinceRun.length && !remindedUnchecked) {
             remindedUnchecked = true;
@@ -633,9 +653,11 @@ export class Agent {
 
     // Track work for the plan's done-means-checked rule.
     const plan = st.plan;
+    if (!raw.isError && (CHANGE_TOOLS.has(call.name) || changes)) st.pageRan = false;
+    if (call.name === "run_page") st.pageRan = true;
     if (!raw.isError && CHANGE_TOOLS.has(call.name)) plan.record("change", String(call.args.path ?? ""));
     // A successful make_file built the file from its content: that is the check.
-    else if (!raw.isError && ((call.name === "bash" && !isReadOnlyCommand(String(call.args.command ?? ""))) || call.name === "make_file")) plan.record("run");
+    else if (!raw.isError && ((call.name === "bash" && !isReadOnlyCommand(String(call.args.command ?? ""))) || call.name === "make_file" || call.name === "run_page")) plan.record("run");
     else if (call.name !== REPL_TOOL) plan.record("other");
     if (call.name === "todo" || call.name === "propose_plan") yield { type: "plan", steps: plan.steps.map((s) => ({ ...s })) };
     return result;

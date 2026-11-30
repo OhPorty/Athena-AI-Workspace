@@ -32,6 +32,8 @@ export function describeTool(name: string, args: Record<string, unknown>): ToolW
         : { done: "Ran a command", doing: "Running a command", ask: "run a command", detail: short(args.command) };
     case "show_file":
       return { done: `Showed ${file}`, doing: `Showing ${file}`, ask: `show ${file}` };
+    case "run_page":
+      return { done: `Ran ${args.page ? file || String(args.page) : "the page"}`, doing: `Running ${args.page ? file || String(args.page) : "the page"}`, ask: "run the page" };
     case "repl":
       return { done: "Ran a script", doing: "Running a script", ask: "run a script", detail: short(args.code) };
     case "bash_output":

@@ -32,6 +32,7 @@ export function internalNote(text: string): string | undefined {
   if (text.startsWith("[You changed")) return "Athena was reminded to run what it changed before finishing.";
   if (text.startsWith("[These plan steps are not marked done")) return "Athena was reminded that some plan steps weren't marked done.";
   if (text.startsWith("[Some files don't fit together")) return "Athena was told that some files don't fit together yet.";
+  if (text.startsWith("[Before you finish, the page was run")) return "The page was run and didn't work yet, so Athena was told.";
   if (text.startsWith("[A hook asked you to continue")) return "A hook asked Athena to continue.";
   return undefined;
 }

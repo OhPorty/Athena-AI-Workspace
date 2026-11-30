@@ -13,6 +13,8 @@ export interface AthenaConfig {
   providers: Record<string, ProviderConfig>;
   /** Context window to request from engines that need one set (Ollama). */
   contextWindow?: number;
+  /** Running pages to see whether they work: switch it off, or name the Chromium to use. */
+  browser?: { enabled?: boolean; path?: string };
   /** Per-model overrides keyed by "<provider>:<model>": tier, text tool calls, context window, temperature. */
   models?: Record<string, ModelOverride>;
   /** Model that runs subagents (the task tool), "<provider>:<model>". Default: the main model. */
