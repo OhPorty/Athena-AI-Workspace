@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { THRESHOLDS } from "../src/adapt/profile.ts";
-import { checkPage, defaultTarget, judge, type PageCheck } from "../src/browser/check.ts";
+import { checkPage, defaultTarget, judge, PageRuns, whatChanged, type PageCheck } from "../src/browser/check.ts";
 import { browserSetup, findBrowser, jailArgs, type BrowserSetup, type Job } from "../src/browser/jail.ts";
 import { makeRunPageTool } from "../src/browser/tool.ts";
 import { Agent, type AgentEvent } from "../src/loop/agent.ts";
@@ -103,6 +103,28 @@ real("running a page", { timeout: 120_000, concurrent: true }, () => {
     expect(early.verdict).toBe("no");
   });
 
+  it("reports what the page prints, and from where, however often", async () => {
+    const c = await check(GAME({ extra: "console.log('drawing', x); if (x > 99) console.warn('never');" }));
+    expect(c.report).toMatch(/What it printed to the console:\n {2}js\/main\.js:\d+: drawing 0 \(\d+ times; last: drawing 0\.\d+\)/);
+    expect((await check(GAME())).report).toContain("It printed nothing to the console.");
+    const many = await check({ "index.html": `<script>${Array.from({ length: 40 }, (_, i) => `console.info("line ${i}")`).join("\n")}</script>` });
+    expect(many.report).toContain("line 13");
+    expect(many.report).not.toContain("line 14");
+    expect(many.verdict).toBe("yes");
+  });
+
+  it("says what changed since the last run", async () => {
+    const dir = await project(GAME());
+    const runs = new PageRuns();
+    const job = { page: "index.html", steps: [{ do: "wait", seconds: 0.1 }] };
+    expect((await runs.run(setup!, dir, job)).report).not.toContain("Since the last run");
+    await new Promise((r) => setTimeout(r, 30));
+    expect((await runs.run(setup!, dir, job)).report).toContain("Since the last run (no file changed since): no difference.");
+    await fs.writeFile(path.join(dir, "js/main.js"), GAME()["js/main.js"].replace("gl.drawArrays(gl.TRIANGLES, 0, 3);", ""));
+    const broken = await runs.run(setup!, dir, job);
+    expect(broken.report.split("\n")[1]).toMatch(/^Since the last run \(changed since: js\/main\.js\): draw calls at the start [1-9]\d*, now 0; .*It drew before: one of these changes stopped it\.$/);
+  });
+
   it("uses an ordinary page: fills in, clicks, remembers, and reads the result", async () => {
     const html = `<label>Title <input id="t"></label><button onclick="localStorage.t = t.value; out.textContent = 'Saved ' + localStorage.t">Save</button><p id="out"></p><a href="https://example.com/x.png">x</a><img src="https://example.com/x.png">`;
     const c = await check({ "index.html": html }, { page: "index.html", steps: [{ do: "type", target: "Title", text: "My idea" }, { do: "click", target: "Save" }, { do: "click", target: "Nothing like it" }] });
@@ -179,6 +201,16 @@ describe("the verdict", () => {
     const none = { frames: 0, draws: 0, change: 0 };
     const r = judge(raw({ steps: [{ step: { do: "click" }, ...none }, { step: { do: "key", key: "w" }, ...none }], faults: [{ kind: "error", text: "x" }] }), {}).report;
     expect(r).toContain("Then: click, key. Nothing changed.");
+  });
+});
+
+describe("what changed since the last run", () => {
+  const m = (draws: number, rows = ["blue", "blue", "blue"], colours = 1) => ({ frames: 100, draws, gl: 1, canvases: 1, text: "", picture: { size: "", colours, oneColour: 100, rows } });
+  const c = (start: ReturnType<typeof m>, ...faults: string[]): PageCheck => ({ verdict: "no", report: "", start, faults: faults.map((text) => ({ kind: "error", text })) });
+  it("names gone and new problems, and drawing that stopped; small differences are none", () => {
+    expect(whatChanged(c(m(333), "A"), c(m(0), "B"), ["r.js"])).toBe("Since the last run (changed since: r.js): draw calls at the start 333, now 0; gone: A; new: B. It drew before: one of these changes stopped it.");
+    expect(whatChanged(c(m(333)), c(m(340)), [])).toBe("Since the last run (no file changed since): no difference.");
+    expect(whatChanged(c(m(300)), c(m(300, ["light blue", "green", "green"], 40)), ["a.js"])).toContain("picture was 1 colours (blue, blue, blue), now 40 (light blue, green, green)");
   });
 });
 

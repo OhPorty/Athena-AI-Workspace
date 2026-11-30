@@ -37,7 +37,7 @@ describe("files that don't fit together", () => {
   it("says nothing about what fits, or can't be known", async () => {
     const dir = await project({
       "index.html": '<div id="a"></div><script type="module" src="js/main.js"></script>',
-      "js/lib.js": "const V = Object.freeze({ add() {}, sub() {} });\nexport { V as Vec };\nexport default class A {}\nexport const open = { ...globalThis };\nexport let later = {};\nlater.x = 1;\nexport const reg = { a: 1 };\nfor (const k of ['b']) reg[k] = 1;\nexport const more = { a: 1 };\nObject.assign(more, globalThis);\nexport function maybe(x) { if (x) return load(); return { a: 1 }; }\n",
+      "js/lib.js": "const V = Object.freeze({ add() {}, sub() {} });\nexport { V as Vec };\nexport default class A {}\nexport const open = { ...globalThis };\nexport let later = {};\nlater.x = 1;\nexport const reg = { a: 1 };\nfor (const k of ['b']) reg[k] = 1;\nexport const more = { a: 1 };\nObject.assign(more, globalThis);\nexport function maybe(x) { if (x) return fetch(x); return { a: 1 }; }\n",
       "js/all.js": 'export * from "./lib.js";\nexport * as ns from "./lib.js";\n',
       "js/cjs.js": "exports.thing = 1;\n",
       "js/jsx.js": "export const C = () => <div/>;",
@@ -72,6 +72,42 @@ describe("files that don't fit together", () => {
     const all = await misfits(dir);
     expect(all).toEqual(expect.arrayContaining([expect.stringMatching(/^a\.js doesn't parse \(line 2: 'return' outside of function — if \(!b\)/)]));
     expect(await fitNote(dir, path.join(dir, "m.js"))).toContain("m.js imports from a.js, which doesn't parse");
+  });
+
+  it("finds names that are used but defined nowhere, with the file that exports them", async () => {
+    const dir = await project({
+      "a.js": 'import { x } from "./b.js";\nexport function go(state) {\n  const inner = 1;\n  step(state, x);\n  return inner;\n}\nexport const late = () => inner + other;\n',
+      "b.js": "export const x = 1;\nexport function step(s) {}\n",
+    });
+    expect(await misfits(dir)).toEqual(["a.js uses step (line 4), not defined or imported there; b.js exports it.", "a.js uses inner (line 7), other (line 7), not defined or imported there."]);
+    expect(await fitNote(dir, path.join(dir, "a.js"))).toContain("b.js exports it");
+    expect(await fitNote(dir, path.join(dir, "b.js"))).toBe("");
+  });
+
+  it("leaves alone every way a name can be there", async () => {
+    const dir = await project({
+      "index.html": '<div id="hud"></div><script>var plain = 1; function helper() {}</script><script type="module" src="m.js"></script>',
+      "m.js": [
+        'import D, * as ns from "./n.js"; import { a as b } from "./n.js";',
+        "hud.textContent = plain; helper(); window.made = 1; made; globalThis['also'] = 1; also;",
+        "function f({ p = q2, ...rest } = {}, [h, , ...t] = [], ...more) { var q2 = 1; return [p, rest, h, t, more, arguments, hoisted, later()]; var hoisted; }",
+        "function later() { return later; }",
+        "const g = function self2() { return self2; }, k = class K { static s = K; #priv = 1; m() { return this.#priv + super.x; } static { const z = 1; z; } };",
+        "for (const i of [1]) i; for (let j = 0; j < 1; j++) j; for (const key in {}) key; try { f(); } catch ({ message }) { message; } try {} catch { }",
+        "outer: for (;;) { break outer; } switch (b) { case 1: { let s1 = 1; s1; } default: let s2; s2; }",
+        "const o = { b, short() {}, [b]: 1, get v() { return 1; }, label: 1 }; o.anything.at.all; ({ x: o.y, ...o.z } = o); [o.w = b] = [];",
+        "if (typeof Maybe !== 'undefined') Maybe.run(); import.meta.url; new.target2; export { g as default, k };".replace("new.target2; ", ""),
+        "const { c1: { c2 = b }, ...c3 } = o; c2; c3; D; ns.x; async function* ag() { for await (const x of []) yield x; } ag; async () => await import('./n.js');",
+        "new AudioContext(); requestAnimationFrame(f); addEventListener('x', f); process.env; performance.now(); new Float32Array(1); structuredClone(o); __BUILD__; document; localStorage; devicePixelRatio;",
+        "let late; late = 1; export let exp = 1; exp = 2; export function ef() { return ef; } export class EC extends k {} `t${b}`; b?.c; b ?? o; g`x`;",
+      ].join("\n"),
+      "n.js": "export const a = 1; export default 1;\n",
+    });
+    expect(await misfits(dir)).toEqual([]);
+    const cdn = await project({ "index.html": '<script src="https://cdn.x/three.js"></script>', "m.js": "export const s = new THREE.Scene();\n" });
+    expect(await misfits(cdn)).toEqual([]);
+    const cjs = await project({ "s.js": "const a = require('a');\nwhatever();\n" });
+    expect(await misfits(cjs)).toEqual([]); // not a module: names may come from anywhere
   });
 
   it("finds a module loaded as a plain script", async () => {

@@ -1,17 +1,17 @@
 import path from "node:path";
 import { isInside, resolvePath } from "../tools/paths.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
-import { checkPage, defaultTarget } from "./check.ts";
+import { defaultTarget, PageRuns } from "./check.ts";
 import type { BrowserSetup, Job } from "./jail.ts";
 
 const ACTIONS = ["click", "key", "type", "move", "wait", "read"];
 
 /** Run a page the model made and see what happens. Locked in, so it never asks. */
-export function makeRunPageTool(setup: BrowserSetup): Tool {
+export function makeRunPageTool(setup: BrowserSetup, runs = new PageRuns()): Tool {
   return {
     name: "run_page",
     description:
-      "Open a page, web app or game from the workspace in a hidden browser and find out what happens: errors with file and line, shader and WebGL problems, missing files, what is drawn, what changes. Give steps to use it as a person would; without steps a game is clicked and walked in. No network in there.",
+      "Open a page, web app or game from the workspace in a hidden browser and find out what happens: errors with file and line, shader and WebGL problems, missing files, console output, what is drawn, what changed since the last run. Give steps to use it as a person would; without steps a game is clicked and walked in. No network in there.",
     readOnly: true,
     parameters: {
       type: "object",
@@ -58,7 +58,7 @@ export function makeRunPageTool(setup: BrowserSetup): Tool {
         job.seconds = Math.min(90, 20 + waiting);
       }
       ctx.progress?.(`Running ${job.page}`);
-      const c = await checkPage(setup, ctx.cwd, job, ctx.signal);
+      const c = await runs.run(setup, ctx.cwd, job, ctx.signal);
       return c.verdict === "no" ? fail(c.report) : ok(c.report);
     },
   };

@@ -10,6 +10,7 @@
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { parseModule, type AnyNode, usesModules } from "./js.ts";
+import { undeclared } from "./names.ts";
 
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", "coverage", "vendor", ".next", ".cache"]);
 const MAX_FILES = 400;
@@ -45,6 +46,11 @@ interface Script {
   ids: Set<string>;
   /** It uses import or export, which only a module may. */
   esm: boolean;
+  /** Names declared at its top (a plain script shares them with every file), or that it couldn't be read. */
+  top: Set<string>;
+  unread?: boolean;
+  /** Names it uses that nothing defines there, and the line of the first use. */
+  undefinedNames: Map<string, number>;
   /** Why it doesn't parse as the module it is: then nothing else is known about it. */
   broken?: string;
 }
@@ -62,6 +68,10 @@ interface Project {
   assigned: Set<string>;
   /** Ids given in code, and whether some are only known at run time. */
   madeIds: Set<string>;
+  /** Names put on window, or declared by scripts that aren't modules: there for every file. */
+  shared: Set<string>;
+  /** Scripts from elsewhere, or plain ones that don't parse: any name may be theirs. */
+  anyShared: boolean;
   dynamicIds: boolean;
 }
 
@@ -81,6 +91,16 @@ export async function misfits(root: string, only?: string): Promise<string[]> {
   for (const [file, script] of [...project.scripts, ...inline(project)]) {
     // (After a write, the syntax check has said it about the file itself.)
     if (script.broken && !only) found.push(`${rel(file)} doesn't parse (${script.broken}), so what it uses and offers couldn't be checked.`);
+    if (involved(file) && !project.anyShared) {
+      // (__NAMES__ like this are put in by build tools.)
+      const byHome = new Map<string, string[]>();
+      for (const [n, line] of script.undefinedNames) {
+        if (project.shared.has(n) || n.startsWith("__")) continue;
+        const home = [...project.scripts].find(([f, o]) => f !== file && o.exports?.has(n))?.[0] ?? "";
+        byHome.set(home, [...(byHome.get(home) ?? []), `${n} (line ${line})`]);
+      }
+      for (const [home, names] of byHome) found.push(`${rel(file)} uses ${names.slice(0, 10).join(", ")}, not defined or imported there${home ? `; ${rel(home)} exports ${names.length > 1 ? "them" : "it"}` : ""}.`);
+    }
     const bad = new Map<string, string[]>();
     for (const imp of script.imports) {
       const target = resolveImport(project, file, imp.from);
@@ -148,7 +168,7 @@ export function shown(found: string[]): string {
 // ---- the project ----
 
 async function load(root: string): Promise<Project> {
-  const project: Project = { root, scripts: new Map(), pages: new Map(), assigned: new Set(), madeIds: new Set(), dynamicIds: false };
+  const project: Project = { root, scripts: new Map(), pages: new Map(), assigned: new Set(), shared: new Set(), anyShared: false, madeIds: new Set(), dynamicIds: false };
   const files: string[] = [];
   const walk = async (dir: string, depth: number): Promise<void> => {
     if (depth > 8 || files.length > MAX_FILES) return;
@@ -171,12 +191,27 @@ async function load(root: string): Promise<Project> {
     }
     if (/js$/i.test(file)) project.scripts.set(file, c.script!);
     else project.pages.set(file, readPage(c.text));
+    for (const m of c.text.matchAll(/\b(?:window|globalThis|self|global)(?:\.([A-Za-z_$][\w$]*)|\[["'`]([\w$]+)["'`]\])\s*(?:\?\?|\|\|)?=(?!=)/g)) project.shared.add(m[1] ?? m[2]!);
+    if (/(?:Object\.assign|defineProperty|defineProperties)\(\s*(?:window|globalThis|self|global)\b|\beval\(|\bwith\s*\(/.test(c.text)) project.anyShared = true;
+    if (/<script\b[^>]*\bsrc\s*=\s*["']?(?:https?:)?\/\//i.test(c.text) || /\bimportScripts\(/.test(c.text)) project.anyShared = true;
     for (const m of c.text.matchAll(/\.([A-Za-z_$][\w$]*)\s*(?:=(?!=)|\+\+|--|[-+*/%|&^]=)/g)) project.assigned.add(m[1]!);
     if (/js$/i.test(file) || /<script/i.test(c.text)) {
       for (const m of c.text.matchAll(/\bid\s*[=:]\s*\\?["'`]([\w-]+)/g)) project.madeIds.add(m[1]!);
       for (const m of c.text.matchAll(/setAttribute\(\s*["']id["']\s*,\s*["']([\w-]+)["']/g)) project.madeIds.add(m[1]!);
       if (/\.id\s*=\s*(?!["'=])|setAttribute\(\s*["']id["']\s*,\s*(?!["'])|\bid=\\?["']?\$\{/.test(c.text)) project.dynamicIds = true;
     }
+  }
+  // What plain scripts declare at their top is there for all.
+  for (const [pageFile, page] of project.pages) {
+    for (const sc of page.scripts) {
+      if (sc.module) continue;
+      const target = sc.src ? resolveImport(project, pageFile, /^[./]/.test(sc.src) ? sc.src : `./${sc.src}`) : undefined;
+      if (sc.src && !target) project.anyShared = true;
+      const script = sc.code ?? (target ? project.scripts.get(target) : undefined);
+      if (script?.unread) project.anyShared = true;
+      for (const n of script?.top ?? []) project.shared.add(n);
+    }
+    for (const id of page.ids) if (/^[A-Za-z_$][\w$]*$/.test(id)) project.shared.add(id); // an element's id is a name on window
   }
   // An id in one page's markup isn't an id in another's.
   for (const page of project.pages.values()) for (const id of page.ids) project.madeIds.delete(id);
@@ -259,12 +294,14 @@ function readPage(html: string): Page {
 }
 
 function readScript(code: string): Script {
-  const s: Script = { imports: [], reexports: [], returns: new Map(), holds: new Map(), made: new Map(), reads: new Map(), unsure: new Set(), ids: new Set(), esm: false };
+  const s: Script = { imports: [], reexports: [], returns: new Map(), holds: new Map(), made: new Map(), reads: new Map(), unsure: new Set(), ids: new Set(), esm: false, undefinedNames: new Map(), top: new Set() };
   const { program, error } = parseModule(code);
   if (!program) {
+    s.unread = true;
     if (error && usesModules(code)) s.broken = error;
     return s; // nothing else is known about it
   }
+  if (usesModules(code)) for (const [name, at] of undeclared(program)) s.undefinedNames.set(name, code.slice(0, at).split("\n").length);
   const exported = new Set<string>();
   const returns = new Map<string, Members>();
   const holds = new Map<string, Members>();
@@ -281,6 +318,10 @@ function readScript(code: string): Script {
     return [];
   };
   const body = program.body as AnyNode[];
+  for (const n of body) for (const name of declare(n)) s.top.add(name);
+  visit(program, (n) => {
+    if (n.type === "VariableDeclaration" && n.kind === "var") for (const name of declare(n)) s.top.add(name);
+  }, true);
   for (const n of body) {
     if (n.type === "ImportDeclaration") {
       const from = (n.source as AnyNode).value as string;

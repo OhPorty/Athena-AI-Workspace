@@ -2,7 +2,7 @@
 // text model can use. A verdict with its evidence: "no" names what is wrong,
 // "yes" says only what was seen, and what can't be told is never called a pass.
 
-import { readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { runInJail, type BrowserSetup, type Job } from "./jail.ts";
 
@@ -39,6 +39,8 @@ interface Raw {
   start?: Moment;
   end?: Moment;
   broken?: string;
+  console?: { where?: string; n: number; first: string; last?: string }[];
+  printed?: number;
 }
 
 export interface PageCheck {
@@ -46,6 +48,7 @@ export interface PageCheck {
   faults: Fault[];
   /** For the model. */
   report: string;
+  start?: Moment;
 }
 
 /** Which page to run, and what starts it, when nobody says: the page written last, else the project's own. */
@@ -110,9 +113,72 @@ export function judge(raw: Raw, job: Job): PageCheck {
     ].filter(Boolean);
     lines.push(`- ${String(act)}${args ? ` (${args})` : ""}: ${saw.join("; ") || "nothing changed"}`);
   }
+  if (raw.console?.length) {
+    lines.push("What it printed to the console:");
+    for (const c of raw.console) lines.push(`  ${c.where ? `${c.where}: ` : ""}${c.first}${c.n > 1 ? ` (${c.n} times${c.last && c.last !== c.first ? `; last: ${c.last}` : ""})` : ""}`);
+  } else if (s) lines.push("It printed nothing to the console.");
   if (e && s && e !== s && s.canvases && !dead) lines.push(`At the end: ${e.frames} frames, ${e.draws} draw calls, ${pic(e.picture)}.`);
   for (const n of raw.notes) lines.push(`Note: ${n}`);
-  return { verdict, faults, report: lines.join("\n").slice(0, 4000) };
+  return { verdict, faults, report: lines.join("\n").slice(0, 5000), start: s };
+}
+
+/**
+ * Remembers how each page ran last, so a run can say what changed since: the difference a change made is often what
+ * gives it away. (One for a conversation; the tool and the check before a turn's end share it.)
+ */
+export class PageRuns {
+  private last = new Map<string, { check: PageCheck; at: number }>();
+
+  async run(setup: BrowserSetup, workspace: string, job: Job, signal?: AbortSignal): Promise<PageCheck> {
+    const at = Date.now();
+    const check = await checkPage(setup, workspace, job, signal);
+    const key = `${job.page ?? ""}|${job.command ?? ""}`;
+    const before = this.last.get(key);
+    this.last.set(key, { check, at });
+    const since = before && whatChanged(before.check, check, changedFiles(workspace, before.at));
+    return since ? { ...check, report: check.report.replace("\n", `\n${since}\n`) } : check;
+  }
+}
+
+export function whatChanged(before: PageCheck, now: PageCheck, files: string[]): string {
+  const name = (f: Fault) => f.text.trim().replace(/\s+/g, " ").slice(0, 90);
+  const had = new Set(before.faults.map(name));
+  const has = new Set(now.faults.map(name));
+  const parts: string[] = [];
+  const [a, b] = [before.start, now.start];
+  if (a && b) {
+    if (a.draws !== b.draws && (a.draws === 0 || b.draws === 0 || Math.max(a.draws, b.draws) > Math.min(a.draws, b.draws) * 1.5)) parts.push(`draw calls at the start ${a.draws}, now ${b.draws}`);
+    if ((a.frames === 0) !== (b.frames === 0)) parts.push(`frames ${a.frames}, now ${b.frames}`);
+    const [pa, pb] = [a.picture, b.picture];
+    if (pa && pb && (pa.rows.join() !== pb.rows.join() || Math.abs(pa.colours - pb.colours) > 3)) parts.push(`picture was ${pa.colours} colours (${pa.rows.join(", ")}), now ${pb.colours} (${pb.rows.join(", ")})`);
+  }
+  const gone = [...had].filter((x) => !has.has(x) && !/drew nothing|one colour/.test(x));
+  const fresh = [...has].filter((x) => !had.has(x) && !/drew nothing|one colour/.test(x));
+  if (gone.length) parts.push(`gone: ${gone.slice(0, 3).join(" / ")}`);
+  if (fresh.length) parts.push(`new: ${fresh.slice(0, 3).join(" / ")}`);
+  const what = files.length ? ` (changed since: ${files.slice(0, 8).join(", ")})` : " (no file changed since)";
+  if (!parts.length) return `Since the last run${what}: no difference.`;
+  const worse = a && b && a.draws > 0 && b.draws === 0;
+  return `Since the last run${what}: ${parts.join("; ")}.${worse ? " It drew before: one of these changes stopped it." : ""}`;
+}
+
+function changedFiles(root: string, since: number): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 5 || out.length > 20) return;
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p, depth + 1);
+      else if (e.isFile() && statSync(p).mtimeMs > since) out.push(path.relative(root, p));
+    }
+  };
+  try {
+    walk(root, 0);
+  } catch {
+    /* gone while looking */
+  }
+  return out;
 }
 
 /** The same problems again, whatever else the report says. */

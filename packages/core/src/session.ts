@@ -5,7 +5,7 @@ import type { ToolCall } from "./providers/types.ts";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { checkPage, defaultTarget } from "./browser/check.ts";
+import { defaultTarget, PageRuns } from "./browser/check.ts";
 import { browserSetup } from "./browser/jail.ts";
 import { makeRunPageTool } from "./browser/tool.ts";
 import { buildProfile, type ModelOverride, type ModelProfile } from "./adapt/profile.ts";
@@ -308,12 +308,13 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
 
   // Pages are run where they can be locked in; elsewhere Athena does without.
   const browser = remote ? undefined : browserSetup(config.browser);
+  const pageRuns = new PageRuns();
   const runIn = browser && "program" in browser ? browser : undefined;
 
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, showFileTool, ...(runIn ? [makeRunPageTool(runIn)] : []), ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, showFileTool, ...(runIn ? [makeRunPageTool(runIn, pageRuns)] : []), ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
@@ -374,7 +375,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     runPage: runIn
       ? async (written, signal) => {
           const job = defaultTarget(opts.cwd, written);
-          return job && checkPage(runIn, opts.cwd, job, signal);
+          return job && pageRuns.run(runIn, opts.cwd, job, signal);
         }
       : undefined,
     // Pages are shown from this computer's disk; a folder on another computer has none here.

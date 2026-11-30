@@ -34,6 +34,17 @@ function fault(kind, text, where) {
   seen.add(key);
   if (out.faults.length < 20) out.faults.push({ kind, text: String(text).slice(0, 500), ...(where ? { where } : {}) });
 }
+/** What the page prints: the first lines, the last ones, and how often each place printed. */
+const printed = new Map();
+function said(text, where) {
+  out.printed = (out.printed ?? 0) + 1;
+  const place = where ?? "?";
+  const p = printed.get(place) ?? { where, n: 0, first: text.slice(0, 240), last: undefined };
+  p.n++;
+  if (p.n > 1) p.last = text.slice(0, 240);
+  printed.set(place, p);
+  if (printed.size <= 14) out.console = [...printed.values()];
+}
 const notes = new Set();
 function note(text) {
   if (notes.has(text) || notes.size > 10) return;
@@ -268,8 +279,8 @@ try {
     d.dismiss().catch(() => {});
   });
   page.on("console", (m) => {
-    if (m.type() !== "error") return;
     const l = m.location();
+    if (m.type() !== "error") return said(m.text(), l?.url ? `${strip(l.url)}${l.lineNumber !== undefined ? `:${l.lineNumber + 1}` : ""}` : undefined);
     if (/Failed to load resource/.test(m.text())) return; // said better below
     fault("console", m.text(), l?.url ? `${strip(l.url)}${l.lineNumber ? `:${l.lineNumber + 1}` : ""}` : undefined);
   });
