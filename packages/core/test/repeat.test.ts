@@ -82,14 +82,16 @@ describe("a reply that repeats itself", () => {
     expect(events.some((e) => e.type === "notice" && /the call was made/.test(e.text))).toBe(true);
   });
 
-  it("ends the reply with a clear message if it goes round in circles again right after", async () => {
-    const { provider } = streaming([
-      [{ type: "thinking", text: loopThought.repeat(100) }, { type: "done", stopReason: "end" }],
-      [{ type: "thinking", text: loopThought.repeat(100) }, { type: "done", stopReason: "end" }],
-    ]);
-    const { agent } = await agentWith(provider);
-    const events = await collect(agent.run("fix it"));
-    expect(events.at(-1)).toMatchObject({ type: "turn_end", reason: "error", error: expect.stringContaining("kept repeating") });
+  it("goes round in circles again right after: those thoughts are taken out, and it goes on; a third time ends the reply", async () => {
+    const loop: StreamEvent[] = [{ type: "thinking", text: loopThought.repeat(100) }, { type: "done", stopReason: "end" }];
+    const ok = streaming([loop, loop.map((e) => structuredClone(e)), [{ type: "text", text: "Here it is." }, { type: "done", stopReason: "end" }]]);
+    const one = await agentWith(ok.provider);
+    const events = await collect(one.agent.run("fix it"));
+    expect(events.at(-1)).toEqual({ type: "turn_end", reason: "done" });
+    expect(JSON.stringify(ok.requests[1]!.messages)).toContain("Let me read all files first");
+    expect(JSON.stringify(ok.requests[2]!.messages)).not.toContain("Let me read all files first");
+    const no = streaming([loop, loop, loop].map((r) => structuredClone(r)));
+    expect((await collect((await agentWith(no.provider)).agent.run("fix it"))).at(-1)).toMatchObject({ type: "turn_end", reason: "error", error: expect.stringContaining("kept repeating") });
   });
 
   // The same ground in other words: sentences out of a small stock, in changing order, with changing numbers.

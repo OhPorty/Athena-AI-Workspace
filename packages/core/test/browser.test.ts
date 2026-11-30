@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { THRESHOLDS } from "../src/adapt/profile.ts";
-import { checkPage, defaultTarget, faultKey, judge, PageRuns, whatChanged, type PageCheck } from "../src/browser/check.ts";
+import { checkPage, defaultTarget, faultKey, judge, PageRuns, pictureChange, whatChanged, type PageCheck } from "../src/browser/check.ts";
 import { browserSetup, findBrowser, jailArgs, type BrowserSetup, type Job } from "../src/browser/jail.ts";
 import { makeRunPageTool } from "../src/browser/tool.ts";
 import { Agent, type AgentEvent } from "../src/loop/agent.ts";
@@ -123,7 +123,7 @@ real("running a page", { timeout: 120_000, concurrent: true }, () => {
     expect((await runs.run(setup!, dir, job)).report).not.toContain("Since the last run"); // the model has heard of none yet
     first.told!();
     await new Promise((r) => setTimeout(r, 30));
-    expect((await runs.run(setup!, dir, job)).report).toContain("Since the last run (no file changed since): no difference.");
+    expect((await runs.run(setup!, dir, job)).report).toContain("Since the last run (no file changed since): the same faults, and the");
     await fs.writeFile(path.join(dir, "js/main.js"), GAME()["js/main.js"].replace("gl.drawArrays(gl.TRIANGLES, 0, 3);", ""));
     // One that ran in between, unheard, isn't what it is compared with.
     await runs.run(setup!, dir, job);
@@ -254,10 +254,20 @@ describe("the verdict", () => {
 
 describe("what changed since the last run", () => {
   const m = (draws: number, rows = ["blue", "blue", "blue"], colours = 1) => ({ frames: 100, draws, gl: 1, canvases: 1, text: "", picture: { size: "", colours, oneColour: 100, rows } });
+  it("pictures are compared dot by dot: little may be chance, much is said", () => {
+    const pic = (dots: string) => ({ ...m(300), picture: { ...m(300).picture, dots } });
+    const p = (dots: string): PageCheck => ({ verdict: "yes", report: "", faults: [], start: pic(dots) });
+    const half = "2a2".repeat(50) + "88f".repeat(50);
+    expect(whatChanged(p("88f".repeat(100)), p(half), [])).toContain("50% of the picture looks different");
+    expect(whatChanged(p("88f".repeat(100)), p("88f".repeat(98) + "2a2".repeat(2)), [])).toContain("about the same (2% of it differs");
+    expect(whatChanged(p(half), p(half), [])).toContain("and the same picture");
+    expect(pictureChange(p("88f".repeat(100)), p("89f".repeat(100)))).toBe(0); // a shade
+    expect(pictureChange({ ...p(half), end: pic("000".repeat(100)) }, { ...p(half), end: pic("fff".repeat(100)) })).toBe(100); // after the steps
+  });
   const c = (start: ReturnType<typeof m>, ...faults: string[]): PageCheck => ({ verdict: "no", report: "", start, faults: faults.map((text) => ({ kind: "error", text })) });
   it("names gone and new problems, and drawing that stopped; small differences are none", () => {
     expect(whatChanged(c(m(333), "A"), c(m(0), "B"), ["r.js"])).toBe("Since the last run (changed since: r.js): draw calls at the start 333, now 0; gone: A; new: B. It drew before: one of these changes stopped it.");
-    expect(whatChanged(c(m(333)), c(m(340)), [])).toBe("Since the last run (no file changed since): no difference.");
+    expect(whatChanged(c(m(333)), c(m(340)), [])).toBe("Since the last run (no file changed since): the same faults.");
     expect(whatChanged(c(m(300)), c(m(300, ["light blue", "green", "green"], 40)), ["a.js"])).toContain("picture was 1 colours (blue, blue, blue), now 40 (light blue, green, green)");
   });
 });
@@ -385,7 +395,7 @@ describe("the page is run when a turn starts and after changes", () => {
   it("after a change the next result says how the page runs now; the same again in one line; and the end needs no other run when it works", async () => {
     const r = await run({ results: [no("one"), no("two"), no("two"), yes], rounds: [write("a"), wait("w1"), write("b"), wait("w2"), write("c"), wait("w3"), say("Done.")] });
     expect(r.results[2]).toMatch(/^\[The page was run with the files as they are now\. It doesn't work: two\]/);
-    expect(r.results[4]).toContain("the same as before");
+    expect(r.results[4]).toContain("the same faults as before");
     expect(r.results[6]).toContain("It ran without errors");
     expect(r.results[1]).not.toContain("The page was run");
     expect(r.ran).toBe(4);
@@ -399,6 +409,11 @@ describe("the page is run when a turn starts and after changes", () => {
     expect(r.sent[2]!.split("Let me check the depth test").length).toBe(2);
     expect(faultKey(no("draws 10"))).toBe(faultKey(no("draws 12")));
     expect(faultKey(no("draws"))).not.toBe(faultKey(no("drew")));
+  });
+
+  it("the same faults with another picture is news", async () => {
+    const r = await run({ results: [no("one"), { ...no("one"), report: "It looks another way", differs: 40 }], rounds: [write("a"), wait("w"), say("Done."), say("Done.")] });
+    expect(r.results[2]).toContain("It looks another way");
   });
 
   it("a run overtaken by another change is dropped, and none is made while the files don't fit together", async () => {

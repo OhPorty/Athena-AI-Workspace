@@ -11,7 +11,7 @@ import { samplingFor } from "../adapt/sampling.ts";
 import { describeToolsForText, parseTextToolCalls, toTextTranscript } from "../adapt/textcalls.ts";
 import { ScriptVM } from "../code/vm.ts";
 import { makeReplTool, REPL_TOOL } from "../tools/repl.ts";
-import { faultKey, type PageCheck } from "../browser/check.ts";
+import { faultKey, looksDifferent, type PageCheck } from "../browser/check.ts";
 import type { Job } from "../browser/jail.ts";
 import { fileProblems } from "../tools/files.ts";
 import { FileWatch, type Changes } from "../tools/watch.ts";
@@ -192,6 +192,9 @@ const CHANGE_TOOLS = new Set(["write", "edit", "rename"]);
 const OWN_CHECKS = new Set(["write", "edit", "rename"]);
 
 
+
+/** Ends what is kept of a thought that went in circles. */
+const STOPPED_THOUGHT = "\n[…the same thought repeated; stopped]";
 
 /**
  * Notices a reply going round in circles: the same passage, word for word, again and again. (Thinking models do
@@ -534,7 +537,7 @@ export class Agent {
           // Often the repeated thought holds the tool call the model meant to make (once per repeat): make it, once.
           const meant = parseTextToolCalls(repeated === "thinking" ? thinking : text, this.toolsByName.keys());
           // Keep what it came to, each thing once: a loop left in the conversation starts itself again.
-          if (repeated === "thinking") thinking = withoutRepeats(thinking) + "\n[…the same thought repeated; stopped]";
+          if (repeated === "thinking") thinking = withoutRepeats(thinking) + STOPPED_THOUGHT;
           else text = text.slice(0, Math.max(textWatch.start, 0)).trimEnd();
           if (meant.calls.length) {
             calls = meant.calls.slice(0, 1);
@@ -542,7 +545,9 @@ export class Agent {
           } else {
             repeatsInARow++;
             this.memory.add({ role: "assistant", content: text, thinking: thinking || undefined });
-            if (repeatsInARow > 1) return yield { type: "turn_end", reason: "error", error: "The model kept repeating the same thought, so this reply was stopped. Send a message to continue, or try another model." };
+            if (repeatsInARow > 2) return yield { type: "turn_end", reason: "error", error: "The model kept repeating the same thought, so this reply was stopped. Send a message to continue, or try another model." };
+            // Again right after: what is left of those thoughts is what starts them, so it is taken out altogether.
+            if (repeatsInARow > 1) this.memory.dropThoughts(STOPPED_THOUGHT);
             const page = await this.pageNow(st, signal);
             this.remind(
               (circled
@@ -792,7 +797,7 @@ export class Agent {
       st.pageRan = true;
     }
     const vain = await this.pageHeard(c);
-    if (st.pageSaid === pageGist(c)) return c.verdict === "no" ? "[The page was run again with the files as they are now: the same as before, so the change made no difference to what is seen.]" : "";
+    if (st.pageSaid === pageGist(c) && !looksDifferent(c)) return c.verdict === "no" ? "[The page was run again with the files as they are now: the same faults as before, and the picture is about the same.]" : "";
     st.pageSaid = pageGist(c);
     return `[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}`;
   }

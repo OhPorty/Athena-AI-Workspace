@@ -161,7 +161,7 @@ export const editTool: Tool = {
     if (await changedSince(ctx, abs, readAt, current)) return fail(`${shown} changed since you read it. Read it again first.`);
     if (String(args.old_text ?? "") === "") return fail("old_text is empty. Give the exact text to replace.");
     const text = await fs.readFile(abs, "utf8");
-    const { oldText, newText, changed: bare } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
+    const { oldText, newText, note } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
     if (oldText === newText) return fail("old_text and new_text are the same, so nothing would change.");
     const count = text.split(oldText).length - 1;
     if (count === 0) return fail(`old_text was not found in ${shown}.${closestHint(text, oldText)}`);
@@ -173,7 +173,7 @@ export const editTool: Tool = {
     await fs.writeFile(abs, updated);
     markRead(ctx, abs, (await mtime(abs)) ?? Date.now(), updated);
     const check = await checks(ctx, abs, updated);
-    return ok(changed(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}`, bare ? PREFIX_NOTE : "", check));
+    return ok(changed(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}`, note, check));
   },
 };
 

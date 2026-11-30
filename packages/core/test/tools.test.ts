@@ -124,8 +124,12 @@ describe("the prefix of read, copied into an edit or a rewrite", () => {
   });
 
   it("doesn't turn a miss into a match in the middle of a line, or guess at a mix", async () => {
-    await put("a.js", "  foo();\n");
+    await put("a.js", "  x = foo();\n");
     expect((await edit("a.js", "\tfoo();", "\tbar();")).isError).toBe(true);
+    // (A whole line that only differs in its indentation is what was meant.)
+    await put("c.js", "  foo();\n");
+    expect((await edit("c.js", "\tfoo();", "\tbar();")).isError).toBeFalsy();
+    expect(await text("c.js")).toBe("  bar();\n");
     await put("b.go", "package a\nfunc f() {\n\tx()\n}\n");
     expect((await edit("b.go", "\tfunc f() {", "func f() {\n\ty()")).isError).toBe(true);
     expect(await text("b.go")).toBe("package a\nfunc f() {\n\tx()\n}\n");

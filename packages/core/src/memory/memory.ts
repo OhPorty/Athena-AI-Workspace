@@ -174,6 +174,14 @@ export class ConversationMemory implements RecallSource {
     this.add({ role: "tool", toolCallId: call.id, toolName: REMINDER, content: text });
   }
 
+  /** This turn's thoughts that end like this aren't given back to the model any more. (The record keeps them.) */
+  dropThoughts(ending: string) {
+    for (const e of this.entries) {
+      const m = e.message;
+      if (e.turn === this.turn && m.role === "assistant" && m.thinking?.endsWith(ending)) e.message = { ...m, thinking: undefined };
+    }
+  }
+
   /** Before a turn: summarize finished turns beyond the ones kept, then fold old summaries. */
   async summarizeOld(summarizer?: Summarizer): Promise<void> {
     // Runs before the next turn begins, so every turn up to the current number is finished.

@@ -403,7 +403,8 @@ function describe(shot) {
     row[3]++;
   }
   const top = Math.max(...counts.values()) / n;
-  return { size: `${shot.w}x${shot.h}`, colours: counts.size, oneColour: Math.round(top * 100), rows: rows.map((r) => colour([r[0] / r[3], r[1] / r[3], r[2] / r[3]])) };
+  // Small, and coarse on purpose: for comparing with another run.
+  return { size: `${shot.w}x${shot.h}`, dots: Array.from({ length: n }, (_, i) => [0, 1, 2].map((k) => (data[i * 4 + k] >> 4).toString(16)).join("")).join(""), colours: counts.size, oneColour: Math.round(top * 100), rows: rows.map((r) => colour([r[0] / r[3], r[1] / r[3], r[2] / r[3]])) };
 }
 
 function changed(a, b) {

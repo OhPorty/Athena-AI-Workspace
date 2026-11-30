@@ -169,7 +169,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
       if (readAt === undefined) return fail(`Read ${r.path} first, then edit it.`);
       if (readAt !== r.mtime) return fail(`${r.path} changed since you read it. Read it again first.`);
       const text = r.text ?? "";
-      const { oldText, newText, changed } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
+      const { oldText, newText, note } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
       if (oldText === newText) return fail("old_text and new_text are the same, so nothing would change.");
       const count = text.split(oldText).length - 1;
       if (count === 0) return fail(`old_text was not found in ${r.path}.${closestHint(text, oldText)}`);
@@ -178,7 +178,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
       const w = await call<{ path: string; mtime: number }>(host, "write", { path: r.path, text: updated, expectMtime: r.mtime });
       if (isErr(w)) return fail(w);
       ctx.readFiles.set(key(w.path), w.mtime);
-      return ok(`Edited ${w.path}${count > 1 ? ` (${count} replacements)` : ""}.${changed ? PREFIX_NOTE : ""}`);
+      return ok(`Edited ${w.path}${count > 1 ? ` (${count} replacements)` : ""}.${note}`);
     },
   };
 

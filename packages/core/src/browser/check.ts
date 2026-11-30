@@ -18,6 +18,8 @@ interface Picture {
   colours: number;
   oneColour: number;
   rows: string[];
+  /** 48 by 27 dots, three hex digits each. */
+  dots?: string;
 }
 
 interface Moment {
@@ -62,6 +64,9 @@ export interface PageCheck {
   /** For the model. */
   report: string;
   start?: Moment;
+  end?: Moment;
+  /** How much of the picture differs from the run it is compared with, in percent. */
+  differs?: number;
   /** The model has heard of this run: the next one is compared with it. */
   told?: () => void;
 }
@@ -138,7 +143,7 @@ export function judge(raw: Raw, job: Job): PageCheck {
   } else if (s) lines.push("It printed nothing to the console.");
   if (e && s && e !== s && s.canvases && !dead) lines.push(`At the end: ${e.frames} frames, ${e.draws} draw calls, ${pic(e.picture)}.`);
   for (const n of raw.notes) lines.push(`Note: ${n}`);
-  return { verdict, faults, report: lines.join("\n").slice(0, 5000), start: s };
+  return { verdict, faults, report: lines.join("\n").slice(0, 5000), start: s, end: e };
 }
 
 /** What became of what was drawn, as numbers: a model can't see the picture, but it can read these. */
@@ -190,7 +195,7 @@ export class PageRuns {
   private compared(key: string, run: Run, workspace: string): PageCheck {
     const before = this.heard.get(key);
     const since = before && before !== run && whatChanged(before.check, run.check, changedFiles(workspace, before.at));
-    return { ...run.check, ...(since ? { report: run.check.report.replace("\n", `\n${since}\n`) } : {}), told: () => void this.heard.set(key, run) };
+    return { ...run.check, ...(before && before !== run ? { differs: pictureChange(before.check, run.check) } : {}), ...(since ? { report: run.check.report.replace("\n", `\n${since}\n`) } : {}), told: () => void this.heard.set(key, run) };
   }
 }
 
@@ -198,6 +203,28 @@ interface Run {
   check: PageCheck;
   at: number;
   steps: boolean;
+}
+
+/** More than this much of a picture differs only when something was changed (the same page run twice stays below it). */
+const PICTURE_NOISE = 4;
+const pictureDiffers = (n?: number) => n !== undefined && n > PICTURE_NOISE;
+export const looksDifferent = (c: PageCheck) => pictureDiffers(c.differs);
+
+/** How much of the picture differs between two runs, at the start or after the steps, whichever is more. */
+export function pictureChange(before: PageCheck, now: PageCheck): number | undefined {
+  const one = (a?: Picture, b?: Picture) => {
+    if (!a?.dots || !b?.dots || a.dots.length !== b.dots.length) return undefined;
+    let d = 0;
+    const n = a.dots.length / 3;
+    for (let i = 0; i < n; i++) {
+      let off = 0;
+      for (let k = 0; k < 3; k++) off += Math.abs(Number.parseInt(a.dots[i * 3 + k]!, 16) - Number.parseInt(b.dots[i * 3 + k]!, 16));
+      if (off > 2) d++;
+    }
+    return Math.round((d / n) * 100);
+  };
+  const [s, e] = [one(before.start?.picture, now.start?.picture), one(before.end?.picture, now.end?.picture)];
+  return s === undefined ? e : Math.max(s, e ?? 0);
 }
 
 export function whatChanged(before: PageCheck, now: PageCheck, files: string[]): string {
@@ -212,12 +239,14 @@ export function whatChanged(before: PageCheck, now: PageCheck, files: string[]):
     const [pa, pb] = [a.picture, b.picture];
     if (pa && pb && (pa.rows.join() !== pb.rows.join() || Math.abs(pa.colours - pb.colours) > 3)) parts.push(`picture was ${pa.colours} colours (${pa.rows.join(", ")}), now ${pb.colours} (${pb.rows.join(", ")})`);
   }
+  const differs = pictureChange(before, now);
+  if (pictureDiffers(differs)) parts.push(`${differs}% of the picture looks different (whether better or worse can't be told from here)`);
   const gone = [...had].filter((x) => !has.has(x) && !/drew nothing|one colour/.test(x));
   const fresh = [...has].filter((x) => !had.has(x) && !/drew nothing|one colour/.test(x));
   if (gone.length) parts.push(`gone: ${gone.slice(0, 3).join(" / ")}`);
   if (fresh.length) parts.push(`new: ${fresh.slice(0, 3).join(" / ")}`);
   const what = files.length ? ` (changed since: ${files.slice(0, 8).join(", ")})` : " (no file changed since)";
-  if (!parts.length) return `Since the last run${what}: no difference.`;
+  if (!parts.length) return `Since the last run${what}: the same faults${differs === undefined ? "" : differs ? `, and the picture is about the same (${differs}% of it differs; that little can also be by chance)` : ", and the same picture"}.`;
   const worse = a && b && a.draws > 0 && b.draws === 0;
   return `Since the last run${what}: ${parts.join("; ")}.${worse ? " It drew before: one of these changes stopped it." : ""}`;
 }
