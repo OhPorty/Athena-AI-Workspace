@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createAgent, loadConfig, OllamaProvider, resolveModel, type PermissionRequest } from "@athena/core";
+import { evalConfig } from "./config.ts";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const TASKS_DIR = path.join(ROOT, "tasks");
@@ -102,6 +103,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
     longTermMemory: false,
     autoPages: false,
     lsp: false,
+    config: evalConfig(await loadConfig()),
     model: modelSpec,
     cwd: ws,
     scratchDir: scratch,
