@@ -25,5 +25,24 @@ export async function allowRead(ctx: ToolContext, tool: string, abs: string): Pr
   return allowed;
 }
 
+/**
+ * Nothing there, outside the workspace: no need to ask the person about it. Often the path is a slip for a file in the
+ * workspace (a folder left out or put in), so that is offered. Undefined when something is there, or can't be told.
+ */
+export async function missingOutside(ctx: ToolContext, abs: string): Promise<string | undefined> {
+  if (canReadWithoutAsking(ctx, abs)) return undefined;
+  const gone = await fs.stat(abs).then(
+    () => false,
+    (e: NodeJS.ErrnoException) => e.code === "ENOENT" || e.code === "ENOTDIR",
+  );
+  if (!gone) return undefined;
+  const parts = abs.split(path.sep).filter(Boolean);
+  for (let i = 1; i < parts.length; i++) {
+    const tail = path.join(...parts.slice(i));
+    if (await fs.stat(path.join(ctx.cwd, tail)).then((s) => s.isFile(), () => false)) return `There is nothing at ${abs}, which is outside the workspace. Did you mean ${tail}, in the workspace?`;
+  }
+  return `There is nothing at ${abs}, which is outside the workspace (${ctx.cwd}).`;
+}
+
 export const declinedOutside = (abs: string) =>
   `The person declined access to ${abs}, which is outside the workspace. Work with what is in the workspace, or ask them.`;

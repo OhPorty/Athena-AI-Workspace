@@ -15,7 +15,7 @@ import { outlineFiles } from "../tools/outline.ts";
 import { misfits, shown } from "../tools/fit.ts";
 import { pageTitle } from "../tools/show.ts";
 import type { Hooks } from "../extensions/hooks.ts";
-import { ConversationMemory, estimateTokens, POLICIES } from "../memory/memory.ts";
+import { ConversationMemory, estimateTokens, POLICIES, REMINDER } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
 import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
 import { newCallId, type ImagePart, type Message, type Provider, type Sampling, type StopReason, type ThinkingLevel, type ToolCall, type Usage } from "../providers/types.ts";
@@ -431,6 +431,7 @@ export class Agent {
           recordRound(signal?.aborted ? "aborted" : "error", (err as Error).message);
           throw err;
         }
+        this.memory.calibrate(usage?.inputTokens);
         recordRound(signal?.aborted ? "aborted" : repeated ? "repeated" : stopReason);
         signal?.removeEventListener("abort", passAbort);
         if (repeated) {
@@ -704,6 +705,8 @@ export class Agent {
   }
 
   private async runTool(call: ToolCall, ctx: ToolContext, mode: PermissionMode): Promise<ToolResult> {
+    // Having seen reminders come as the result of a call, a model may make that call itself. Nothing is wrong with that.
+    if (call.name === REMINDER) return { content: "There are no reminders. Go on with the task, or give your final answer." };
     const tool = this.toolsByName.get(call.name);
     if (!tool || (this.runOpts.only && !this.runOpts.only(tool) && tool !== proposePlanTool && tool.name !== REPL_TOOL)) {
       return { content: `There is no tool named "${call.name}" here. Available tools: ${this.toolsFor(mode).map((t) => t.name).join(", ")}.`, isError: true };

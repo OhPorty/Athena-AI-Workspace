@@ -87,39 +87,42 @@ function hidden() {}
 });
 
 describe("clearing within a turn", () => {
-  const policy = { ...POLICIES.standard, keepToolResults: 1, batch: 1 };
-  const round = (mem: ConversationMemory, i: number, p: string, name = "write") => {
-    mem.add({ role: "assistant", content: `Step ${i}.`, toolCalls: [{ id: `c${i}`, name, args: name === "write" ? { path: p, content: "x".repeat(2000) } : { path: p } }] });
-    mem.add({ role: "tool", toolCallId: `c${i}`, toolName: name, content: `done ${i}` });
+  const policy = POLICIES.standard;
+  const round = (mem: ConversationMemory, i: number, p: string, name = "write", size = 3000) => {
+    mem.add({ role: "assistant", content: `Step ${i}.`, toolCalls: [{ id: `c${i}`, name, args: name === "write" ? { path: p, content: "x".repeat(size) } : { path: p } }] });
+    mem.add({ role: "tool", toolCallId: `c${i}`, toolName: name, content: name === "write" ? `done ${i}` : "r".repeat(size) });
   };
 
   it("leaves what the files offer, as they are on disk, and keeps the prompt the same until more is cleared", async () => {
     const dir = await tmp("clear");
     await fs.writeFile(path.join(dir, "input.js"), "export function createInput(c) { return { key: 1 }; }\n");
     await fs.writeFile(path.join(dir, "math.js"), "export const V3 = { add(a, b) {} };\n");
-    const mem = new ConversationMemory({ systemPrompt: "s", policy, contextWindow: 32768 });
+    const mem = new ConversationMemory({ systemPrompt: "s", policy, contextWindow: 6144 });
     mem.setOutliner((paths, max) => outlineFiles(dir, paths, max));
     mem.beginTurn("make a game");
     round(mem, 1, "input.js");
     round(mem, 2, path.join(dir, "math.js"));
     expect(JSON.stringify(mem.context())).not.toContain("on disk now");
     round(mem, 3, "math.js", "read");
+    round(mem, 4, "math.js", "read");
+    round(mem, 5, "math.js", "read");
     const first = mem.context();
     const tools = (msgs: Message[]) => msgs.filter((m) => m.role === "tool").map((m) => m.content);
-    expect(tools(first)[0]).not.toContain("on disk now");
-    expect(tools(first)[1]).toBe(
-      "[write output cleared to save space (1 line). recall id m5 shows it, m4 the whole call, or run the call again.]\n" +
-        "The files of this turn as they are on disk now (read one to see all of it):\n" +
+    const at = tools(first).findIndex((c) => c.includes("on disk now"));
+    expect(tools(first).slice(0, at).every((c) => !c.includes("on disk now") && c.includes("cleared"))).toBe(true);
+    expect(tools(first)[at]).toContain(
+      "\nThe files of this turn as they are on disk now (read one to see all of it):\n" +
         "math.js (2 lines)\n  V3 { add(a, b) }\ninput.js (2 lines)\n  createInput(c) returns { key }",
     );
+    expect(tools(first)[0]).toContain("recall id m3 shows it, m2 the whole call, or run the call again.]");
     // What the model said along the way stays; the long arguments are gone, with nothing in their place.
-    expect(first.filter((m) => m.role === "assistant").map((m) => [m.content, Object.keys((m as { toolCalls: { args: object }[] }).toolCalls[0]!.args)])).toEqual([["Step 1.", ["path"]], ["Step 2.", ["path"]], ["Step 3.", ["path"]]]);
+    expect(first.filter((m) => m.role === "assistant").slice(0, 2).map((m) => [m.content, Object.keys((m as { toolCalls: { args: object }[] }).toolCalls[0]!.args)])).toEqual([["Step 1.", ["path"]], ["Step 2.", ["path"]]]);
     // A file changes; the prompt so far doesn't.
     await fs.writeFile(path.join(dir, "input.js"), "export function other() {}\n");
-    round(mem, 4, "a.js", "read");
+    round(mem, 6, "a.js", "read", 200);
     expect(mem.context().slice(0, first.length)).toEqual(first);
     // The next clearing writes a new one, and only that one is there.
-    round(mem, 5, "a.js", "read");
+    for (let i = 7; i <= 12; i++) round(mem, i, "a.js", "read");
     const later = JSON.stringify(mem.context());
     expect(later.match(/on disk now/g)).toHaveLength(1);
     expect(later).toContain("other()");
@@ -135,13 +138,13 @@ describe("clearing within a turn", () => {
         id: "s",
         async *chat(req): AsyncIterable<StreamEvent> {
           requests.push(structuredClone({ ...req, signal: undefined }));
-          if (n++ < 20) yield { type: "tool_call", call: { id: `c${n}`, name: "write", args: { path: `f${n}.js`, content: `export function made${n}(a) {}\n` } } };
+          if (n++ < 20) yield { type: "tool_call", call: { id: `c${n}`, name: "write", args: { path: `f${n}.js`, content: `export function made${n}(a) {}\n${"// filler\n".repeat(700)}` } } };
           else yield { type: "text", text: "Done." };
           yield { type: "done", stopReason: n <= 20 ? "tool_calls" : "end" };
         },
         listModels: async () => [],
       };
-      const agent = new Agent({ provider, model: "m", tools: coreTools, cwd, systemPrompt: "s", ask: async () => true, mode: "full-auto", showWrittenPages: local, profile: { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "" } });
+      const agent = new Agent({ provider, model: "m", tools: coreTools, cwd, systemPrompt: "s", ask: async () => true, mode: "full-auto", contextWindow: 16384, showWrittenPages: local, profile: { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "" } });
       for await (const _ of agent.run("go"));
       const seen = JSON.stringify(requests[19]!.messages);
       expect(seen.includes("on disk now")).toBe(local);

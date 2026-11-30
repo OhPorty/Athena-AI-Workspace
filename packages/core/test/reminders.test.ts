@@ -80,6 +80,14 @@ describe("reminders in the middle of a turn", () => {
     for (const p of [new AnthropicProvider({ apiKey: "k" }), new GeminiProvider({ apiKey: "k" })] as Provider[]) expect(p.returnsThinking).toBeUndefined();
   });
 
+  it("can be called by a model that has seen one, harmlessly", async () => {
+    const p = scripted([[think("p"), { type: "tool_call", call: { id: "x", name: "reminder", args: {} } }, { type: "done", stopReason: "tool_calls" }], say("Done.")], true);
+    const { events } = await run(p);
+    const end = events.find((e) => e.type === "tool_end") as Extract<AgentEvent, { type: "tool_end" }>;
+    expect(end.result).toEqual({ content: "There are no reminders. Go on with the task, or give your final answer." });
+    expect(events.at(-1)).toMatchObject({ type: "turn_end", reason: "done" });
+  });
+
   it("work after an empty reply, are saved, never cleared, and don't count as a tool that was used", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-remind-db-"));
     const store = new MemoryStore(path.join(dir, "a.db"));
@@ -89,9 +97,13 @@ describe("reminders in the middle of a turn", () => {
     await run(p, { memory });
     const sent = p.requests[2]!.messages;
     expect(sent.find((m) => m.role === "tool" && m.toolName === "reminder")!.content).toContain("Your last reply was empty");
-    memory.setLimits({ ...POLICIES.small, keepToolResults: 0, batch: 0 }, 32768);
+    for (let i = 0; i < 6; i++) {
+      memory.add({ role: "assistant", content: "", toolCalls: [{ id: `r${i}`, name: "read", args: { path: "f" } }] });
+      memory.add({ role: "tool", toolCallId: `r${i}`, toolName: "read", content: "x".repeat(3000) });
+    }
+    memory.setLimits(POLICIES.small, 4096);
     const tight = memory.context();
-    expect(tight.find((m) => m.role === "tool" && m.toolName === "glob")!.content).toContain("cleared");
+    expect(tight.find((m) => m.role === "tool" && m.toolName === "read")!.content).toContain("cleared");
     expect(tight.find((m) => m.role === "tool" && m.toolName === "reminder")!.content).toContain("Your last reply was empty");
     const loaded = store.load(session.id).messages.map((e) => e.message);
     expect(loaded.filter((m) => m.role === "assistant")[0]).toMatchObject({ toolCalls: [{ name: "reminder" }] });

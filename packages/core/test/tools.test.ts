@@ -132,6 +132,34 @@ describe("the prefix of read, copied into an edit or a rewrite", () => {
   });
 });
 
+describe("a path outside the workspace with nothing there", () => {
+  it("is said to be missing without asking, with the file that was probably meant", async () => {
+    await fs.mkdir(path.join(dir, "js"));
+    await fs.writeFile(path.join(dir, "js", "a.js"), "1");
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "athena-out-"));
+    const slip = await readTool.run({ path: path.join(outside, "js", "a.js") }, ctx);
+    expect(slip).toMatchObject({ isError: true, content: expect.stringContaining("Did you mean js/a.js, in the workspace?") });
+    expect((await readTool.run({ path: path.join(outside, "nope.txt") }, ctx)).content).toMatch(/There is nothing at .*nope\.txt, which is outside the workspace/);
+    expect(asked).toEqual([]);
+    // What is there is asked about as before, whether or not the workspace has one like it.
+    await fs.writeFile(path.join(outside, "real.txt"), "secret");
+    expect((await readTool.run({ path: path.join(outside, "real.txt") }, ctx)).content).toContain("declined access");
+    expect(asked).toHaveLength(1);
+  });
+});
+
+describe("the result of a change", () => {
+  it("leads with a problem, and doesn't say something passed next to it", async () => {
+    await fs.writeFile(path.join(dir, "b.js"), "export const c = 1;\n");
+    const fit = await writeTool.run({ path: "a.js", content: 'import { x } from "./b.js";\n' }, ctx);
+    expect(fit.content).toBe("Created a.js (1 line), but there is a problem to fix:\nDoesn't fit the other files:\n- a.js imports x from b.js, which exports: c.");
+    const syntax = await editTool.run({ path: "a.js", old_text: "{ x }", new_text: "{ c " }, ctx);
+    expect(syntax.content).toMatch(/^Edited a\.js, but there is a problem to fix:\nSyntax check FAILED: line 1/);
+    const fixed = await editTool.run({ path: "a.js", old_text: "{ c ", new_text: "{ c }" }, ctx);
+    expect(fixed.content).toBe("Edited a.js. Syntax check passed.");
+  });
+});
+
 describe("reading outside the workspace", () => {
   it("asks once per folder, and refuses when declined", async () => {
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), "athena-outside-"));

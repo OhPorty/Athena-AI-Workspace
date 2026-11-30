@@ -1,10 +1,10 @@
 // LCM: keeps the full conversation (losslessly, in the store) and builds the
 // small context the model actually sees.
 //
-// - Current turn: everything, except older tool results, which shrink to a
-//   one-line stub once there are enough of them. Stubbing happens in batches
-//   so the start of the prompt stays identical between rounds (engines reuse
-//   their cache for an unchanged prefix).
+// - Current turn: everything, until the prompt passes its share of the window.
+//   Then older tool results shrink to one-line stubs, enough of them at once to
+//   be worth it: until then the prompt only grows, and engines reuse their
+//   cache for it; a change near its start costs reading it all again.
 // - Finished turns: the request, the final answer and a one-line list of the
 //   tools used. Turns older than the last few become summaries, and old
 //   summaries fold into higher-level ones.
@@ -17,11 +17,7 @@ import type { MemoryStore, RoundRecord, StoredMessage, SummaryNode, TurnRecord }
 import { exactDetails, fallbackSummary, type Summarizer } from "./summarize.ts";
 
 export interface CompactionPolicy {
-  /** Newest tool results in the current turn kept word for word. */
-  keepToolResults: number;
-  /** How many more may pile up before the next batch is stubbed. */
-  batch: number;
-  /** Share of the context window the prompt may use before compacting harder. */
+  /** Share of the context window the prompt may use before results of the current turn are cleared. */
   budgetShare: number;
   /** Share of the window one tool result may take in context (longer ones are clipped, still recallable). */
   maxResultShare: number;
@@ -32,10 +28,19 @@ export interface CompactionPolicy {
 }
 
 export const POLICIES: Record<Tier, CompactionPolicy> = {
-  small: { keepToolResults: 6, batch: 6, budgetShare: 0.6, maxResultShare: 0.12, keepTurns: 2, foldAt: 5 },
-  standard: { keepToolResults: 10, batch: 8, budgetShare: 0.6, maxResultShare: 0.15, keepTurns: 2, foldAt: 5 },
-  large: { keepToolResults: 20, batch: 10, budgetShare: 0.65, maxResultShare: 0.2, keepTurns: 3, foldAt: 6 },
+  small: { budgetShare: 0.6, maxResultShare: 0.12, keepTurns: 2, foldAt: 5 },
+  standard: { budgetShare: 0.6, maxResultShare: 0.15, keepTurns: 2, foldAt: 5 },
+  large: { budgetShare: 0.65, maxResultShare: 0.2, keepTurns: 3, foldAt: 6 },
 };
+
+/** However large the window, a prompt stays below this: the memory is there so that it needn't grow. */
+const MAX_BUDGET = 80_000;
+/** Clearing goes down to this part of the budget, so that it is worth reading the prompt again and isn't needed soon. */
+const CLEAR_TO = 0.55;
+/** The newest results always stay. */
+const KEEP_RESULTS = 2;
+/** Clearing what is smaller than this saves nothing: the line that stands for it is as long. */
+const WORTH_CLEARING = 80;
 
 const CHARS_PER_TOKEN = 3.5;
 const FILE_TOOLS = new Set(["read", "write", "edit"]);
@@ -71,6 +76,8 @@ export class ConversationMemory implements RecallSource {
   private nodes: SummaryNode[] = [];
   private turn = 0;
   private systemPrompt: string;
+  /** Real tokens per estimated one (see calibrate). */
+  private scale = 1;
   private outline?: (paths: string[], maxChars: number) => string;
   /**
    * What the files of this turn offer, written when results were last cleared. It comes with the last cleared result
@@ -191,17 +198,13 @@ export class ConversationMemory implements RecallSource {
    * descriptions take: they share the window with the messages.
    */
   context(toolTokens = 0): Message[] {
-    this.compactCurrentTurn();
     let out = this.assemble();
     const window = this.opts.contextWindow;
+    const size = (msgs: Message[]) => Math.round(tokensOf(msgs) * this.scale);
     // Messages keep to their share; and everything together leaves the reply room.
     const room = window - replyRoom(window) - toolTokens;
-    const budget = Math.min(window * this.opts.policy.budgetShare, room);
-    if (tokensOf(out) > budget) {
-      // Still too big: stub everything in this turn but the last two results.
-      this.compactCurrentTurn(2, 0);
-      out = this.assemble();
-    }
+    const budget = Math.min(window * this.opts.policy.budgetShare, MAX_BUDGET, room);
+    if (size(out) > budget && this.clearResults((size(out) - budget * CLEAR_TO) / this.scale)) out = this.assemble();
     // Past what fits, engines cut the start of the prompt (or refuse it), so give things up here first, in order:
     // long results, then old thinking, then long answers of earlier turns. All of it stays recallable.
     const maxChars = this.maxResultChars();
@@ -212,10 +215,10 @@ export class ConversationMemory implements RecallSource {
       { resultChars: 600, dropThinking: true, answerChars: 500 },
     ];
     for (const step of steps) {
-      if (tokensOf(out) <= room) break;
+      if (size(out) <= room) break;
       out = this.assemble({ ...step, resultChars: Math.min(maxChars, Math.max(600, step.resultChars ?? maxChars)) });
     }
-    const tokens = tokensOf(out);
+    const tokens = size(out);
     this.lastSize = { tokens, toolTokens, fits: tokens + toolTokens <= window };
     return out;
   }
@@ -239,6 +242,17 @@ export class ConversationMemory implements RecallSource {
       }
     }
     return undefined;
+  }
+
+  /**
+   * What the engine really counted for the prompt last sent. Its count is right and the estimate is low for code, so
+   * estimates are scaled to it from here on (only up: some engines leave out what they had in their cache).
+   */
+  calibrate(inputTokens: number | undefined) {
+    const { tokens, toolTokens } = this.lastSize;
+    if (!inputTokens || tokens < 1000) return;
+    const measured = (inputTokens - toolTokens) / (tokens / this.scale);
+    if (Number.isFinite(measured)) this.scale = Math.min(1.6, Math.max(1, this.scale * 0.5 + measured * 0.5));
   }
 
   /** Record how turns go (for finding out later what happened; never shown to the model). */
@@ -312,15 +326,34 @@ export class ConversationMemory implements RecallSource {
     ].filter(Boolean).join("\n");
   }
 
-  /** Stub older tool results in the current turn, in batches. */
-  private compactCurrentTurn(keep = this.opts.policy.keepToolResults, batch = this.opts.policy.batch) {
-    const open = this.entries.filter((e) => e.turn === this.turn && e.message.role === "tool" && e.message.toolName !== REMINDER && !e.compacted);
-    if (open.length <= keep + batch) return;
-    const victims = open.slice(0, open.length - keep);
+  /** Clear older tool results of the current turn, oldest first, until about `tokens` are saved. False when none could be. */
+  private clearResults(tokens: number): boolean {
+    const results = this.entries.filter((e) => e.turn === this.turn && e.message.role === "tool" && e.message.toolName !== REMINDER);
+    const calls = new Map<string, { call: ToolCall; thinking: number }>();
+    for (const e of this.entries) {
+      if (e.turn !== this.turn || e.message.role !== "assistant") continue;
+      for (const call of e.message.toolCalls ?? []) calls.set(call.id, { call, thinking: estimateTokens(e.message.thinking ?? "") });
+    }
+    const maxChars = this.maxResultChars();
+    const victims: StoredMessage[] = [];
+    let saved = 0;
+    for (const e of results.slice(0, -KEEP_RESULTS)) {
+      if (saved >= tokens) break;
+      if (e.compacted || e.message.role !== "tool") continue;
+      const made = calls.get(e.message.toolCallId);
+      const args = made ? Object.values(made.call.args).filter(isLong).reduce((n: number, v) => n + estimateTokens(String(v)), 0) : 0;
+      // (A shown result is clipped to its share; its call's thinking goes with it.)
+      const worth = Math.min(estimateTokens(e.message.content), Math.ceil(maxChars / CHARS_PER_TOKEN)) + args + (made?.thinking ?? 0) - estimateTokens(stub(e));
+      if (worth < WORTH_CLEARING) continue;
+      victims.push(e);
+      saved += worth;
+    }
+    if (!victims.length) return false;
     for (const v of victims) v.compacted = true;
     const text = this.outline?.(this.filesTouched(), Math.min(6000, Math.floor(this.opts.contextWindow * 0.06 * CHARS_PER_TOKEN)));
     this.filesNow = text ? { seq: victims.at(-1)!.seq, text } : undefined;
     if (this.opts.store && this.opts.sessionId) this.opts.store.markCompacted(this.opts.sessionId, victims.map((v) => v.seq));
+    return true;
   }
 
   /** Files read or changed in this turn, newest first. */

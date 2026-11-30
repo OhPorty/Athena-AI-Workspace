@@ -171,11 +171,11 @@ describe("a note standing for cleared text, copied into a file", () => {
   });
 
   it("covers every stand-in memory itself makes", () => {
-    const mem = new ConversationMemory({ systemPrompt: "s", policy: { ...POLICIES.small, keepToolResults: 1, batch: 0, maxResultShare: 0.01 }, contextWindow: 8192 });
+    const mem = new ConversationMemory({ systemPrompt: "s", policy: { ...POLICIES.small, maxResultShare: 0.12 }, contextWindow: 4096 });
     mem.beginTurn("go");
     for (let i = 0; i < 4; i++) {
       mem.add({ role: "assistant", content: "", toolCalls: [{ id: `c${i}`, name: "write", args: { path: "f", content: "x".repeat(900) } }] });
-      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: "line\n".repeat(400) });
+      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: "line\n".repeat(i === 3 ? 900 : 400) });
     }
     const ctx = mem.context();
     const arg = "[900 characters, cleared to save space; recall m2 shows them]"; // as conversations from before have it

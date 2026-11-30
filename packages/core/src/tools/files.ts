@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { allowRead, declinedOutside, writableRoots } from "./access.ts";
+import { allowRead, declinedOutside, missingOutside, writableRoots } from "./access.ts";
 import { editDiagnostics } from "../lsp/diagnostics.ts";
 import { syntaxNote } from "./checks.ts";
 import { fitNote } from "./fit.ts";
@@ -47,6 +47,8 @@ export const readTool: Tool = {
   },
   async run(args, ctx) {
     const abs = resolvePath(ctx.cwd, String(args.path));
+    const missing = await missingOutside(ctx, abs);
+    if (missing) return fail(missing);
     if (!(await allowRead(ctx, "read", abs))) return fail(declinedOutside(abs));
     let stat;
     try {
@@ -109,8 +111,8 @@ export const writeTool: Tool = {
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
     // A trailing newline ends the last line; it doesn't start another one.
     const lines = content === "" ? 0 : content.replace(/\n$/, "").split("\n").length;
-    const check = ((await editDiagnostics(ctx, abs, content)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell))) + (await fitNote(ctx.cwd, abs).catch(() => ""));
-    return ok(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} line${lines === 1 ? "" : "s"}).${note}${check}`);
+    const check = await checks(ctx, abs, content);
+    return ok(changed(`${current === undefined ? "Created" : "Wrote"} ${shown} (${lines} line${lines === 1 ? "" : "s"})`, note, check));
   },
 };
 
@@ -139,7 +141,7 @@ export const editTool: Tool = {
     if (readAt !== current) return fail(`${shown} changed since you read it. Read it again first.`);
     if (String(args.old_text ?? "") === "") return fail("old_text is empty. Give the exact text to replace.");
     const text = await fs.readFile(abs, "utf8");
-    const { oldText, newText, changed } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
+    const { oldText, newText, changed: bare } = meantEdit(text, String(args.old_text), String(args.new_text ?? ""));
     if (oldText === newText) return fail("old_text and new_text are the same, so nothing would change.");
     const count = text.split(oldText).length - 1;
     if (count === 0) return fail(`old_text was not found in ${shown}.${closestHint(text, oldText)}`);
@@ -150,10 +152,24 @@ export const editTool: Tool = {
     const updated = args.replace_all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText);
     await fs.writeFile(abs, updated);
     ctx.readFiles.set(abs, (await mtime(abs)) ?? Date.now());
-    const check = ((await editDiagnostics(ctx, abs, updated)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell))) + (await fitNote(ctx.cwd, abs).catch(() => ""));
-    return ok(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}.${changed ? PREFIX_NOTE : ""}${check}`);
+    const check = await checks(ctx, abs, updated);
+    return ok(changed(`Edited ${shown}${count > 1 ? ` (${count} replacements)` : ""}`, bare ? PREFIX_NOTE : "", check));
   },
 };
+
+/** What a change came to. A problem comes first and alone: next to "passed", models read past it. */
+function changed(what: string, note: string, { check, fit }: { check: string; fit: string }): string {
+  const failed = /FAILED|errors in this file now/.test(check);
+  if (!failed && !fit) return `${what}.${note}${check}`;
+  return `${what}, but there is a problem to fix:${failed ? check : ""}${fit}${note ? `\n${note.trim()}` : ""}`;
+}
+
+async function checks(ctx: ToolContext, abs: string, content: string): Promise<{ check: string; fit: string }> {
+  return {
+    check: (await editDiagnostics(ctx, abs, content)) || (await syntaxNote(abs, ctx.cwd, ctx.wrapShell)),
+    fit: await fitNote(ctx.cwd, abs).catch(() => ""),
+  };
+}
 
 /** When old_text misses, show the file lines that look most like its first line. */
 export function closestHint(text: string, oldText: string): string {

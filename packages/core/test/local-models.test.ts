@@ -119,18 +119,19 @@ describe("thinking goes back to the model during its turn", () => {
   });
 
   it("only for the current turn, and not for calls whose results were cleared", () => {
-    const mem = new ConversationMemory({ systemPrompt: "s", policy: { ...POLICIES.small, keepToolResults: 1, batch: 1 }, contextWindow: 32768 });
-    const round = (i: number) => {
+    const mem = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.small, contextWindow: 8192 });
+    const round = (i: number, size = 10) => {
       mem.add({ role: "assistant", content: "", thinking: `thought ${i}`, toolCalls: [{ id: `c${i}`, name: "read", args: {} }] });
-      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: "x" });
+      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: "x".repeat(size) });
     };
     const thoughts = () => mem.context().flatMap((m) => (m.role === "assistant" && m.thinking ? [m.thinking] : []));
     mem.beginTurn("one");
     round(1);
     round(2);
     expect(thoughts()).toEqual(["thought 1", "thought 2"]);
-    round(3);
-    expect(thoughts()).toEqual(["thought 3"]);
+    for (let i = 3; i <= 8; i++) round(i, 3400);
+    expect(thoughts()).toContain("thought 8");
+    expect(thoughts()).not.toContain("thought 3"); // its result was cleared
     mem.add({ role: "assistant", content: "done", thinking: "bye" });
     mem.beginTurn("two");
     expect(thoughts()).toEqual([]);

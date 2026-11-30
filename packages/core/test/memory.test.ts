@@ -7,7 +7,7 @@ import { MemoryStore, workspaceHash } from "../src/memory/store.ts";
 import { exactDetails } from "../src/memory/summarize.ts";
 import type { Message } from "../src/providers/types.ts";
 
-const policy: CompactionPolicy = { ...POLICIES.small, keepToolResults: 2, batch: 2 };
+const policy: CompactionPolicy = { ...POLICIES.small, budgetShare: 0.6 };
 
 /** Simulate one round: an assistant call and its result. */
 function round(mem: ConversationMemory, i: number, content = `output ${i}`) {
@@ -18,22 +18,61 @@ function round(mem: ConversationMemory, i: number, content = `output ${i}`) {
 const toolContents = (msgs: Message[]) => msgs.filter((m) => m.role === "tool").map((m) => m.content);
 
 describe("ConversationMemory: current turn", () => {
-  it("stubs older tool results in batches, and keeps the prompt prefix stable between batches", () => {
+  it("clears nothing while the prompt is within its budget, however many results there are", () => {
     const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 32768 });
     mem.beginTurn("do it");
-    for (let i = 1; i <= 4; i++) round(mem, i);
-    expect(toolContents(mem.context())).toEqual(["output 1", "output 2", "output 3", "output 4"]); // 4 <= keep 2 + batch 2
+    for (let i = 1; i <= 60; i++) round(mem, i, "x".repeat(600)); // about 11k of a 19k budget
+    expect(toolContents(mem.context()).every((c) => c.length === 600)).toBe(true);
+  });
 
-    round(mem, 5);
-    const after5 = mem.context();
-    expect(toolContents(after5).filter((c) => c.startsWith("[read output cleared"))).toHaveLength(3);
-    expect(toolContents(after5).slice(-2)).toEqual(["output 4", "output 5"]);
-    expect(after5[0]!.content).toContain("recall tool"); // the memory note appears once something is shortened
+  it("past its budget clears enough to be worth it, oldest first, and keeps the prefix stable until the next time", () => {
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 32768 });
+    mem.beginTurn("do it");
+    let n = 0;
+    while (!toolContents(mem.context()).some((c) => c.startsWith("[read output cleared"))) round(mem, ++n, "y".repeat(3500));
+    const first = mem.context();
+    const cleared = toolContents(first).map((c) => c.startsWith("[read output cleared"));
+    expect(cleared.lastIndexOf(true)).toBe(cleared.filter(Boolean).length - 1); // the oldest, in one stretch
+    expect(cleared.slice(-2)).toEqual([false, false]);
+    expect(mem.lastSize.tokens).toBeLessThan(32768 * 0.6 * 0.65); // well below: it won't be needed again at once
+    expect(first[0]!.content).toContain("recall tool");
+    for (let k = 0; k < 4; k++) {
+      round(mem, ++n, "y".repeat(3500));
+      expect(mem.context().slice(0, first.length)).toEqual(first);
+    }
+  });
 
-    round(mem, 6);
-    const after6 = mem.context();
-    // Nothing new was stubbed, so everything sent before is sent again unchanged (cache-friendly).
-    expect(after6.slice(0, after5.length)).toEqual(after5);
+  it("leaves small results alone: clearing them saves nothing and makes the whole prompt be read again", () => {
+    // What happened: seven refused reads and two listings were the oldest, and were cleared at a cost of 152 seconds.
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 32768 });
+    mem.beginTurn("fix it");
+    for (let i = 1; i <= 9; i++) round(mem, i, "The person declined access.");
+    for (let i = 10; i <= 30; i++) round(mem, i, "z".repeat(3500));
+    const out = toolContents(mem.context());
+    expect(out.slice(0, 9)).toEqual(Array(9).fill("The person declined access."));
+    expect(out[9]).toContain("cleared");
+  });
+
+  it("goes by what the engine counts, and never holds more than a set size however large the window", () => {
+    const fill = (mem: ConversationMemory, n: number) => {
+      mem.beginTurn("go");
+      for (let i = 0; i < n; i++) round(mem, i, "x".repeat(3500));
+    };
+    const any = (mem: ConversationMemory) => toolContents(mem.context()).some((c) => c.includes("cleared"));
+    const a = new ConversationMemory({ systemPrompt: "s", policy, contextWindow: 32768 });
+    fill(a, 17); // about 17k estimated, below 19.6k
+    expect(any(a)).toBe(false);
+    for (let k = 0; k < 6; k++) a.calibrate(Math.round((a.lastSize.tokens / 1) * 1.0) + 4000); // the engine counts more
+    expect(any(a)).toBe(true);
+    const b = new ConversationMemory({ systemPrompt: "s", policy, contextWindow: 32768 });
+    fill(b, 17);
+    b.context();
+    b.calibrate(500); // an engine that leaves out what was cached
+    expect(any(b)).toBe(false);
+    const big = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.large, contextWindow: 1_000_000 });
+    fill(big, 200);
+    expect(any(big)).toBe(true);
+    expect(big.lastSize.tokens).toBeLessThan(80_000);
   });
 
   it("shortens big arguments of calls whose output was cleared", () => {
@@ -41,21 +80,20 @@ describe("ConversationMemory: current turn", () => {
     mem.beginTurn("write it");
     mem.add({ role: "assistant", content: "", toolCalls: [{ id: "w", name: "write", args: { path: "big.py", content: "x".repeat(5000) } }] });
     mem.add({ role: "tool", toolCallId: "w", toolName: "write", content: "Created big.py" });
-    for (let i = 1; i <= 4; i++) round(mem, i);
+    for (let i = 1; i <= 24; i++) round(mem, i, "x".repeat(3500));
     const call = mem.context().find((m) => m.role === "assistant" && m.toolCalls?.[0]?.id === "w") as Extract<Message, { role: "assistant" }>;
     expect(call.toolCalls![0]!.args).toEqual({ path: "big.py" }); // nothing in its place that could be taken for the content
     expect(mem.context().find((m) => m.role === "tool" && m.toolCallId === "w")!.content).toContain("recall id m3 shows it, m2 the whole call");
     expect(mem.recall({ id: "m2" })).toContain("x".repeat(100));
   });
 
-  it("clips one huge result and compacts harder when the budget is exceeded", () => {
-    const mem = new ConversationMemory({ systemPrompt: "sys", policy: { ...policy, keepToolResults: 10, batch: 10 }, contextWindow: 4000 });
+  it("clips one huge result, and clears all but the newest when that is what it takes", () => {
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 4000 });
     mem.beginTurn("go");
     round(mem, 1, "y".repeat(20_000));
     expect(toolContents(mem.context())[0]).toContain("characters cut here to save space; recall id m3");
-    for (let i = 2; i <= 6; i++) round(mem, i, "z".repeat(1500));
-    const ctx = mem.context();
-    expect(toolContents(ctx).filter((c) => c.startsWith("[read output cleared"))).toHaveLength(4);
+    for (let i = 2; i <= 6; i++) round(mem, i, "z".repeat(3000));
+    expect(toolContents(mem.context()).filter((c) => c.startsWith("[read output cleared"))).toHaveLength(4);
   });
 });
 
