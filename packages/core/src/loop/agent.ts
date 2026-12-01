@@ -125,6 +125,8 @@ export interface AgentOptions {
   runPage?: (written: string[], signal?: AbortSignal) => Promise<PageCheck | undefined>;
   /** The project's own page, if it has one: run when a turn starts, so the model begins with what really happens. */
   pageTarget?: () => Job | undefined;
+  /** Whether what the person said should become checks now; if so, what writes them (it gives what they say). */
+  writeChecks?: (said: string, signal?: AbortSignal) => Promise<(() => Promise<string[]>) | undefined>;
   /** The model sees images, and its provider takes them in tool results. */
   seesResults?: () => boolean;
   /** Show .html files the model writes in the workspace as pages at the end of the turn. Default true; off for folders on another computer. */
@@ -465,6 +467,7 @@ export class Agent {
     let lastRound = "";
     let sameRounds = 0;
     try {
+      yield* this.askedFor(signal);
       yield* this.runPageFirst(st, signal);
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
@@ -626,6 +629,8 @@ export class Agent {
               continue;
             }
           }
+          // For what was made in this very turn: now there are files to check.
+          if (st.scripts && (yield* this.askedFor(signal))) st.pageRan = false;
           // A page that doesn't work isn't done. Said as long as something new is wrong with it; the same thing once.
           if (st.scripts && !st.pageRan && this.opts.runPage) {
             yield { type: "notice", text: "Athena is running the page to see whether it works." };
@@ -645,7 +650,7 @@ export class Agent {
             if (c?.verdict === "yes") plan.record("run");
             else if (c?.verdict === "no" && !pageFaults.has(faultKey(c))) {
               pageFaults.add(faultKey(c));
-              this.remind(`[Before you finish, the page was run in a browser, and it doesn't work yet.\n${c.report}\nFix this, or say plainly in your answer that it doesn't work.]`);
+              this.remind(`[Before you finish, it was run, and it doesn't work yet.\n${c.report}\nFix this, or say plainly in your answer that it doesn't work.]`);
               yield { type: "notice", text: `The page doesn't work yet (${c.faults[0]?.text.trim().split("\n")[0]?.slice(0, 120) ?? "see the report"}), so Athena was told.` };
               continue;
             }
@@ -750,6 +755,18 @@ export class Agent {
     } finally {
       st.pageRun?.stop();
     }
+  }
+
+  /** What the person asked for, made into checks (once for a conversation). */
+  private async *askedFor(signal?: AbortSignal): AsyncGenerator<AgentEvent, boolean> {
+    if (!this.opts.writeChecks || this.opts.readOnly) return false;
+    const said = this.memory.messages.filter((m) => m.role === "user").map((m) => m.content).join("\n\n");
+    const write = await this.opts.writeChecks(said, signal).catch(() => undefined);
+    if (!write) return false;
+    yield { type: "notice", text: "Athena is turning what you asked for into checks it can run." };
+    const says = await write().catch(() => [] as string[]);
+    yield { type: "notice", text: says.length ? `Athena will check that:\n${says.map((s) => `- ${s}`).join("\n")}` : "There was nothing Athena could check by running it." };
+    return says.length > 0;
   }
 
   /** The project's page, run before the model starts: in the conversation like a run it asked for itself. */

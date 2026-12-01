@@ -15,6 +15,8 @@ export interface AthenaConfig {
   contextWindow?: number;
   /** Running pages to see whether they work: switch it off, or name the Chromium to use. */
   browser?: { enabled?: boolean; path?: string };
+  /** Checks made from what the person asks for (on unless switched off). */
+  checks?: { enabled?: boolean };
   /** Per-model overrides keyed by "<provider>:<model>": tier, text tool calls, context window, temperature. */
   models?: Record<string, ModelOverride>;
   /** Model that runs subagents (the task tool), "<provider>:<model>". Default: the main model. */

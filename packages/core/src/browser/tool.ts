@@ -1,4 +1,6 @@
 import path from "node:path";
+import type { CheckBook } from "../checks/book.ts";
+import { together } from "../checks/run.ts";
 import { isInside, resolvePath } from "../tools/paths.ts";
 import { fail, ok, type Tool } from "../tools/types.ts";
 import { defaultTarget, PageRuns } from "./check.ts";
@@ -7,7 +9,7 @@ import type { BrowserSetup, Job } from "./jail.ts";
 const ACTIONS = ["click", "key", "type", "move", "wait", "read"];
 
 /** Run a page the model made and see what happens. Locked in, so it never asks. */
-export function makeRunPageTool(setup: BrowserSetup, runs = new PageRuns()): Tool {
+export function makeRunPageTool(setup: BrowserSetup, runs = new PageRuns(), book?: CheckBook): Tool {
   return {
     name: "run_page",
     description:
@@ -58,7 +60,8 @@ export function makeRunPageTool(setup: BrowserSetup, runs = new PageRuns()): Too
         job.seconds = Math.min(90, 20 + waiting);
       }
       ctx.progress?.(`Running ${job.page}`);
-      const c = await runs.run(setup, ctx.cwd, job, ctx.signal);
+      const [page, results] = await Promise.all([runs.run(setup, ctx.cwd, job, ctx.signal), book?.run(ctx.signal) ?? []]);
+      const c = together(page, results, [...(book?.checks ?? [])])!;
       return { ...(c.verdict === "no" ? fail(c.report) : ok(c.report)), pageCheck: c };
     },
   };

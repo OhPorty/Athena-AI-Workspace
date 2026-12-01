@@ -155,6 +155,7 @@ export class MemoryStore {
     if (!cols.includes("account_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN account_id TEXT");
     if (!cols.includes("settings")) this.db.exec("ALTER TABLE sessions ADD COLUMN settings TEXT");
     if (!cols.includes("control")) this.db.exec("ALTER TABLE sessions ADD COLUMN control TEXT");
+    if (!cols.includes("checks")) this.db.exec("ALTER TABLE sessions ADD COLUMN checks TEXT");
     if (!cols.includes("trials")) this.db.exec("ALTER TABLE sessions ADD COLUMN trials TEXT");
     const msgCols = (this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name);
     if (!msgCols.includes("images")) this.db.exec("ALTER TABLE messages ADD COLUMN images TEXT");
@@ -236,6 +237,15 @@ export class MemoryStore {
   /** Changes tried in vain at a fault that is still there (see tools/trials.ts). */
   setTrials(sessionId: string, trials: string | null) {
     this.db.prepare("UPDATE sessions SET trials = ? WHERE id = ?").run(trials, sessionId);
+  }
+
+  /** The checks of what the person asked for (see checks/book.ts). */
+  setChecks(sessionId: string, checks: string) {
+    this.db.prepare("UPDATE sessions SET checks = ? WHERE id = ?").run(checks, sessionId);
+  }
+
+  checks(sessionId: string): string | undefined {
+    return (this.db.prepare("SELECT checks FROM sessions WHERE id = ?").get(sessionId) as { checks: string | null } | undefined)?.checks ?? undefined;
   }
 
   trials(sessionId: string): string | undefined {

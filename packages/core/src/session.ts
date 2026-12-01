@@ -7,10 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import { defaultTarget, PageRuns } from "./browser/check.ts";
 import { browserSetup } from "./browser/jail.ts";
+import { CheckBook, makeChecksTool, type BookState } from "./checks/book.ts";
+import { together } from "./checks/run.ts";
+import { samplingFor } from "./adapt/sampling.ts";
 import { makeRunPageTool } from "./browser/tool.ts";
 import { buildProfile, type ModelOverride, type ModelProfile } from "./adapt/profile.ts";
 import { CONFIG_DIR, loadConfig, type AthenaConfig } from "./config.ts";
-import { Agent, type AgentEvent } from "./loop/agent.ts";
+import { Agent, CircleWatch, RepeatWatch, type AgentEvent } from "./loop/agent.ts";
 import { makeTaskTool, subScratch, type SubagentRun } from "./extensions/subagents.ts";
 import { Hooks } from "./extensions/hooks.ts";
 import { mcpTools, type McpStatus } from "./extensions/mcp.ts";
@@ -311,10 +314,14 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const pageRuns = new PageRuns();
   const runIn = browser && "program" in browser ? browser : undefined;
 
+  // Where code can be locked in, what the person asks for becomes checks that are run on the project's files.
+  const savedChecks = store.checks(session.id);
+  const book = runIn && config.checks?.enabled !== false ? new CheckBook(runIn, opts.cwd, savedChecks ? (JSON.parse(savedChecks) as BookState) : undefined, (s) => store.setChecks(session!.id, JSON.stringify(s))) : undefined;
+
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, showFileTool, ...(runIn ? [makeRunPageTool(runIn, pageRuns)] : []), ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, showFileTool, ...(runIn ? [makeRunPageTool(runIn, pageRuns, book)] : []), ...(book ? [makeChecksTool(book)] : []), ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
@@ -375,11 +382,39 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     runPage: runIn
       ? async (written, signal) => {
           const job = defaultTarget(opts.cwd, written);
-          return job && pageRuns.run(runIn, opts.cwd, job, signal, true);
+          const [page, results] = await Promise.all([job && pageRuns.run(runIn, opts.cwd, job, signal, true), book?.run(signal) ?? []]);
+          return together(page, results, [...(book?.checks ?? [])]);
         }
       : undefined,
     seesResults: () => !!current.info.supportsVision && !!current.provider.seesToolImages,
-    pageTarget: runIn ? () => defaultTarget(opts.cwd) : undefined,
+    pageTarget: runIn ? () => defaultTarget(opts.cwd) ?? (book?.checks.length ? {} : undefined) : undefined,
+    writeChecks: book
+      ? async (said, signal) => {
+          if (!(await book.wanted(said))) return undefined;
+          return () =>
+            book.write(
+              said,
+              async (messages) => {
+                let text = "";
+                const round = new AbortController();
+                const pass = () => round.abort();
+                signal?.addEventListener("abort", pass, { once: true });
+                const [repeats, circles] = [new RepeatWatch(), new CircleWatch()];
+                try {
+                  for await (const ev of current.provider.chat({ model: current.model, messages, contextWindow, sampling: samplingFor(current.model, agent.settings.thinking, current.override.sampling), thinking: agent.settings.thinking, signal: round.signal })) {
+                    if (ev.type === "text") text += ev.text;
+                    else if (ev.type === "thinking" && (repeats.add(ev.text) || circles.add(ev.text))) break;
+                  }
+                } finally {
+                  round.abort();
+                  signal?.removeEventListener("abort", pass);
+                }
+                return text;
+              },
+              signal,
+            );
+        }
+      : undefined,
     // Pages are shown from this computer's disk; a folder on another computer has none here.
     showWrittenPages: !remote,
     snapshot: snaps

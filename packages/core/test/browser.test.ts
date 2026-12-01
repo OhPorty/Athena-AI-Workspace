@@ -344,7 +344,7 @@ describe("before a turn may end", () => {
   it("the page is run, and what is wrong is said as long as it is something new", async () => {
     const r = await run([no("first"), no("second"), no("second")], [write("1"), say("Done."), write("2", "b.js"), say("Fixed."), write("3", "c.js"), say("Really."), say("It can't be.")]);
     expect(r.ran).toBe(3);
-    expect(r.nudges.filter((n) => n.includes("was run in a browser"))).toEqual([expect.stringContaining("It doesn't work: first"), expect.stringContaining("It doesn't work: second")]);
+    expect(r.nudges.filter((n) => n.includes("it was run, and it doesn't work yet"))).toEqual([expect.stringContaining("It doesn't work: first"), expect.stringContaining("It doesn't work: second")]);
     expect(r.end).toMatchObject({ type: "turn_end", reason: "done" });
   });
 
