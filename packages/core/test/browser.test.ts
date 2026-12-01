@@ -215,6 +215,15 @@ http.createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<
     expect(Buffer.from(all.screen!, "base64").subarray(0, 2).toString("hex")).toBe("ffd8"); // and a picture of it
   });
 
+  it("says why, when reading the files shows it", async () => {
+    const c = await check({ "index.html": '<canvas id="c"></canvas><script type="module" src="main.js"></script>', "main.js": "export function startApp() {}" });
+    const lines = c.report.split("\n");
+    const at = lines.findIndex((l) => l.includes("from reading the files"));
+    expect(lines[at - 1]).toMatch(/^- Picture/);
+    expect(lines[at + 1]).toContain("main.js only defines startApp");
+    expect(lines[at + 2]).toMatch(/^At the start/);
+  });
+
   it("knows the workspace by its real path too, and doesn't run an unchanged page again", async () => {
     const dir = await project({ "index.html": "<script></script>", "server.mjs": 'import http from "node:http";\nhttp.createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<p>served</p>"); }).listen(4568);' });
     const job = { page: "index.html", command: `cd ${dir} && node server.mjs` };

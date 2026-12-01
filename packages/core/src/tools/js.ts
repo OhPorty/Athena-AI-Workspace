@@ -13,9 +13,9 @@ export interface AnyNode {
 export const usesModules = (code: string) => /^\s*(?:import\s*["'{*]|import\s+\w|export\s+(?:default\b|[{*]|(?:async\s+)?function\b|class\b|const\b|let\b|var\b))/m.test(code);
 
 /** The program, or why it doesn't parse. Neither for what isn't plain JavaScript (JSX, decorators, types). */
-export function parseModule(code: string): { program?: AnyNode; error?: string } {
+export function parseModule(code: string, sourceType: "module" | "script" = "module"): { program?: AnyNode; error?: string } {
   try {
-    return { program: parse(code, { ecmaVersion: "latest", sourceType: "module", allowHashBang: true, allowAwaitOutsideFunction: true }) as unknown as AnyNode };
+    return { program: parse(code, { ecmaVersion: "latest", sourceType, allowHashBang: true, allowAwaitOutsideFunction: true }) as unknown as AnyNode };
   } catch (e) {
     const { loc, pos, message } = e as Error & { loc?: { line: number }; pos?: number };
     const near = code.slice(Math.max(0, (pos ?? 0) - 1), (pos ?? 0) + 1);
@@ -24,6 +24,29 @@ export function parseModule(code: string): { program?: AnyNode; error?: string }
     const line = loc ? (code.split("\n")[loc.line - 1] ?? "").trim().slice(0, 160) : "";
     return { error: `${loc ? `line ${loc.line}: ` : ""}${message.replace(/\s*\(\d+:\d+\)$/, "")}${line ? ` — ${line}` : ""}` };
   }
+}
+
+/** The scripts written in a page, with the line of the page each starts on. */
+export function inlineScripts(html: string): { code: string; module: boolean; line: number }[] {
+  const out: { code: string; module: boolean; line: number }[] = [];
+  // (Comments keep their line breaks, so lines stay what they are.)
+  const body = html.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, " "));
+  for (const m of body.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    if (/\bsrc\s*=/i.test(m[1]!)) continue;
+    const type = m[1]!.match(/\btype\s*=\s*["']?([^"'\s>]+)/i)?.[1] ?? "";
+    if (!/^(module|text\/javascript|application\/javascript)?$/i.test(type)) continue;
+    out.push({ code: m[2]!, module: /^module$/i.test(type), line: body.slice(0, m.index + m[0].indexOf(">") + 1).split("\n").length });
+  }
+  return out;
+}
+
+/** Why a script in a page doesn't parse, with the page's line; "" when all do (or can't be judged). */
+export function inlineError(html: string): string {
+  for (const s of inlineScripts(html)) {
+    const { error } = parseModule(s.code, s.module ? "module" : "script");
+    if (error) return error.replace(/^line (\d+)/, (_, n: string) => `line ${Number(n) + s.line - 1}`);
+  }
+  return "";
 }
 
 /** What a script offers, one line each: exports with parameters, and the members of the objects they are or return. */

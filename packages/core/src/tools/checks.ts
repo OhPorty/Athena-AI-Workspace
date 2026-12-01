@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { parseModule, usesModules } from "./js.ts";
+import { inlineError, inlineScripts, parseModule, usesModules } from "./js.ts";
 
 const RUNNERS: Record<string, (file: string) => string[]> = {
   ".py": (f) => ["python3", "-c", "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1])", f],
@@ -37,6 +37,12 @@ export async function syntaxNote(abs: string, cwd: string, wrap?: (argv: string[
     } catch (err) {
       return `\nSyntax check FAILED: ${(err as Error).message}`;
     }
+  }
+  // The scripts written in a page.
+  if (ext === ".html" || ext === ".htm") {
+    const html = await fs.readFile(abs, "utf8");
+    const error = inlineError(html);
+    return error ? `\nSyntax check FAILED: ${error}` : inlineScripts(html).length ? " Syntax check of its scripts passed." : "";
   }
   // A module is read as one whatever package.json says: without one there, node --check passes a broken module.
   if (ext === ".mjs" || ext === ".js") {

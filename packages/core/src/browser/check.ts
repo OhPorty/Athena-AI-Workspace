@@ -4,6 +4,7 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { misfits, shown } from "../tools/fit.ts";
 import { aboutMatrix } from "./matrix.ts";
 import { runInJail, type BrowserSetup, type Job } from "./jail.ts";
 
@@ -99,7 +100,15 @@ export function defaultTarget(workspace: string, written: string[] = []): Job | 
 export async function checkPage(setup: BrowserSetup, workspace: string, job: Job, signal?: AbortSignal): Promise<PageCheck> {
   const { result, said } = await runInJail(setup, workspace, job, signal);
   if (!result) return { verdict: "unknown", faults: [], report: `Couldn't tell: the check itself didn't work (${said}).` };
-  return judge(result as Raw, job);
+  const check = judge(result as Raw, job);
+  if (check.verdict !== "no") return check;
+  // What reading the files shows belongs to it: a page where nothing happens doesn't say why.
+  const found = await misfits(workspace).catch(() => []);
+  if (!found.length) return check;
+  const lines = check.report.split("\n");
+  const at = lines.findIndex((l, i) => i > 0 && !l.startsWith("- "));
+  lines.splice(at === -1 ? lines.length : at, 0, "And from reading the files, which is probably why:", shown(found));
+  return { ...check, report: lines.join("\n").slice(0, 6000) };
 }
 
 const KIND: Record<string, string> = {

@@ -19,6 +19,10 @@ interface Job {
   started: number;
 }
 
+/** pkill -f looks at whole command lines: the one it is written in fits its own pattern. */
+export const endedItself = (command: string, exit: number | string | null | undefined) =>
+  (exit === "SIGTERM" || exit === 143) && /\bpkill\b[^;|&]*\s-\w*f/.test(command) ? " (its own pkill -f also matched the shell this command runs in, and stopped it: nothing after the pkill was run)" : "";
+
 export class BackgroundJobs {
   private jobs = new Map<string, Job>();
   private next = 1;
@@ -71,7 +75,7 @@ export class BackgroundJobs {
     const fresh = job.output.slice(job.readUpTo);
     job.readUpTo = job.output.length;
     const secs = Math.round((Date.now() - job.started) / 1000);
-    const status = job.exit === undefined ? `still running (${secs}s)` : `finished with exit code ${job.exit}`;
+    const status = job.exit === undefined ? `still running (${secs}s)` : `finished with exit code ${job.exit}${endedItself(job.command, job.exit)}`;
     const clip = fresh.length > 30_000 ? `[... ${fresh.length - 30_000} characters skipped ...]\n${fresh.slice(-30_000)}` : fresh;
     return `[${id}: ${status}]\n${clip.trimEnd() || "(no new output)"}`;
   }

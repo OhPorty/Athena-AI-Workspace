@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createRequire } from "node:module";
+import { endedItself } from "./background.ts";
 import path from "node:path";
 import { classifyCommand } from "../permissions/commands.ts";
 import { writableRoots } from "./access.ts";
@@ -167,7 +168,7 @@ export const bashTool: Tool = {
         if (timedOut) resolve(fail(`${body}\n[Timed out after ${timeout / 1000}s and was stopped.]`));
         else if (ctx.signal?.aborted) resolve(fail(`${body}\n[Stopped by the person.]`));
         else if (code === 0) resolve(ok(body));
-        else resolve(fail(`${body}\n[Exit code ${code ?? sig}]`));
+        else resolve(fail(`${body}\n[Exit code ${code ?? sig}${endedItself(String(args.command ?? ""), code ?? sig)}]`));
       });
       child.on("error", (err) => {
         clearInterval(looking);

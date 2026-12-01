@@ -2,6 +2,7 @@
 // changed. Models also change files with sed, scripts or generators, and what
 // holds for an edit has to hold for those: by the files, not by the tool.
 
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
@@ -15,6 +16,8 @@ type Files = Map<string, string>;
 export interface Changes {
   changed: string[];
   deleted: string[];
+  /** Written again with what was in them already. */
+  same: string[];
 }
 
 async function look(root: string): Promise<Files | undefined> {
@@ -42,6 +45,8 @@ async function look(root: string): Promise<Files | undefined> {
 export class FileWatch {
   private files?: Files;
   private off = false;
+  /** What changed files held, to tell a change from the same thing written again. */
+  private held = new Map<string, string>();
 
   constructor(private root: string) {}
 
@@ -55,15 +60,23 @@ export class FileWatch {
   /** What changed since the last time (absolute paths, newest first), and from here on it counts as seen. */
   async changes(): Promise<Changes> {
     const before = this.files;
-    if (!before) return { changed: [], deleted: [] };
+    if (!before) return { changed: [], deleted: [], same: [] };
     const now = await look(this.root);
     if (!now) {
       this.off = true;
       this.files = undefined;
-      return { changed: [], deleted: [] };
+      return { changed: [], deleted: [], same: [] };
     }
     this.files = now;
     const changed = [...now].filter(([p, v]) => before.get(p) !== v).sort((a, b) => parseFloat(b[1]) - parseFloat(a[1]));
-    return { changed: changed.map(([p]) => p), deleted: [...before.keys()].filter((p) => !now.has(p)) };
+    const out: Changes = { changed: [], deleted: [...before.keys()].filter((p) => !now.has(p)), same: [] };
+    for (const p of out.deleted) this.held.delete(p);
+    for (const [p] of changed) {
+      const text = await fs.readFile(p).catch(() => undefined);
+      const hash = text && createHash("sha256").update(text).digest("hex");
+      (hash && this.held.get(p) === hash ? out.same : out.changed).push(p);
+      if (hash) this.held.set(p, hash);
+    }
+    return out;
   }
 }

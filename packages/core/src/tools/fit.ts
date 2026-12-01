@@ -9,7 +9,7 @@
 
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { parseModule, type AnyNode, usesModules } from "./js.ts";
+import { inlineError, parseModule, type AnyNode, usesModules } from "./js.ts";
 import { undeclared } from "./names.ts";
 import { calledWith, needs, startsSomething, type Call, type Needs } from "./calls.ts";
 
@@ -68,6 +68,8 @@ interface Page {
   ids: Set<string>;
   /** Its markup has handlers of its own (onclick=...). */
   handlers: boolean;
+  /** Why a script written in it doesn't parse. */
+  broken?: string;
 }
 
 interface Project {
@@ -164,6 +166,7 @@ export async function misfits(root: string, only?: string): Promise<string[]> {
   }
 
   for (const [pageFile, page] of project.pages) {
+    if (page.broken && !only) found.push(`A script in ${rel(pageFile)} doesn't parse (${page.broken}), so none of it runs.`);
     for (const s of page.scripts) {
       if (s.module) continue;
       const target = s.src ? resolveImport(project, pageFile, /^[./]/.test(s.src) ? s.src : `./${s.src}`) : undefined;
@@ -323,6 +326,7 @@ function readPage(html: string): Page {
     return "";
   });
   for (const m of markup.matchAll(/\sid\s*=\s*["']?([\w:.-]+)/gi)) page.ids.add(m[1]!);
+  page.broken = inlineError(html) || undefined;
   page.handlers = /\son[a-z]+\s*=|javascript:/i.test(markup);
   return page;
 }

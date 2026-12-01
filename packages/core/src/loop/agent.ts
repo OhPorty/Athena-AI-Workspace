@@ -199,6 +199,9 @@ const OWN_CHECKS = new Set(["write", "edit", "rename"]);
 
 
 
+/** As often as this, the same calls with the same results in a row are no second look any more. */
+const SAME_ROUNDS = 3;
+
 /** Ends what is kept of a thought that went in circles. */
 const STOPPED_THOUGHT = "\n[…the same thought repeated; stopped]";
 
@@ -459,6 +462,8 @@ export class Agent {
     const pageFaults = new Set<string>();
     let textPlanAsked = false;
     let repeatsInARow = 0;
+    let lastRound = "";
+    let sameRounds = 0;
     try {
       yield* this.runPageFirst(st, signal);
       while (true) {
@@ -707,22 +712,36 @@ export class Agent {
           return yield { type: "turn_end", reason: "done" };
         }
 
+        const results: string[] = [];
         for (const call of calls) {
           if (signal?.aborted) {
             this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: "Stopped by the person before this ran.", isError: true });
             continue;
           }
+          // A run that has finished is told, also when this call makes it a thing of the past.
+          const early = st.pageRun?.finished ? st.pageRun : undefined;
           const made = yield* this.execute(call, ctx, turnMode, st);
-          const news = await this.pageNews(st);
+          const news = early && st.pageRun !== early && call.name !== "run_page" ? await this.pageNews(st, early) : await this.pageNews(st);
           const about = news.text;
           // First: at the end of a long result it isn't taken in.
           const result = about ? { ...made, content: `${about}\n\n${made.content}` } : made;
           const images = news.images ?? (made.pageCheck && this.screen(made.pageCheck, st));
           this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError, ...(images ? { images } : {}) });
+          results.push(made.content);
           if (call.name === "propose_plan" && !result.isError && turnMode === "plan") {
             turnMode = baseMode === "plan" ? "ask" : baseMode;
             yield { type: "mode", mode: turnMode, reason: "plan approved" };
           }
+        }
+        // The very same round over and over: seeing it many times is what makes a model do it again. One of them stays
+        // in what it sees, with how often it was made and what is really the case now.
+        const round_ = JSON.stringify([calls.map((c) => [c.name, c.args]), results.map((r) => r.replace(/\d+/g, "#"))]);
+        sameRounds = round_ === lastRound ? sameRounds + 1 : 1;
+        lastRound = round_;
+        if (sameRounds >= SAME_ROUNDS) {
+          const page = await this.pageNow(st, signal);
+          this.memory.foldRound(sameRounds, `[This exact call has been made ${sameRounds} times in a row now, each time with this result; only the last one is kept here. It changes nothing any more, so whatever is still wrong has another cause.]${page}`);
+          yield { type: "notice", text: `Athena made the same call ${sameRounds} times in a row with the same result, so it was told, with how things are now.` };
         }
       }
     } catch (err) {
@@ -817,21 +836,22 @@ export class Agent {
   }
 
   /** For the next result: how the page runs since the last change, when that is news. */
-  private async pageNews(st: TurnState): Promise<{ text: string; images?: ImagePart[] }> {
-    const run = st.pageRun;
+  private async pageNews(st: TurnState, past?: PageRun): Promise<{ text: string; images?: ImagePart[] }> {
+    const run = past ?? st.pageRun;
     if (!run?.finished) return { text: "" };
     const c = run.check;
-    st.pageRun = undefined;
+    const when = past ? "as they were before this call" : "as they are now";
+    if (!past) st.pageRun = undefined;
     if (!c || c.verdict === "unknown") return { text: "" };
-    if (c.verdict === "yes") {
+    if (c.verdict === "yes" && !past) {
       st.plan.record("run");
       st.pageRan = true;
     }
     const vain = await this.pageHeard(c);
-    if (st.pageSaid === pageGist(c) && !looksDifferent(c)) return { text: c.verdict === "no" ? "[The page was run again with the files as they are now: the same faults as before, and the picture is about the same.]" : "" };
+    if (st.pageSaid === pageGist(c) && !looksDifferent(c)) return { text: c.verdict === "no" ? `[The page was run again with the files ${when}: the same faults as before, and the picture is about the same.]` : "" };
     st.pageSaid = pageGist(c);
     const images = this.screen(c, st);
-    return { text: `[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}${images ? "\n[The picture with this result is what the page looks like now.]" : ""}`, images };
+    return { text: `[The page was run with the files ${when}. ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}${images ? "\n[The picture with this result is what the page looked like.]" : ""}`, images };
   }
 
   /**
@@ -875,6 +895,9 @@ export class Agent {
     let filesChanged = false;
     if (changes && st.watch) {
       const diff = await st.watch.changes();
+      if (!OWN_CHECKS.has(call.name) && diff.same.length && !diff.changed.length && !diff.deleted.length) {
+        raw = { ...raw, content: `${raw.content}\n\n[This wrote ${diff.same.slice(0, 8).map((p) => path.relative(this.opts.cwd, p)).join(", ")} again with the same content as before, so nothing changed.]` };
+      }
       if (!OWN_CHECKS.has(call.name) && (diff.changed.length || diff.deleted.length)) {
         filesChanged = true;
         this.noteChanges(diff, st);

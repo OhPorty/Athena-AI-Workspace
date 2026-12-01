@@ -79,6 +79,8 @@ export class ConversationMemory implements RecallSource {
   private systemPrompt: string;
   /** Real tokens per estimated one (see calibrate). */
   private scale = 1;
+  /** Left out of what the model sees: rounds it made again and again (see foldRound). */
+  private folded = new Set<number>();
   private outline?: (paths: string[], maxChars: number) => string;
   /**
    * What the files of this turn offer, written when results were last cleared. It comes with the last cleared result
@@ -173,6 +175,28 @@ export class ConversationMemory implements RecallSource {
     last.message = { ...m, toolCalls: [call] };
     if (this.opts.store && this.opts.sessionId) this.opts.store.setToolCalls(this.opts.sessionId, last.seq, [call]);
     this.add({ role: "tool", toolCallId: call.id, toolName: REMINDER, content: text, ...(images ? { images } : {}) });
+  }
+
+  /**
+   * The last rounds were the same (calls and results): the model sees only the last of them, with a note on its
+   * result. (The record keeps all.)
+   */
+  foldRound(times: number, note: string) {
+    const turn = this.entries.filter((e) => e.turn === this.turn && !this.folded.has(e.seq));
+    const starts = turn.flatMap((e, i) => (e.message.role === "assistant" && e.message.toolCalls?.length ? [i] : []));
+    const last = starts.at(-1);
+    if (last === undefined) return;
+    const from = starts.at(-Math.min(times, starts.length))!;
+    const same = (i: number) => JSON.stringify((turn[i]!.message as { toolCalls?: ToolCall[] }).toolCalls?.map((c) => [c.name, c.args]));
+    for (let k = 0; k < starts.length - 1; k++) {
+      const i = starts[k]!;
+      if (i < from || same(i) !== same(last)) continue;
+      for (let j = i; j < starts[k + 1]!; j++) this.folded.add(turn[j]!.seq);
+    }
+    const e = turn.at(-1)!;
+    if (e.message.role !== "tool") return;
+    const text = e.message.content.replace(/\n\n\[This exact call has been made [\s\S]*$/, "");
+    e.message = { ...e.message, content: `${text}\n\n${note}` };
   }
 
   /** This turn's thoughts that end like this aren't given back to the model any more. (The record keeps them.) */
@@ -408,7 +432,7 @@ export class ConversationMemory implements RecallSource {
     }
 
     // Current turn, with stubs for compacted tool output.
-    const current = this.entries.filter((e) => e.turn === this.turn);
+    const current = this.entries.filter((e) => e.turn === this.turn && !this.folded.has(e.seq));
     const compactedCalls = new Set(current.filter((e) => e.compacted && e.message.role === "tool").map((e) => (e.message as { toolCallId: string }).toolCallId));
     /** Calls whose long arguments are left out: where the whole call is. */
     const callAt = new Map<string, number>();
