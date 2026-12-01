@@ -17,13 +17,13 @@ const dir = () => fs.mkdtemp(path.join(os.tmpdir(), "athena-rounds-"));
 const use = (name: string, args: object, id: string): StreamEvent[] => [{ type: "thinking", text: `Let me do it ${id}.` }, { type: "tool_call", call: { id, name, args: args as Record<string, unknown> } }, { type: "done", stopReason: "tool_calls" }];
 const say = (t: string): StreamEvent[] => [{ type: "text", text: t }, { type: "done", stopReason: "end" }];
 
-async function run(rounds: StreamEvent[][], opts: { runPage?: () => Promise<PageCheck>; files?: Record<string, string> } = {}) {
+async function run(rounds: StreamEvent[][], opts: { runPage?: () => Promise<PageCheck>; wait?: (round: number) => number } = {}) {
   const cwd = await dir();
-  for (const [f, t] of Object.entries(opts.files ?? {})) await fs.writeFile(path.join(cwd, f), t);
   const sent: { role: string; content: string }[][] = [];
   const provider: Provider = {
     id: "s",
     async *chat(req) {
+      await new Promise((res) => setTimeout(res, opts.wait?.(sent.length) ?? 0));
       sent.push(structuredClone(req.messages) as { role: string; content: string }[]);
       yield* rounds.shift() ?? say("Done.");
     },
@@ -54,8 +54,9 @@ describe("the same round again and again", () => {
     expect(calls).toEqual(r.sent[4]!.filter((m) => m.role === "tool").map((m) => (m as unknown as { toolCallId: string }).toolCallId));
   });
   it("numbers that go up don't make it another one; another command, or another result, does", async () => {
-    const tick = (id: string) => use("bash", { command: "echo $(( $(cat n 2>/dev/null || echo 0) + 1 )) | tee n" }, id);
+    const tick = (id: string) => use("bash", { command: "n=$(cat n 2>/dev/null || echo 0); echo $((n + 1)) > n; cat n" }, id);
     const up = await run([tick("1"), tick("2"), tick("3"), say("ok")]);
+    expect(up.all.filter((m) => m.role === "tool").map((m) => m.content.trim()[0])).toEqual(["1", "2", "3"]);
     expect(up.sent[3]!.at(-1)!.content).toContain("made 3 times");
     const other = await run([use("bash", { command: "echo a" }, "1"), use("bash", { command: "echo b" }, "2"), use("bash", { command: "echo a" }, "3"), say("ok")]);
     expect(JSON.stringify(other.sent)).not.toContain("times in a row");
@@ -65,17 +66,17 @@ describe("the same round again and again", () => {
 describe("a run of the page that a change overtakes", () => {
   it("is still told, as what was before it", async () => {
     let n = 0;
-    const r = await run([use("write", { path: "a.js", content: "export const a = 1;\n" }, "1"), use("bash", { command: "sleep 0.3; echo hm" }, "2"), use("write", { path: "a.js", content: "export const a = 2;\n" }, "3"), say("x"), say("y")], {
+    // The run of the first change ends while the model thinks; its next call is another change.
+    const r = await run([use("write", { path: "a.js", content: "export const a = 1;\n" }, "1"), use("edit", { path: "a.js", old_text: "a = 1", new_text: "a = 2" }, "2"), say("x"), say("y")], {
+      wait: (round) => (round === 1 ? 400 : 0),
       runPage: async () => {
         const i = ++n;
-        await new Promise((res) => setTimeout(res, i === 2 ? 250 : 20));
-        return { verdict: "no", faults: [{ kind: "error", text: `fault ${"abc"[i % 3]}` }], report: `run ${i}` } as PageCheck;
+        await new Promise((res) => setTimeout(res, 60));
+        return { verdict: "no", faults: [{ kind: "error", text: `fault ${"abcdef"[i]}` }], report: `run ${i}` } as PageCheck;
       },
     });
     const results = r.all.filter((m) => m.role === "tool").map((m) => m.content);
-    expect(results.join("\n")).toMatch(/with the files as they (are now|were before this call)\. run 2/);
-    const quick = await run([use("write", { path: "a.js", content: "export const a = 1;\n" }, "1"), [{ type: "thinking", text: "hm" }, ...use("write", { path: "a.js", content: "export const a = 2;\n" }, "2")], say("x"), say("y")], { runPage: async () => ({ verdict: "no", faults: [{ kind: "error", text: "f" + (++n % 2 ? "a" : "b") }], report: `run ${n}` }) as PageCheck });
-    expect(quick.all.filter((m) => m.role === "tool").length).toBeGreaterThan(1);
+    expect(results[2]).toMatch(/^\[The page was run with the files as they were before this call\. run 2\]\n\nEdited a\.js/);
   });
 });
 

@@ -851,7 +851,7 @@ export class Agent {
     if (st.pageSaid === pageGist(c) && !looksDifferent(c)) return { text: c.verdict === "no" ? `[The page was run again with the files ${when}: the same faults as before, and the picture is about the same.]` : "" };
     st.pageSaid = pageGist(c);
     const images = this.screen(c, st);
-    return { text: `[The page was run with the files ${when}. ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}${images ? "\n[The picture with this result is what the page looked like.]" : ""}`, images };
+    return { text: `[The page was run with the files ${when}. ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}${images ? `\n[The picture with this result is what the page ${past ? "looked like then" : "looks like now"}.]` : ""}`, images };
   }
 
   /**

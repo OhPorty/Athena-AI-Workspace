@@ -22,7 +22,7 @@ describe("watching a project's files", () => {
     await fs.mkdir(path.join(dir, "node_modules"));
     for (const f of ["js/a.js", "b.py", "gone.ts"]) await fs.writeFile(path.join(dir, f), "1");
     const w = new FileWatch(dir);
-    expect(await w.changes()).toEqual({ changed: [], deleted: [] }); // not started
+    expect(await w.changes()).toEqual({ changed: [], deleted: [], same: [] }); // not started
     await w.start();
     await sleep(15);
     await fs.writeFile(path.join(dir, "js/a.js"), "22");
@@ -32,7 +32,7 @@ describe("watching a project's files", () => {
     const c = await w.changes();
     expect(c.changed.map((p) => path.relative(dir, p)).sort()).toEqual(["js/a.js", "new.html"]);
     expect(c.deleted.map((p) => path.relative(dir, p))).toEqual(["gone.ts"]);
-    expect(await w.changes()).toEqual({ changed: [], deleted: [] });
+    expect(await w.changes()).toEqual({ changed: [], deleted: [], same: [] });
   });
 });
 
