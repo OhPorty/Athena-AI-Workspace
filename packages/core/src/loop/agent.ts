@@ -3,6 +3,7 @@
 // There is deliberately no cap on rounds or tool calls (a turn ends when the
 // model is done, or when the person stops it).
 
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { SessionMonitor } from "../adapt/monitor.ts";
 import { THRESHOLDS, type ModelProfile } from "../adapt/profile.ts";
@@ -124,6 +125,8 @@ export interface AgentOptions {
   runPage?: (written: string[], signal?: AbortSignal) => Promise<PageCheck | undefined>;
   /** The project's own page, if it has one: run when a turn starts, so the model begins with what really happens. */
   pageTarget?: () => Job | undefined;
+  /** The model sees images, and its provider takes them in tool results. */
+  seesResults?: () => boolean;
   /** Show .html files the model writes in the workspace as pages at the end of the turn. Default true; off for folders on another computer. */
   showWrittenPages?: boolean;
 }
@@ -140,6 +143,9 @@ interface TurnState {
   pageRan: boolean;
   /** A run of the page in the background, after a change. */
   pageRun?: PageRun;
+  /** The picture the model was shown last, and whether it has seen one since the last change. */
+  screenSeen?: string;
+  looked?: boolean;
   /** What the model was last told about the page. */
   pageSaid?: string;
   madePage: boolean;
@@ -365,8 +371,8 @@ export class Agent {
   }
 
   /** A word to the model in the middle of its turn. (Models that write their calls as text get it as a message.) */
-  private remind(text: string) {
-    this.memory.remind(text, !!this.opts.provider.returnsThinking && !this.profile.textTools);
+  private remind(text: string, images?: ImagePart[]) {
+    this.memory.remind(text, !!this.opts.provider.returnsThinking && !this.profile.textTools, images);
   }
 
   /** Something the model should know at the start of the next turn (e.g. the person undid its changes). */
@@ -639,6 +645,18 @@ export class Agent {
               continue;
             }
           }
+          // Working isn't looking right: a model that sees looks at what it made, once for each state of it.
+          if (st.scripts && this.opts.runPage && this.opts.seesResults?.() && !st.looked) {
+            const c = await this.opts.runPage(st.htmlWritten, signal).catch(() => undefined);
+            if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
+            st.looked = true;
+            const images = c && this.screen(c, st);
+            if (images) {
+              this.remind("[Before you finish: the picture is what the page looks like now, after a click and a few steps. Compare it with what the person asked for and said is wrong. If it doesn't look like that, go on; if it does, finish your answer.]", images);
+              yield { type: "notice", text: "Athena was shown what the page looks like before finishing." };
+              continue;
+            }
+          }
           // All but the largest models: changed files that nothing has run since get one reminder (done means seen working).
           if (this.profile.tier !== "large" && plan.changedSinceRun.length && !remindedUnchecked) {
             remindedUnchecked = true;
@@ -695,10 +713,12 @@ export class Agent {
             continue;
           }
           const made = yield* this.execute(call, ctx, turnMode, st);
-          const about = await this.pageNews(st);
+          const news = await this.pageNews(st);
+          const about = news.text;
           // First: at the end of a long result it isn't taken in.
           const result = about ? { ...made, content: `${about}\n\n${made.content}` } : made;
-          this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
+          const images = news.images ?? (made.pageCheck && this.screen(made.pageCheck, st));
+          this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError, ...(images ? { images } : {}) });
           if (call.name === "propose_plan" && !result.isError && turnMode === "plan") {
             turnMode = baseMode === "plan" ? "ask" : baseMode;
             yield { type: "mode", mode: turnMode, reason: "plan approved" };
@@ -732,9 +752,20 @@ export class Agent {
     if (!c || c.verdict === "unknown" || signal?.aborted) return;
     st.pageRun = undefined;
     st.pageSaid = pageGist(c);
+    const images = this.screen(c, st);
     const vain = await this.pageHeard(c); // (what a person fixed by hand in between, say)
     this.memory.add({ role: "assistant", content: "", toolCalls: [call] });
-    this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: vain ? `${content}\n${vain}` : content, isError: c.verdict === "no" });
+    this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: vain ? `${content}\n${vain}` : content, isError: c.verdict === "no", ...(images ? { images } : {}) });
+  }
+
+  /** What the page looks like, for a model that sees; not the same picture twice. */
+  private screen(c: PageCheck, st: TurnState): ImagePart[] | undefined {
+    if (!c.screen || this.profile.textTools || !this.opts.seesResults?.()) return undefined;
+    const key = createHash("sha256").update(c.screen).digest("hex");
+    if (st.screenSeen === key) return undefined;
+    st.screenSeen = key;
+    st.looked = true;
+    return [{ mediaType: "image/jpeg", data: c.screen, name: "what the page looks like" }];
   }
 
   /** The model hears of a run: the next is compared with it. Gives the changes that were tried in vain, when their fault is gone. */
@@ -786,20 +817,21 @@ export class Agent {
   }
 
   /** For the next result: how the page runs since the last change, when that is news. */
-  private async pageNews(st: TurnState): Promise<string> {
+  private async pageNews(st: TurnState): Promise<{ text: string; images?: ImagePart[] }> {
     const run = st.pageRun;
-    if (!run?.finished) return "";
+    if (!run?.finished) return { text: "" };
     const c = run.check;
     st.pageRun = undefined;
-    if (!c || c.verdict === "unknown") return "";
+    if (!c || c.verdict === "unknown") return { text: "" };
     if (c.verdict === "yes") {
       st.plan.record("run");
       st.pageRan = true;
     }
     const vain = await this.pageHeard(c);
-    if (st.pageSaid === pageGist(c) && !looksDifferent(c)) return c.verdict === "no" ? "[The page was run again with the files as they are now: the same faults as before, and the picture is about the same.]" : "";
+    if (st.pageSaid === pageGist(c) && !looksDifferent(c)) return { text: c.verdict === "no" ? "[The page was run again with the files as they are now: the same faults as before, and the picture is about the same.]" : "" };
     st.pageSaid = pageGist(c);
-    return `[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}`;
+    const images = this.screen(c, st);
+    return { text: `[The page was run with the files as they are now. ${c.report.slice(0, 2500)}]${vain ? `\n${vain}` : ""}${images ? "\n[The picture with this result is what the page looks like now.]" : ""}`, images };
   }
 
   /**
@@ -878,6 +910,7 @@ export class Agent {
 
     // Track work for the plan's done-means-checked rule.
     const plan = st.plan;
+    if (!raw.isError && (CHANGE_TOOLS.has(call.name) || filesChanged)) st.looked = false;
     if (!raw.isError && (CHANGE_TOOLS.has(call.name) || changes)) st.pageRan = false;
     if (call.name === "run_page") {
       st.pageRan = true;
@@ -901,6 +934,7 @@ export class Agent {
     if (!diff.changed.length && !diff.deleted.length) return;
     st.changedSomething = true;
     st.pageRan = false;
+    st.looked = false;
     st.pageRun?.stop();
     st.pageRun = undefined;
     const rel = (p: string) => path.relative(this.opts.cwd, p).split(path.sep).join("/");

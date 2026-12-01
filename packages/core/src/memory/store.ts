@@ -429,7 +429,7 @@ function toMessage(r: Record<string, any>): Message {
         ...(r.thinking ? { thinking: r.thinking } : {}),
       };
     case "tool":
-      return { role: "tool", toolCallId: r.tool_call_id, toolName: r.tool_name, content: r.content, ...(r.is_error ? { isError: true } : {}) };
+      return { role: "tool", toolCallId: r.tool_call_id, toolName: r.tool_name, content: r.content, ...(r.is_error ? { isError: true } : {}), ...(r.images ? { images: JSON.parse(r.images) as ImagePart[] } : {}) };
     case "user":
       return { role: "user", content: r.content, ...(r.images ? { images: JSON.parse(r.images) as ImagePart[] } : {}) };
     default:

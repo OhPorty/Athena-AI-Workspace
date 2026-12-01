@@ -378,6 +378,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
           return job && pageRuns.run(runIn, opts.cwd, job, signal, true);
         }
       : undefined,
+    seesResults: () => !!current.info.supportsVision && !!current.provider.seesToolImages,
     pageTarget: runIn ? () => defaultTarget(opts.cwd) : undefined,
     // Pages are shown from this computer's disk; a folder on another computer has none here.
     showWrittenPages: !remote,

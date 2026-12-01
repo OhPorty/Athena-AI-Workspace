@@ -11,6 +11,7 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { parseModule, type AnyNode, usesModules } from "./js.ts";
 import { undeclared } from "./names.ts";
+import { calledWith, needs, startsSomething, type Call, type Needs } from "./calls.ts";
 
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", "coverage", "vendor", ".next", ".cache"]);
 const MAX_FILES = 400;
@@ -51,6 +52,13 @@ interface Script {
   unread?: boolean;
   /** Names it uses that nothing defines there, and the line of the first use. */
   undefinedNames: Map<string, number>;
+  /** Calls of plain names and of name.member, and what its exported functions can't do without. */
+  calls: Call[];
+  needs: Map<string, Needs>;
+  /** Loading it does something. */
+  starts: boolean;
+  /** Functions and classes at its top. */
+  defines: string[];
   /** Why it doesn't parse as the module it is: then nothing else is known about it. */
   broken?: string;
 }
@@ -58,6 +66,8 @@ interface Script {
 interface Page {
   scripts: { src?: string; code?: Script; module: boolean }[];
   ids: Set<string>;
+  /** Its markup has handlers of its own (onclick=...). */
+  handlers: boolean;
 }
 
 interface Project {
@@ -127,6 +137,29 @@ export async function misfits(root: string, only?: string): Promise<string[]> {
       if (!known) continue;
       const missing = [...members].filter((m) => !known.has(m) && !project.assigned.has(m) && !BUILTIN.has(m));
       if (missing.length) found.push(`${rel(file)} uses ${missing.map((m) => `${name}.${m}`).join(", ")}, but ${called ? `${imp.name}() in ${rel(target)} returns` : `${imp.name} in ${rel(target)} has`}: ${list(known)}.`);
+    }
+  }
+
+  for (const [file, script] of [...project.scripts, ...inline(project)]) {
+    for (const call of script.calls) {
+      if (script.unsure.has(call.on ?? call.name)) continue;
+      const imp = script.imports.find((i) => i.local === (call.on ?? call.name) && (call.on ? i.name === "*" : i.name !== "*"));
+      const target = imp && resolveImport(project, file, imp.from);
+      const need = target ? project.scripts.get(target)?.needs.get(call.on ? call.name : imp.name) : undefined;
+      if (!target || !need || !involved(file, target)) continue;
+      const missing = need.params.filter((p, i) => i >= call.args && need.needed[i]);
+      if (missing.length) found.push(`${rel(file)} line ${call.line} calls ${call.on ? `${call.on}.` : ""}${call.name} with ${call.args} value${call.args === 1 ? "" : "s"}, but ${rel(target)} has ${call.on ? call.name : imp.name}(${need.params.join(", ")}) and uses ${missing.join(", ")} without checking whether ${missing.length > 1 ? "they were" : "it was"} given.`);
+    }
+  }
+
+  if (!only) {
+    for (const [pageFile, page] of project.pages) {
+      if (page.handlers || !page.scripts.length) continue;
+      const reach = reachable(project, pageFile, page);
+      const all = page.scripts.every((s) => s.code || (s.src && resolveImport(project, pageFile, /^[./]/.test(s.src) ? s.src : `./${s.src}`)));
+      const known = all && reach.length > 0 && reach.every(([f, s]) => !s.unread && s.imports.every((i) => resolveImport(project, f, i.from)) && !s.reexports.length);
+      const entry = reach.find(([, s]) => s.defines.length);
+      if (known && entry && reach.every(([, s]) => !s.starts)) found.push(`Nothing happens when ${rel(pageFile)} is opened: ${rel(entry[0])} only defines ${entry[1].defines.slice(0, 5).join(", ")}, and no script it loads calls anything.`);
     }
   }
 
@@ -279,7 +312,7 @@ function reachable(project: Project, file: string, page: Page): [string, Script]
 // ---- reading files ----
 
 function readPage(html: string): Page {
-  const page: Page = { scripts: [], ids: new Set() };
+  const page: Page = { scripts: [], ids: new Set(), handlers: false };
   const body = html.replace(/<!--[\s\S]*?-->/g, "");
   const markup = body.replace(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi, (_, attrs: string, code: string) => {
     const src = attrs.match(/\bsrc\s*=\s*["']?([^"'\s>]+)/i)?.[1];
@@ -290,11 +323,12 @@ function readPage(html: string): Page {
     return "";
   });
   for (const m of markup.matchAll(/\sid\s*=\s*["']?([\w:.-]+)/gi)) page.ids.add(m[1]!);
+  page.handlers = /\son[a-z]+\s*=|javascript:/i.test(markup);
   return page;
 }
 
 function readScript(code: string): Script {
-  const s: Script = { imports: [], reexports: [], returns: new Map(), holds: new Map(), made: new Map(), reads: new Map(), unsure: new Set(), ids: new Set(), esm: false, undefinedNames: new Map(), top: new Set() };
+  const s: Script = { imports: [], reexports: [], returns: new Map(), holds: new Map(), made: new Map(), reads: new Map(), unsure: new Set(), ids: new Set(), esm: false, undefinedNames: new Map(), top: new Set(), calls: [], needs: new Map(), starts: true, defines: [] };
   const { program, error } = parseModule(code);
   if (!program) {
     s.unread = true;
@@ -318,6 +352,13 @@ function readScript(code: string): Script {
     return [];
   };
   const body = program.body as AnyNode[];
+  s.starts = startsSomething(program);
+  s.calls = calledWith(program, code);
+  const required = needs(program);
+  for (const n of body) {
+    const d = n.type === "ExportNamedDeclaration" || n.type === "ExportDefaultDeclaration" ? (n.declaration as AnyNode | null) : n;
+    if (d && /^(Function|Class)Declaration$/.test(d.type) && d.id) s.defines.push((d.id as AnyNode).name as string);
+  }
   for (const n of body) for (const name of declare(n)) s.top.add(name);
   visit(program, (n) => {
     if (n.type === "VariableDeclaration" && n.kind === "var") for (const name of declare(n)) s.top.add(name);
@@ -349,6 +390,8 @@ function readScript(code: string): Script {
       if (d.type === "Identifier") under.set(d.name as string, [...(under.get(d.name as string) ?? []), "default"]);
       else if (d.type === "FunctionDeclaration" || d.type === "FunctionExpression" || d.type === "ArrowFunctionExpression") s.returns.set("default", returnedMembers(d));
       else s.holds.set("default", objectMembers(d));
+      const r = d.id ? required.get((d.id as AnyNode).name as string) : undefined;
+      if (r) s.needs.set("default", r);
     } else if (n.type === "ExportAllDeclaration") {
       if (n.exported) exported.add(nameOf(n.exported as AnyNode));
       else s.reexports.push((n.source as AnyNode).value as string);
@@ -412,6 +455,8 @@ function readScript(code: string): Script {
       if (s.unsure.has(local)) continue;
       if (returns.has(local)) s.returns.set(name, returns.get(local));
       if (holds.has(local)) s.holds.set(name, holds.get(local));
+      const r = required.get(local);
+      if (r) s.needs.set(name, r);
     }
   }
   const esm = (s.esm = exported.size > 0 || s.reexports.length > 0 || s.imports.length > 0);

@@ -28,6 +28,8 @@ interface Moment {
   vertices?: number;
   gl: number;
   canvases: number;
+  /** Drawing contexts any script asked for. */
+  contexts?: number;
   picture?: Picture;
   text: string;
   controls?: string[];
@@ -45,6 +47,7 @@ export interface Landing {
 }
 
 interface Raw {
+  screen?: string;
   probe?: Landing[];
   faults: Fault[];
   notes: string[];
@@ -65,6 +68,8 @@ export interface PageCheck {
   report: string;
   start?: Moment;
   end?: Moment;
+  /** What it looked like at the end (a jpeg, base64). */
+  screen?: string;
   /** How much of the picture differs from the run it is compared with, in percent. */
   differs?: number;
   /** The model has heard of this run: the next one is compared with it. */
@@ -98,13 +103,14 @@ export async function checkPage(setup: BrowserSetup, workspace: string, job: Job
 }
 
 const KIND: Record<string, string> = {
-  error: "Error", console: "Console error", shader: "Shader", webgl: "WebGL", request: "File", server: "Server", load: "Loading", stuck: "Stuck", stopped: "Stuck", blank: "Picture",
+  error: "Error", console: "Console error", shader: "Shader", webgl: "WebGL", request: "File", server: "Server", load: "Loading", stuck: "Stuck", stopped: "Stuck", blank: "Picture", control: "Buttons",
 };
 
 export function judge(raw: Raw, job: Job): PageCheck {
   const faults = [...raw.faults];
   const s = raw.start;
   const e = raw.end ?? s;
+  if (e?.canvases && e.contexts === 0) faults.push({ kind: "blank", text: "The page has a canvas, but no script ever asked for its drawing context, so nothing is drawn on it." });
   if (s && e && s.canvases) {
     const gl = e.gl > 0;
     if (gl && e.draws === 0) faults.push({ kind: "blank", text: `It has a WebGL canvas but drew nothing: 0 draw calls in ${e.frames} frames.` });
@@ -143,7 +149,7 @@ export function judge(raw: Raw, job: Job): PageCheck {
   } else if (s) lines.push("It printed nothing to the console.");
   if (e && s && e !== s && s.canvases && !dead) lines.push(`At the end: ${e.frames} frames, ${e.draws} draw calls, ${pic(e.picture)}.`);
   for (const n of raw.notes) lines.push(`Note: ${n}`);
-  return { verdict, faults, report: lines.join("\n").slice(0, 5000), start: s, end: e };
+  return { verdict, faults, report: lines.join("\n").slice(0, 5000), start: s, end: e, ...(raw.screen ? { screen: raw.screen } : {}) };
 }
 
 /** What became of what was drawn, as numbers: a model can't see the picture, but it can read these. */

@@ -53,7 +53,7 @@ export type Message =
   | { role: "system"; content: string }
   | { role: "user"; content: string; images?: ImagePart[] }
   | { role: "assistant"; content: string; toolCalls?: ToolCall[]; thinking?: string }
-  | { role: "tool"; toolCallId: string; toolName: string; content: string; isError?: boolean };
+  | { role: "tool"; toolCallId: string; toolName: string; content: string; isError?: boolean; images?: ImagePart[] };
 
 /** How much a model thinks before answering. "default" (or undefined) leaves it to the model. */
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
@@ -117,6 +117,8 @@ export interface Provider {
   readonly id: string;
   /** Sends a model its own thinking from earlier in the turn (which a new user message would make its template drop). */
   readonly returnsThinking?: boolean;
+  /** Images in tool results reach the model. */
+  readonly seesToolImages?: boolean;
   chat(req: ChatRequest): AsyncIterable<StreamEvent>;
   listModels(): Promise<ModelInfo[]>;
   /** Facts about one model, when the engine can report them. */

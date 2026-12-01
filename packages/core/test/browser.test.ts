@@ -200,6 +200,21 @@ http.createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<
     expect((await check(GAME())).report).not.toContain("points");
   });
 
+  it("names a canvas nothing draws on, and buttons that do nothing", async () => {
+    const dead = await check({ "index.html": '<canvas></canvas><button>Go</button><button id="save">Save</button><button id="ok">OK</button><script>save.addEventListener("click", () => { /* later */ }); ok.onclick = () => { document.title = "x"; };</script>' });
+    expect(dead.verdict).toBe("no");
+    expect(dead.report).toContain("no script ever asked for its drawing context");
+    expect(dead.report).toContain("no script listens to them: Go");
+    expect(dead.report).toContain("their handlers are empty: Save");
+    expect(dead.faults.map((f) => f.text).join()).not.toMatch(/OK/);
+    // Listened to further out, sent with a form, switched off, or with a purpose of its own: nothing to say.
+    const fine = await check({ "index.html": '<div id="bar"><button>A</button></div><form action="/x"><button>Send</button></form><button disabled>Off</button><button popovertarget="p">Menu</button><div id="p" popover>x</div><canvas id="c"></canvas><script>bar.addEventListener("click", (e) => { document.title = e.target.textContent; }); c.getContext("2d");</script>' });
+    expect(fine.verdict, fine.report).toBe("yes");
+    const all = await check({ "index.html": "<button>A</button><script>document.addEventListener('click', (e) => console.log(e.target));</script>" });
+    expect(all.verdict, all.report).toBe("yes");
+    expect(Buffer.from(all.screen!, "base64").subarray(0, 2).toString("hex")).toBe("ffd8"); // and a picture of it
+  });
+
   it("knows the workspace by its real path too, and doesn't run an unchanged page again", async () => {
     const dir = await project({ "index.html": "<script></script>", "server.mjs": 'import http from "node:http";\nhttp.createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<p>served</p>"); }).listen(4568);' });
     const job = { page: "index.html", command: `cd ${dir} && node server.mjs` };
@@ -347,7 +362,7 @@ describe("the page is run when a turn starts and after changes", () => {
   const write = (id: string, content = `export const a = "${id}";\n`) => use("write", { path: `${id}.js`, content }, id);
   const wait = (id: string) => use("bash", { command: "sleep 0.2" }, id);
 
-  async function run(opts: { results: (PageCheck | "hang")[]; rounds: StreamEvent[][]; target?: boolean; tools?: typeof coreTools }) {
+  async function run(opts: { results: (PageCheck | "hang")[]; rounds: StreamEvent[][]; target?: boolean; tools?: typeof coreTools; sees?: boolean }) {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "athena-page-first-"));
     const sent: string[] = [];
     const provider: Provider = {
@@ -362,6 +377,7 @@ describe("the page is run when a turn starts and after changes", () => {
     let stopped = 0;
     const agent = new Agent({
       provider, model: "m", tools: opts.tools ?? [...coreTools, page], cwd, systemPrompt: "s", ask: async () => true, mode: "full-auto", profile: { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "" },
+      seesResults: () => !!opts.sees,
       pageTarget: () => (opts.target === false ? undefined : { page: "index.html" }),
       runPage: (_w, signal) => {
         ran++;
@@ -414,6 +430,35 @@ describe("the page is run when a turn starts and after changes", () => {
   it("the same faults with another picture is news", async () => {
     const r = await run({ results: [no("one"), { ...no("one"), report: "It looks another way", differs: 40 }], rounds: [write("a"), wait("w"), say("Done."), say("Done.")] });
     expect(r.results[2]).toContain("It looks another way");
+  });
+
+  describe("a model that sees", () => {
+    const pic = (c: PageCheck, screen: string) => ({ ...c, screen: Buffer.from(screen).toString("base64") });
+    const shots = (r: { sent: string[] }, n: number) => (r.sent[n]!.match(/"mediaType":"image\/jpeg"/g) ?? []).length;
+    it("is shown the page at the start and after a change, the same picture once", async () => {
+      const r = await run({ sees: true, results: [pic(yes, "one"), pic(no("x"), "two"), pic(no("x"), "two"), pic(no("x"), "two")], rounds: [write("a"), wait("w"), use("run_page", {}), say("Done."), say("Really.")] });
+      expect(shots(r, 0)).toBe(1);
+      expect(shots(r, 1)).toBe(1);
+      expect(shots(r, 2)).toBe(2);
+      expect(shots(r, 3)).toBe(2);
+      expect(r.results[2]).toContain("is what the page looks like now");
+    });
+    it("isn't shown the same picture twice, also when something else is wrong", async () => {
+      const r = await run({ sees: true, results: [pic(no("x"), "one"), pic(no("y"), "one"), pic(no("y"), "one")], rounds: [write("a"), wait("w"), say("It can't be."), say("Really.")] });
+      expect(r.results[2]).toContain("It doesn't work: y");
+      expect(shots(r, 2)).toBe(1);
+    });
+    it("looks at what it made before it finishes, once; one that doesn't see isn't asked to", async () => {
+      const go = (sees: boolean) => run({ sees, results: [pic(yes, "one"), pic(yes, "two"), pic(yes, "two")], rounds: [write("a"), say("Done."), say("It looks right.")] });
+      const r = await go(true);
+      expect(r.sent).toHaveLength(3);
+      expect(r.sent[2]).toContain("Compare it with what the person asked for");
+      expect(shots(r, 2)).toBe(2);
+      expect(r.end).toMatchObject({ reason: "done" });
+      const blind = await go(false);
+      expect(blind.sent).toHaveLength(2);
+      expect(blind.sent.join()).not.toContain("image/jpeg");
+    });
   });
 
   it("a run overtaken by another change is dropped, and none is made while the files don't fit together", async () => {

@@ -143,16 +143,17 @@ export class ConversationMemory implements RecallSource {
   /** Images of recent turns get their bytes; older ones turn into a note (they stay recallable). */
   private withImages(e: StoredMessage): Message {
     const m = e.message;
-    if (m.role !== "user" || !m.images?.length) return m;
+    if ((m.role !== "user" && m.role !== "tool") || !m.images?.length) return m;
     if (e.turn > this.turn - IMAGE_TURNS) {
       const images = m.images.map((im) => (im.data ? im : { ...im, data: im.ref ? this.opts.blobs?.base64(im.ref) : undefined })).filter((im) => im.data);
       return { ...m, images };
     }
     const names = m.images.map((im) => im.name ?? "image").join(", ");
-    return { role: "user", content: `${m.content}\n\n[${m.images.length === 1 ? "An image was" : `${m.images.length} images were`} attached here (${names}); not shown again to save space.]` };
+    return { ...m, images: undefined, content: `${m.content}\n\n[${m.images.length === 1 ? "An image was" : `${m.images.length} images were`} attached here (${names}); not shown again to save space.]` };
   }
 
-  add(message: Message) {
+  add(given: Message) {
+    const message = given.role === "tool" && given.images?.some((i) => i.data) ? { ...given, images: given.images.map((i) => this.keep(i)) } : given;
     const entry: StoredMessage = { seq: (this.entries.at(-1)?.seq ?? 0) + 1, turn: this.turn, message, compacted: false };
     this.entries.push(entry);
     if (this.opts.store && this.opts.sessionId) this.opts.store.addMessage(this.opts.sessionId, entry);
@@ -163,15 +164,15 @@ export class ConversationMemory implements RecallSource {
    * gets its thinking back, such a message looks like a new request, and its template drops all thinking before it:
    * there it comes as the result of a call on the model's own last message, which is plain tool use to any template.
    */
-  remind(text: string, asResult: boolean) {
+  remind(text: string, asResult: boolean, images?: ImagePart[]) {
     const last = this.entries.at(-1);
     const m = last?.message;
     const thought = this.entries.some((e) => e.turn === this.turn && e.message.role === "assistant" && e.message.thinking);
-    if (!asResult || !thought || !last || m?.role !== "assistant" || m.toolCalls?.length) return this.add({ role: "user", content: text });
+    if (!asResult || !thought || !last || m?.role !== "assistant" || m.toolCalls?.length) return this.add({ role: "user", content: text, ...(images ? { images: images.map((i) => this.keep(i)) } : {}) });
     const call: ToolCall = { id: `${REMINDER}-${last.seq}`, name: REMINDER, args: {} };
     last.message = { ...m, toolCalls: [call] };
     if (this.opts.store && this.opts.sessionId) this.opts.store.setToolCalls(this.opts.sessionId, last.seq, [call]);
-    this.add({ role: "tool", toolCallId: call.id, toolName: REMINDER, content: text });
+    this.add({ role: "tool", toolCallId: call.id, toolName: REMINDER, content: text, ...(images ? { images } : {}) });
   }
 
   /** This turn's thoughts that end like this aren't given back to the model any more. (The record keeps them.) */
@@ -361,7 +362,7 @@ export class ConversationMemory implements RecallSource {
       const made = calls.get(e.message.toolCallId);
       const args = made ? Object.values(made.call.args).filter(isLong).reduce((n: number, v) => n + estimateTokens(String(v)), 0) : 0;
       // (A shown result is clipped to its share; its call's thinking goes with it.)
-      const worth = Math.min(estimateTokens(e.message.content), Math.ceil(maxChars / CHARS_PER_TOKEN)) + args + (made?.thinking ?? 0) - estimateTokens(stub(e));
+      const worth = (e.message.images?.length ?? 0) * IMAGE_TOKENS + Math.min(estimateTokens(e.message.content), Math.ceil(maxChars / CHARS_PER_TOKEN)) + args + (made?.thinking ?? 0) - estimateTokens(stub(e));
       if (worth < WORTH_CLEARING) continue;
       victims.push(e);
       saved += worth;
@@ -421,7 +422,8 @@ export class ConversationMemory implements RecallSource {
       if (m.role === "tool") {
         const files = e.compacted && this.filesNow?.seq === e.seq ? `\nThe files of this turn as they are on disk now (read one to see all of it):\n${this.filesNow.text}` : "";
         const content = e.compacted ? stub(e, callAt.get(m.toolCallId)) + files : clip(m.content, maxChars, e.seq);
-        out.push({ ...m, content });
+        const { images, ...rest } = this.withImages(e) as typeof m;
+        out.push({ ...rest, content, ...(images?.length && !e.compacted ? { images } : {}) });
       } else if (m.role === "assistant" && m.toolCalls?.some((c) => compactedCalls.has(c.id))) {
         // The thinking behind calls whose results are gone goes with them.
         out.push({ role: "assistant", content: m.content, toolCalls: m.toolCalls.map((c) => (compactedCalls.has(c.id) ? shrinkArgs(c) : c)) });
@@ -521,7 +523,7 @@ function snippet(text: string, term: string): string {
 
 function tokensOf(messages: Message[]): number {
   return messages.reduce((n, m) => {
-    const images = m.role === "user" ? (m.images?.filter((i) => i.data).length ?? 0) : 0;
+    const images = m.role === "user" || m.role === "tool" ? (m.images?.filter((i) => i.data).length ?? 0) : 0;
     const thinking = m.role === "assistant" && m.thinking ? estimateTokens(m.thinking) : 0;
     return n + estimateTokens(textOf(m)) + thinking + images * IMAGE_TOKENS;
   }, 0);

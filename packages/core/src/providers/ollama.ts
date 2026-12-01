@@ -3,7 +3,7 @@
 // thousand tokens and silently truncates the prompt.
 
 import { getJson, lines, postJson, postStream } from "./http.ts";
-import type { ChatRequest, Message, ModelInfo, Provider, StreamEvent, ToolCall } from "./types.ts";
+import type { ChatRequest, ImagePart, Message, ModelInfo, Provider, StreamEvent, ToolCall } from "./types.ts";
 import { ProviderError } from "./types.ts";
 import { newCallId } from "./types.ts";
 
@@ -32,6 +32,7 @@ interface OllamaChunk {
 export class OllamaProvider implements Provider {
   readonly id = "ollama";
   readonly returnsThinking = true;
+  readonly seesToolImages = true;
   private baseUrl: string;
   private defaultContextWindow: number;
   private infoCache = new Map<string, Promise<ModelInfo>>();
@@ -197,15 +198,19 @@ function toOllamaMessage(m: Message, withThinking: boolean): Record<string, unkn
         tool_calls: m.toolCalls?.map((c) => ({ function: { name: c.name, arguments: c.args } })),
       };
     case "tool":
-      return { role: "tool", content: m.content, tool_name: m.toolName };
+      return { role: "tool", content: m.content, tool_name: m.toolName, ...imagesOf(m.images) };
     case "user": {
-      const images = m.images?.filter((i) => i.data).map((i) => i.data);
-      return { role: "user", content: m.content, ...(images?.length ? { images } : {}) };
+      return { role: "user", content: m.content, ...imagesOf(m.images) };
     }
     default:
       return { role: m.role, content: m.content };
   }
 }
+
+const imagesOf = (parts?: ImagePart[]) => {
+  const images = parts?.filter((i) => i.data).map((i) => i.data);
+  return images?.length ? { images } : {};
+};
 
 function fromOllamaCall(fn: { name: string; arguments: Record<string, unknown> | string }): ToolCall {
   if (typeof fn.arguments === "string") {

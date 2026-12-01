@@ -118,7 +118,7 @@ async function startCommand(command) {
 
 /* Runs in the page before any of its scripts. */
 function instrument() {
-  const t = (window.__athena = { frames: 0, draws: 0, vertices: 0, gl: 0, problems: [], locked: null, want: 0, shots: [] });
+  const t = (window.__athena = { frames: 0, draws: 0, vertices: 0, gl: 0, problems: [], locked: null, want: 0, shots: [], contexts: 0 });
   const problem = (kind, text) => {
     if (t.problems.length < 30 && !t.problems.some((p) => p.kind === kind && p.text === text)) t.problems.push({ kind, text: String(text).slice(0, 400) });
   };
@@ -318,9 +318,18 @@ function instrument() {
       if (c) t.gl++;
       else problem("webgl", `this canvas gave no ${kind} context${this.__kind && this.__kind !== kind ? ` (it already has a ${this.__kind} one)` : ""}`);
     }
-    if (c) this.__kind = kind;
+    if (c) {
+      this.__kind = kind;
+      t.contexts++;
+    }
     return c;
   };
+  const off = HTMLCanvasElement.prototype.transferControlToOffscreen;
+  if (off)
+    HTMLCanvasElement.prototype.transferControlToOffscreen = function () {
+      t.contexts++;
+      return off.call(this);
+    };
   // A small copy of the biggest canvas, taken right after a frame is drawn (later it may be blank).
   const look = () => {
     const all = [...document.querySelectorAll("canvas")].filter((c) => c.width && c.height);
@@ -478,7 +487,7 @@ try {
         };
         const controls = [...document.querySelectorAll("button, a[href], input, select, textarea, [role=button]")].filter(visible).slice(0, 25);
         return {
-          frames: t.frames, draws: t.draws, vertices: t.vertices, gl: t.gl, problems: t.problems, locked: !!t.locked, shot,
+          frames: t.frames, draws: t.draws, vertices: t.vertices, gl: t.gl, problems: t.problems, locked: !!t.locked, shot, contexts: t.contexts,
           canvases: document.querySelectorAll("canvas").length,
           text: document.body ? document.body.innerText.replace(/\s+/g, " ").trim().slice(0, 600) : "",
           controls: controls.map((e) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""} "${(e.innerText || e.value || e.placeholder || e.getAttribute("aria-label") || "").trim().slice(0, 30)}"`),
@@ -492,11 +501,47 @@ try {
     for (const p of s.problems) fault(p.kind, p.text);
   };
 
+  /* Buttons no script listens to (nor to anything around them), and ones whose handler holds nothing. */
+  const deadButtons = async () => {
+    const CLICK = /^(click|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend|submit)$/;
+    const at = async (expression) => {
+      const { result } = await cdp.send("Runtime.evaluate", { expression, objectGroup: "buttons" });
+      if (!result?.objectId || result.subtype === "null") return [];
+      return (await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId })).listeners.filter((l) => CLICK.test(l.type));
+    };
+    const list = `[...document.querySelectorAll("button, [role=button], input[type=button]")].filter((e) => { const r = e.getBoundingClientRect(); return r.width && r.height && !e.disabled && !e.matches("[popovertarget], [commandfor], [formaction]") && !(e.form && e.type === "submit") && !e.closest("summary, a[href]"); }).slice(0, 40)`;
+    const labels = await page.evaluate((l) => (0, eval)(l).map((e) => (e.innerText || e.value || e.getAttribute("aria-label") || e.title || e.id || "?").trim().slice(0, 24)), list);
+    if (!labels.length) return;
+    const around = await Promise.all(["window", "document", "document.documentElement", "document.body"].map(at));
+    if (around.some((l) => l.length)) return; // clicks are taken further out: which ones can't be told
+    const dead = [];
+    const empty = [];
+    for (let i = 0; i < labels.length; i++) {
+      const depth = await page.evaluate(([l, n]) => { let d = 0; for (let e = (0, eval)(l)[n]; e && e !== document.body; e = e.parentElement) d++; return Math.min(d, 12); }, [list, i]);
+      const mine = await at(`(${list})[${i}]`);
+      let outer = false;
+      for (let d = 1; d < depth && !outer; d++) outer = (await at(`(${list})[${i}]${".parentElement".repeat(d)}`)).length > 0;
+      if (outer) continue;
+      if (!mine.length) dead.push(labels[i]);
+      else {
+        const texts = [];
+        for (const l of mine) {
+          const { result } = await cdp.send("Runtime.callFunctionOn", { functionDeclaration: "function () { return Function.prototype.toString.call(this); }", objectId: l.handler?.objectId, returnByValue: true }).catch(() => ({ result: {} }));
+          texts.push(String(result?.value ?? "?"));
+        }
+        if (texts.every((x) => /(=>|\))\s*\{\s*\}\s*$/.test(x.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")))) empty.push(labels[i]);
+      }
+    }
+    if (dead.length) fault("control", `Clicking these does nothing, no script listens to them: ${dead.slice(0, 15).join(", ")}`);
+    if (empty.length) fault("control", `Clicking these does nothing, their handlers are empty: ${empty.slice(0, 15).join(", ")}`);
+  };
+
   if (out.loaded) {
     await sleep(1500);
     let last = await state();
     take(last);
-    out.start = { frames: last.frames, draws: last.draws, vertices: last.vertices, gl: last.gl, canvases: last.canvases, picture: describe(last.shot), text: last.text, controls: last.controls };
+    out.start = { frames: last.frames, draws: last.draws, vertices: last.vertices, gl: last.gl, canvases: last.canvases, contexts: last.contexts, picture: describe(last.shot), text: last.text, controls: last.controls };
+    await limit(deadButtons(), 5000, "no answer").catch(() => {});
     const steps = job.steps ?? (last.canvases ? [{ do: "click" }, { do: "key", key: "w", seconds: 1.2 }, { do: "move", dx: 120, dy: 0 }, { do: "wait", seconds: 1 }] : []);
     for (const s of steps.slice(0, 20)) {
       const faultsBefore = out.faults.length;
@@ -547,7 +592,8 @@ try {
       out.steps.push(did);
       last = now;
     }
-    out.end = { frames: last.frames, draws: last.draws, gl: last.gl, canvases: last.canvases, picture: describe(last.shot), text: last.text };
+    out.end = { frames: last.frames, draws: last.draws, gl: last.gl, canvases: last.canvases, contexts: last.contexts, picture: describe(last.shot), text: last.text };
+    out.screen = (await limit(page.screenshot({ type: "jpeg", quality: 75, timeout: 4000 }), 4500, "no answer").catch(() => undefined))?.toString("base64");
     // It draws and nothing is to be seen: where does it all go?
     if (last.gl && last.draws && out.end.picture?.oneColour >= 99) {
       await limit(page.evaluate(() => void (window.__athena.probe = [])), 3000, "stuck");

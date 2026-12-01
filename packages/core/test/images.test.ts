@@ -1,10 +1,12 @@
 import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { BlobStore } from "../src/memory/blobs.ts";
 import { ConversationMemory, POLICIES } from "../src/memory/memory.ts";
 import { MemoryStore } from "../src/memory/store.ts";
+import { OllamaProvider } from "../src/providers/ollama.ts";
 
 const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
 
@@ -51,5 +53,50 @@ describe("images in a conversation", () => {
     const { blobs } = setup();
     expect(() => blobs.put(Buffer.from("x"), "text/html")).toThrow("PNG, JPEG");
     expect(blobs.file("../../etc/passwd")).toBeUndefined();
+  });
+
+  it("come with tool results and reminders too, kept by reference, also after a restart, and go when the result is cleared", () => {
+    const { store, blobs, sessionId, make } = setup();
+    const mem = make();
+    mem.beginTurn("run it");
+    for (let i = 0; i < 12; i++) {
+      mem.add({ role: "assistant", content: "", toolCalls: [{ id: `c${i}`, name: "run_page", args: {} }], thinking: "hm" });
+      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "run_page", content: `${i} `.repeat(12_000), images: [{ mediaType: "image/png", data: png, name: "screen" }] });
+      if (i === 0) {
+        const shown = mem.context().find((m) => m.role === "tool") as any;
+        expect(shown.images[0].data).toBe(png);
+        expect((mem.messages.find((m) => m.role === "tool") as any).images[0]).toEqual({ mediaType: "image/png", ref: expect.any(String), name: "screen" });
+      }
+    }
+    const results = mem.context().filter((m) => m.role === "tool") as any[];
+    expect(results[0].images).toBeUndefined(); // cleared
+    expect(results.at(-1).images[0].data).toBe(png);
+    expect((store.load(sessionId).messages.find((e) => e.message.role === "tool")!.message as any).images[0].ref).toBeTruthy();
+    const later = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.standard, contextWindow: 32768, blobs });
+    later.beginTurn("x");
+    later.add({ role: "assistant", content: "done", thinking: "hm" });
+    later.remind("look", true, [{ mediaType: "image/png", data: png }]);
+    expect((later.context().at(-1) as any)).toMatchObject({ role: "tool", images: [{ data: png }] });
+    later.beginTurn("y");
+    later.add({ role: "assistant", content: "done" });
+    later.remind("look", false, [{ mediaType: "image/png", data: png }]);
+    expect((later.context().at(-1) as any)).toMatchObject({ role: "user", images: [{ data: png }] });
+  });
+
+  it("in a tool result reach Ollama", async () => {
+    let body: any;
+    const server = createServer((req, res) => {
+      let t = "";
+      req.on("data", (d) => (t += d));
+      req.on("end", () => {
+        body = JSON.parse(t);
+        res.end('{"message":{"role":"assistant","content":"ok"},"done":true,"done_reason":"stop"}\n');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const p = new OllamaProvider({ baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}` });
+    for await (const _ of p.chat({ model: "m", messages: [{ role: "user", content: "x" }, { role: "assistant", content: "", toolCalls: [{ id: "a", name: "run_page", args: {} }] }, { role: "tool", toolCallId: "a", toolName: "run_page", content: "ok", images: [{ mediaType: "image/png", data: png }] }] }));
+    server.close();
+    expect(body.messages.at(-1)).toMatchObject({ role: "tool", images: [png] });
   });
 });

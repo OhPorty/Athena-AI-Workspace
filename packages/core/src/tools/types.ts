@@ -1,4 +1,5 @@
 import type { PageCheck } from "../browser/check.ts";
+import type { ImagePart } from "../providers/types.ts";
 import type { RecallSource } from "../memory/memory.ts";
 import type { PermissionMode } from "../permissions/modes.ts";
 import type { BackgroundJobs } from "./background.ts";
@@ -54,6 +55,8 @@ export interface ToolResult {
   page?: { path: string; title: string };
   /** Documents or images to offer the person to open or download (paths relative to the workspace). */
   files?: { path: string; bytes: number }[];
+  /** For a model that sees: shown with the result. */
+  images?: ImagePart[];
   /** What a run of the page showed. */
   pageCheck?: PageCheck;
 }
