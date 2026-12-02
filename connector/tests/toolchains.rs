@@ -159,21 +159,6 @@ const CASES: &[Case] = &[
         only: Some("windows"),
         gap: Some("venv runs ensurepip without PYTHONPATH, so Python's private temp folders (cpython#134587) can't be fixed for it; two steps work: venv --without-pip, then the venv's python -m ensurepip"),
     },
-    // Not a toolchain: why .NET's compiler can't start in the Linux sandbox ("Failed to create CoreCLR, 0x8007000E").
-    Case {
-        name: "diagnose-dotnet",
-        needs: &["dotnet"],
-        files: &[],
-        steps: &[
-            ("a project", "", "dotnet new console -o d --force > /dev/null && echo made"),
-            ("the compiler on its own", "", "csc=$(ls -d \"$(dirname \"$(readlink -f \"$(command -v dotnet)\")\")\"/sdk/*/Roslyn/bincore/csc.dll | tail -1); echo \"$csc\"; dotnet exec \"$csc\" -version 2>&1 | tail -5; echo exit=$?"),
-            ("build with a capped GC heap", "", "cd d && DOTNET_GCHeapHardLimit=0x20000000 dotnet build 2>&1 | tail -4; echo exit=${PIPESTATUS[0]}"),
-            ("build with W^X off and one GC heap", "", "cd d && DOTNET_EnableWriteXorExecute=0 DOTNET_GCHeapCount=1 DOTNET_gcServer=0 dotnet build 2>&1 | tail -4; echo exit=${PIPESTATUS[0]}"),
-            ("what the runtime can see", "", "ulimit -a | grep -iE 'virtual|max memory|locked'; cat /proc/self/cgroup; ls /sys/fs/cgroup 2>&1 | head -3; ls -ld /dev/shm"),
-        ],
-        only: Some("unix"),
-        gap: None,
-    },
     Case {
         name: "msys",
         needs: &["git"],
