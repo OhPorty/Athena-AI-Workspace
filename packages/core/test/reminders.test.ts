@@ -108,8 +108,8 @@ describe("reminders in the middle of a turn", () => {
     const loaded = store.load(session.id).messages.map((e) => e.message);
     expect(loaded.filter((m) => m.role === "assistant")[0]).toMatchObject({ toolCalls: [{ name: "reminder" }] });
     memory.beginTurn("next");
-    const earlier = memory.context().filter((m) => m.role === "assistant").at(-1)!.content;
-    expect(earlier).toContain("Tools used in this turn: glob");
+    const earlier = memory.context().filter((m) => m.role === "user").at(-2)!.content;
+    expect(earlier).toContain("you used glob");
     expect(earlier).not.toContain("reminder");
   });
 });

@@ -72,6 +72,15 @@ const IMAGE_TURNS = 2;
 /** Roughly what an image takes in the window (engines differ). */
 const IMAGE_TOKENS = 800;
 
+/** How Athena's note on a finished turn begins (it goes with the turn's request). */
+const TURN_NOTE = "[Athena's note: to answer this, you used";
+
+/** A reply with Athena's notes on turns taken out: a model sometimes repeats one as if it were its answer. */
+export function withoutTurnNotes(text: string): string {
+  const notes = /\[(Athena's note: to answer this, you used|Tools used in this turn:)[^\]]*\]/g;
+  return notes.test(text) ? text.replace(notes, "").trim() : text;
+}
+
 export class ConversationMemory implements RecallSource {
   private entries: StoredMessage[] = [];
   private nodes: SummaryNode[] = [];
@@ -421,14 +430,19 @@ export class ConversationMemory implements RecallSource {
     for (const t of finishedTurns) {
       const es = this.entries.filter((e) => e.turn === t && e.coveredBy === undefined);
       const ask = es.find((e) => e.message.role === "user");
-      if (ask) out.push(this.withImages(ask));
       const answer = [...es].reverse().find((e) => e.message.role === "assistant" && e.message.content.trim());
       const tools = toolsUsed(es);
       const first = es[0]!.seq;
       const last = es.at(-1)!.seq;
-      const note = tools ? `\n\n[Tools used in this turn: ${tools}. Details: recall ids m${first}-m${last}.]` : "";
+      // Athena's note on the turn goes with the request, never in the model's own words: a model copies what it
+      // appears to have said, and answered with only this note.
+      const note = tools ? `\n\n${TURN_NOTE} ${tools}. Details: recall ids m${first}-m${last}.]` : "";
+      if (ask) {
+        const m = this.withImages(ask);
+        out.push(note ? { ...m, content: m.content + note } : m);
+      }
       const said = answer?.message.content ?? "(no answer)";
-      out.push({ role: "assistant", content: (answer && limits.answerChars ? clip(said, limits.answerChars, answer.seq) : said) + note });
+      out.push({ role: "assistant", content: (answer && limits.answerChars ? clip(said, limits.answerChars, answer.seq) : said) + (ask ? "" : note) });
     }
 
     // Current turn, with stubs for compacted tool output.

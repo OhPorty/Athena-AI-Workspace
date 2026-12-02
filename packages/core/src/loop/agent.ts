@@ -21,7 +21,7 @@ import { misfits, shown } from "../tools/fit.ts";
 import { leftover, Trials } from "../tools/trials.ts";
 import { pageTitle } from "../tools/show.ts";
 import type { Hooks } from "../extensions/hooks.ts";
-import { ConversationMemory, estimateTokens, POLICIES, REMINDER } from "../memory/memory.ts";
+import { ConversationMemory, estimateTokens, POLICIES, REMINDER, withoutTurnNotes } from "../memory/memory.ts";
 import type { Summarizer } from "../memory/summarize.ts";
 import { allowedInPlan, isReadOnlyCommand, modeApproval, type PermissionMode } from "../permissions/modes.ts";
 import { newCallId, type ImagePart, type Message, type Provider, type Sampling, type StopReason, type ThinkingLevel, type ToolCall, type Usage } from "../providers/types.ts";
@@ -581,6 +581,8 @@ export class Agent {
             text = parsed.text;
           }
         }
+        // A reply that only repeats Athena's note on a turn says nothing: it counts as empty (below).
+        text = withoutTurnNotes(text);
         this.memory.add({ role: "assistant", content: text, toolCalls: calls.length ? calls : undefined, thinking: thinking || undefined });
         yield { type: "round_end", usage, stopReason };
 

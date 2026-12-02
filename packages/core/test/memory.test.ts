@@ -106,8 +106,9 @@ describe("ConversationMemory: finished turns and summaries", () => {
     mem.beginTurn("thanks, now add tests");
     const ctx = mem.context();
     expect(ctx.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
-    expect(ctx[2]!.content).toContain("Fixed it.");
-    expect(ctx[2]!.content).toContain("Tools used in this turn: read f1.txt");
+    expect(ctx[2]!.content).toBe("Fixed it.");
+    // Athena's note goes with the request, not in the model's words (a model copied it as its whole answer).
+    expect(ctx[1]!.content).toContain("you used read f1.txt");
   });
 
   it("summarizes turns beyond the kept ones, folds old summaries, and falls back when the summarizer fails", async () => {
@@ -175,7 +176,9 @@ describe("MemoryStore", () => {
     expect(reopened.messages).toEqual(memA.messages);
     expect(toolContents(reopened.context())).toEqual(toolContents(memA.context()));
     reopened.beginTurn("continue");
-    expect(reopened.context().filter((m) => m.role === "user").map((m) => m.content)).toEqual(["secret plan for A", "continue"]);
+    const asks = reopened.context().filter((m) => m.role === "user");
+    expect(asks.map((m) => m.content.split("\n\n[Athena's note")[0])).toEqual(["secret plan for A", "continue"]);
+    expect(asks[0]!.content).toContain("[Athena's note: to answer this, you used");
   });
 });
 
@@ -184,5 +187,15 @@ describe("exactDetails", () => {
     expect(exactDetails(["see https://x.dev/a?b=1. and edit src/app.ts and README.md"])).toBe(
       "\n[Exact details: links: https://x.dev/a?b=1; files: src/app.ts, README.md]",
     );
+  });
+});
+
+describe("a reply that only repeats Athena's note on a turn", () => {
+  it("counts as no reply; real words around a repeated note are kept", async () => {
+    const { withoutTurnNotes } = await import("../src/memory/memory.ts");
+    expect(withoutTurnNotes("[Tools used in this turn: glob **/*.rs. Details: recall ids m96-m131.]")).toBe("");
+    expect(withoutTurnNotes("[Athena's note: to answer this, you used glob. Details: recall ids m1-m3.]")).toBe("");
+    expect(withoutTurnNotes("Built it.\n\n[Tools used in this turn: bash cargo build. Details: recall ids m1-m2.]")).toBe("Built it.");
+    expect(withoutTurnNotes("  Plain answer, [with brackets].  ")).toBe("  Plain answer, [with brackets].  ");
   });
 });
