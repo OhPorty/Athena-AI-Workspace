@@ -147,9 +147,10 @@ pub fn run(folder: &Path, fresh: bool) -> Result<(), String> {
     };
     let shell = folder.shell().to_string();
     let own_proc = commands && crate::sandbox::private_proc_possible(&folder.helper);
+    let unreachable = folder.unreachable();
 
     let mut socket = connect(&cfg)?;
-    send(&mut socket, json!({ "type": "hello", "info": { "machine": machine_name(), "os": std::env::consts::OS, "shell": shell, "folder": root, "commands": commands, "commandsOff": commands_off, "version": env!("CARGO_PKG_VERSION"), "installable": if commands { crate::install::installable() } else { vec![] }, "nullDevice": !commands || crate::sandbox::null_device_open(), "pathNames": !commands || crate::sandbox::path_names_open(), "ownProc": !commands || own_proc, "installed": crate::install::installed().into_iter().map(|(id, dir)| (id.to_string(), serde_json::Value::String(dir.display().to_string()))).collect::<serde_json::Map<_, _>>() }, "fresh": fresh }))?;
+    send(&mut socket, json!({ "type": "hello", "info": { "machine": machine_name(), "os": std::env::consts::OS, "shell": shell, "folder": root, "commands": commands, "commandsOff": commands_off, "version": env!("CARGO_PKG_VERSION"), "installable": if commands { crate::install::installable() } else { vec![] }, "nullDevice": !commands || crate::sandbox::null_device_open(), "pathNames": !commands || crate::sandbox::path_names_open(), "ownProc": !commands || own_proc, "unreachable": unreachable.iter().map(|(p, d)| (p.clone(), serde_json::Value::String(d.display().to_string()))).collect::<serde_json::Map<_, _>>(), "installed": crate::install::installed().into_iter().map(|(id, dir)| (id.to_string(), serde_json::Value::String(dir.display().to_string()))).collect::<serde_json::Map<_, _>>() }, "fresh": fresh }))?;
 
     println!("{TEAL}{BOLD}Athena has access to {root}{RESET}");
     println!("{DIM}Only this folder: anything outside it is refused here, on this computer.{RESET}");
@@ -162,7 +163,12 @@ pub fn run(folder: &Path, fresh: bool) -> Result<(), String> {
         println!("{GOLD}Commands are off:{RESET} {why}. Athena can still read and edit files here.");
     } else if !crate::sandbox::devices_open() {
         println!("{GOLD}Commands here can't use NUL or find drive letters{RESET} (Windows doesn't let sandboxed programs), so cargo, git and Python will fail. To fix it once: {BOLD}athena-connect setup{RESET} (asks for administrator approval).");
-    } else if cfg!(target_os = "linux") && !own_proc {
+    }
+    if !unreachable.is_empty() {
+        let list: Vec<String> = unreachable.iter().map(|(p, d)| format!("{p} ({})", d.display())).collect();
+        println!("{GOLD}Installed here, but out of the sandbox's reach:{RESET} {}. {BOLD}athena-connect setup{RESET} opens toolchain folders to it.", list.join(", "));
+    }
+    if commands_off.is_none() && cfg!(target_os = "linux") && !own_proc {
         println!("{GOLD}Commands here can't see their own process information{RESET} (/proc; this computer doesn't let the sandbox give each command its own process list), so .NET's compiler and some other tools fail. To fix it once: {BOLD}athena-connect setup{RESET} (asks for sudo).");
     }
 

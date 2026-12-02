@@ -103,3 +103,14 @@ fn commands_stay_off_when_the_sandbox_does_not_hold() {
     assert!(f.handle("exec", &json!({ "command": "echo hi" })).is_err());
     f.cleanup();
 }
+
+/// The start-up self-check: programs installed on this computer that commands can't reach are named as such (never
+/// as missing). Here everything on PATH that commands can reach isn't listed.
+#[test]
+fn the_self_check_names_only_what_the_sandbox_cannot_reach() {
+    let (_base, _folder, f) = setup();
+    let unreachable = f.unreachable();
+    println!("installed but out of reach: {unreachable:?}");
+    // git is on every machine these tests run on, and its folder (/usr/bin) is readable to commands.
+    assert!(!unreachable.iter().any(|(p, _)| p == "git"), "{unreachable:?}");
+}

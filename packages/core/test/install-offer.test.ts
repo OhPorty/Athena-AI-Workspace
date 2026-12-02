@@ -1,6 +1,6 @@
 // A command that needs a toolchain the other computer doesn't have: Athena asks to install it.
 import { describe, expect, it } from "vitest";
-import { missingProgram, pastTheFolder, sandboxSetupNeeded, sandboxTip, remoteTools } from "../src/remote/tools.ts";
+import { missingProgram, pastTheFolder, refusedSomething, sandboxSetupNeeded, sandboxTip, remoteTools } from "../src/remote/tools.ts";
 import type { RemoteHost } from "../src/remote/host.ts";
 import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
 
@@ -137,6 +137,24 @@ describe("installing what a command needs", () => {
     expect(sandboxTip("python -m venv --without-pip .venv", venv)).toBeUndefined();
     expect(sandboxTip("git commit -m x", "error: cannot spawn .git/hooks/pre-commit: exit -1073741502 (sh)")).toContain("MSYS");
     expect(sandboxTip("cargo build", "error[E0425]: cannot find value")).toBeUndefined();
+  });
+
+  it("says a program is installed but out of reach, and that an unexplained refusal may be the sandbox", async () => {
+    const run = async (output: string, info: Record<string, unknown> = {}) => {
+      const host = pc(["rust"]).host;
+      Object.assign(host.info, info);
+      const fake = { ...host, async request<T>(op: string): Promise<T> {
+        if (op === "exec") return { code: 1, timedOut: false, output } as T;
+        throw new Error(op);
+      } };
+      return remoteTools(fake).find((t) => t.name === "bash")!.run({ command: "npm install" }, ctxAnswering(false, []));
+    };
+    const npm = await run("npm : The term 'npm' is not recognized as the name of a cmdlet, function, script file, or operable program.", { unreachable: { npm: "C:\\Program Files\\nodejs" } });
+    expect(npm.content).toContain("npm is installed on PORTYPC (in C:\\Program Files\\nodejs), but commands here can't reach it");
+    const refused = await run("Error: EACCES: permission denied, open 'C:\\Users\\spong\\.npmrc'");
+    expect(refused.content).toContain("Something was refused here");
+    expect(refusedSomething("error[E0425]: cannot find value `x`")).toBe(false);
+    expect(refusedSomething("Unhandled exception. System.Security.SecurityException: Requested registry access is not allowed.")).toBe(true);
   });
 });
 

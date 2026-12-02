@@ -104,6 +104,11 @@ export function sandboxTip(command: string, output: string): string | undefined 
   return SANDBOX_TIPS.find((t) => t.when(command, output))?.tip;
 }
 
+/** Output that says something was refused (an access check, or a program the sandbox kept from starting). */
+export function refusedSomething(output: string): boolean {
+  return /access is denied|access to the path .{0,300} is denied|permission denied|\bEACCES\b|\bEPERM\b|operation not permitted|unauthorizedaccess|0xc0000022|0xc0000142|-1073741502|requested registry access is not allowed/i.test(output);
+}
+
 /** How long an offer to install waits for an answer before it counts as no. */
 export const INSTALL_ASK_MS = 2 * 60_000;
 
@@ -406,11 +411,21 @@ export function remoteTools(host: RemoteHost): Tool[] {
           const result = shown(again);
           return { ...result, content: `${offer.note}\n${result.content}` };
         }
+        // Installed there, but out of the sandbox's reach (the connector's self-check): not missing.
+        const missing = missingProgram(r.output);
+        const at = missing && host.info.unreachable?.[missing.toLowerCase().replace(/\.(exe|cmd|bat)$/, "")];
+        if (missing && at) {
+          return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[${missing} is installed on ${host.info.machine} (in ${at}), but commands here can't reach it: that's the sandbox, not the project. The person fixes it by running "athena-connect setup" there, which opens toolchain folders to it. Tell them, and carry on with what doesn't need it.]`);
+        }
         const past = pastTheFolder(command, r.output, host.info.folder);
         if (past) {
           const { machine, folder } = host.info;
           const what = past === "install" ? "Installing or changing programs" : "Looking at or changing anything outside the folder";
           return fail(`${clip(r.output.trimEnd()) || "(no output)"}\n[Exit code ${r.code ?? "signal"}]\n[${what} isn't possible from here: commands on ${machine} can only change the project folder (${folder}) and read the toolchains on its PATH, and the sandbox refuses everything else, whichever way it's tried. If something needs installing or is somewhere else, tell the person what and how, and carry on with what you can do.]`);
+        }
+        // Refused, and none of the above knows why: it may be the sandbox, not the project.
+        if (refusedSomething(r.output)) {
+          return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[Something was refused here. Commands on ${host.info.machine} run in a sandbox that lets them change only the project folder (${host.info.folder}) and read the toolchains on its PATH, so a refusal can be the sandbox holding back something the program needs, not a fault in the project. If what was refused is in the project folder, look into it there; if it's outside it or it isn't clear, tell the person what failed and what was refused, rather than work around it.]`);
         }
       }
       return shown(r);

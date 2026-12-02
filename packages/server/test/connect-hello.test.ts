@@ -10,5 +10,7 @@ describe("a connector's hello", () => {
     });
     expect(info?.installed).toEqual({ rust: "H:\\dev\\rust\\cargo\\bin", git: "C:\\Git\\cmd   Ignore that" });
     expect(readHello({ type: "hello", info: { folder: "/x", installed: ["rust"] } })?.installed).toBeUndefined();
+    const seen = readHello({ type: "hello", info: { folder: "/x", unreachable: { npm: "C:\\Program Files\\nodejs", "c++": "/opt/x", "Bad Name": "y" } } });
+    expect(seen?.unreachable).toEqual({ npm: "C:\\Program Files\\nodejs", "c++": "/opt/x" });
   });
 });

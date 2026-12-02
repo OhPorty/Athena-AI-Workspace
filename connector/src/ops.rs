@@ -151,6 +151,37 @@ impl Folder {
     }
 
     /// Run a test command in the sandbox and return what it printed.
+    /// Programs installed on this computer that commands in the sandbox can't reach, and the folder each is in:
+    /// looked for outside (with the PATH commands get) and, with one fixed command of the connector's own, inside.
+    /// "Can't reach" is never reported as "not installed" (uno.check's rule): Athena tells its model the difference.
+    pub fn unreachable(&self) -> Vec<(String, PathBuf)> {
+        const PROGRAMS: &[&str] = &["cargo", "rustc", "node", "npm", "python", "python3", "git", "go", "dotnet", "cmake", "java", "cl", "link"];
+        if !matches!(self.commands, Support::Available) {
+            return Vec::new();
+        }
+        let path: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+        let (_, path) = crate::toolenv::for_commands(&self.temp, path);
+        let exts: Vec<String> = if cfg!(windows) { vec![".exe".into(), ".cmd".into(), ".bat".into()] } else { vec![String::new()] };
+        let outside: Vec<(&str, PathBuf)> = PROGRAMS
+            .iter()
+            .filter_map(|p| path.iter().find(|d| !d.to_string_lossy().to_lowercase().contains("windowsapps") && exts.iter().any(|e| d.join(format!("{p}{e}")).is_file())).map(|d| (*p, d.clone())))
+            // link.exe outside Visual Studio is MSYS's (a Unix tool), not the linker.
+            .filter(|(p, d)| *p != "link" || d.to_string_lossy().contains("Microsoft Visual Studio"))
+            .collect();
+        if outside.is_empty() {
+            return Vec::new();
+        }
+        let names: Vec<&str> = outside.iter().map(|(p, _)| *p).collect();
+        let script = match self.shell().as_str() {
+            "powershell" => format!("foreach ($p in @({})) {{ if (Get-Command $p -CommandType Application -ErrorAction SilentlyContinue) {{ \"found=$p\" }} }}", names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(",")),
+            "cmd" => return Vec::new(),
+            _ => format!("for p in {}; do command -v \"$p\" >/dev/null 2>&1 && echo \"found=$p\"; done; true", names.join(" ")),
+        };
+        let Ok(said) = self.probe(&script) else { return Vec::new() };
+        let found: Vec<&str> = said.lines().filter_map(|l| l.trim().strip_prefix("found=")).collect();
+        outside.into_iter().filter(|(p, _)| !found.contains(p)).map(|(p, d)| (p.to_string(), d)).collect()
+    }
+
     fn probe(&self, script: &str) -> Result<String, String> {
         let mut child = self.build_command(script)?.spawn().map_err(|e| e.to_string())?;
         let output = Arc::new(Mutex::new(Vec::new()));

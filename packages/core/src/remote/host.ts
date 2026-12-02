@@ -23,6 +23,8 @@ export interface MachineInfo {
   pathNames?: boolean;
   /** Linux: whether each command gets its own process list and /proc (false until the person runs athena-connect setup, on Ubuntu). */
   ownProc?: boolean;
+  /** Programs installed there that commands can't reach (the connector's self-check), and the folder each is in. */
+  unreachable?: Record<string, string>;
   /** Toolchains already installed there (found outside the sandbox), and the folder each one's programs are in. */
   installed?: Record<string, string>;
   /** Why commands are off, when they are. */
