@@ -1,6 +1,6 @@
 // A command that needs a toolchain the other computer doesn't have: Athena asks to install it.
 import { describe, expect, it } from "vitest";
-import { missingProgram, sandboxSetupNeeded, remoteTools } from "../src/remote/tools.ts";
+import { missingProgram, pastTheFolder, sandboxSetupNeeded, remoteTools } from "../src/remote/tools.ts";
 import type { RemoteHost } from "../src/remote/host.ts";
 import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
 
@@ -104,5 +104,29 @@ describe("installing what a command needs", () => {
     expect(r.isError).toBe(true);
     expect(r.content).toContain('running "athena-connect setup" on PORTYPC');
     expect(asked).toHaveLength(0);
+  });
+
+  it("tells the model when a command tried to install programs or reach past the folder, and when it didn't", async () => {
+    const folder = "H:\\CLAUDE PROJ\\ATHENS\\OBS rust clone";
+    expect(pastTheFolder("winget search \"Visual Studio Build Tools\" 2>&1 | head -5", "winget : The term 'winget' is not recognized", folder)).toBe("install");
+    expect(pastTheFolder("H:\\dev\\rust\\cargo\\bin\\rustup.exe toolchain install stable-x86_64-pc-windows-gnu", "error: could not create temp file H:\\dev\\rust\\rustup\\tmp\\x: Access is denied. (os error 5)", folder)).toBe("install");
+    expect(pastTheFolder('Get-ChildItem "H:\\" -Filter "cl.exe" -Recurse', "Get-ChildItem : Access is denied", folder)).toBe("outside");
+    expect(pastTheFolder('Get-ChildItem "C:\\Users\\spong\\" -Recurse', "Get-ChildItem : Access is denied", folder)).toBe("outside");
+    // Inside the folder (by its own path or its drive letter), or not refused: nothing to say.
+    expect(pastTheFolder('Remove-Item "H:\\CLAUDE PROJ\\ATHENS\\OBS rust clone\\target\\x.exe"', "Access is denied", folder)).toBeUndefined();
+    expect(pastTheFolder("Remove-Item Z:\\target\\debug\\app.exe", "Access is denied", folder)).toBeUndefined();
+    expect(pastTheFolder('Get-ChildItem "C:\\Program Files\\x"', "(no output)", folder)).toBeUndefined();
+    expect(pastTheFolder("cargo check", "error[E0425]: cannot find value", folder)).toBeUndefined();
+
+    const host = pc(undefined).host;
+    host.info.folder = folder;
+    const fake = { ...host, async request<T>(op: string): Promise<T> {
+      if (op === "exec") return { code: 1, timedOut: false, output: "choco : The term 'choco' is not recognized as the name of a cmdlet" } as T;
+      throw new Error(op);
+    } };
+    const r = await remoteTools(fake).find((t) => t.name === "bash")!.run({ command: "choco --version" }, ctxAnswering(true, []));
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain("Installing or changing programs isn't possible from here");
+    expect(r.content).toContain("tell the person what and how");
   });
 });

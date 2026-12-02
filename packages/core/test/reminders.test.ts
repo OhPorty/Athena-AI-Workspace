@@ -99,7 +99,7 @@ describe("reminders in the middle of a turn", () => {
     expect(sent.find((m) => m.role === "tool" && m.toolName === "reminder")!.content).toContain("Your last reply was empty");
     for (let i = 0; i < 6; i++) {
       memory.add({ role: "assistant", content: "", toolCalls: [{ id: `r${i}`, name: "read", args: { path: "f" } }] });
-      memory.add({ role: "tool", toolCallId: `r${i}`, toolName: "read", content: "x".repeat(3000) });
+      memory.add({ role: "tool", toolCallId: `r${i}`, toolName: "read", content: `${i}:${"x".repeat(3000 - String(i).length - 1)}` });
     }
     memory.setLimits(POLICIES.small, 4096);
     const tight = memory.context();

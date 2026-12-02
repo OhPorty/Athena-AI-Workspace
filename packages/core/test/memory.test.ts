@@ -12,7 +12,9 @@ const policy: CompactionPolicy = { ...POLICIES.small, budgetShare: 0.6 };
 /** Simulate one round: an assistant call and its result. */
 function round(mem: ConversationMemory, i: number, content = `output ${i}`) {
   mem.add({ role: "assistant", content: "", toolCalls: [{ id: `c${i}`, name: "read", args: { path: `f${i}.txt` } }] });
-  mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content });
+  // Each result its own text (filler that only takes up room would otherwise be the same line as the last one's).
+  const own = content.length >= 1000 ? `${i}:${content.slice(String(i).length + 1)}` : content;
+  mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: own });
 }
 
 const toolContents = (msgs: Message[]) => msgs.filter((m) => m.role === "tool").map((m) => m.content);
@@ -199,3 +201,25 @@ describe("a reply that only repeats Athena's note on a turn", () => {
     expect(withoutTurnNotes("  Plain answer, [with brackets].  ")).toBe("  Plain answer, [with brackets].  ");
   });
 });
+
+describe("a long line a result of this turn already had", () => {
+  it("is replaced by where to find it, keeping the rest; a new turn starts over", () => {
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 65536 });
+    const features = "help: available features: " + Array.from({ length: 400 }, (_, i) => `Win32_Feature_${i}`).join(", ");
+    mem.beginTurn("build it");
+    for (const [id, missing] of [["a", "D3DCompiler"], ["b", "MediaFoundation_Transform"]] as const) {
+      mem.add({ role: "assistant", content: "", toolCalls: [{ id, name: "bash", args: { command: "cargo check" } }] });
+      mem.add({ role: "tool", toolCallId: id, toolName: "bash", content: `error: windows has no feature ${missing}\n${features}\n[Exit code 101]` });
+    }
+    const results = mem.messages.filter((m) => m.role === "tool").map((m) => m.content);
+    expect(results[0]).toContain(features);
+    expect(results[1]).not.toContain(features);
+    expect(results[1]).toContain("MediaFoundation_Transform");
+    expect(results[1]).toMatch(/\[The same \d+-character line as in an earlier result of this turn \(recall id m\d+\)\.\]/);
+    mem.beginTurn("again");
+    mem.add({ role: "assistant", content: "", toolCalls: [{ id: "c", name: "bash", args: { command: "cargo check" } }] });
+    mem.add({ role: "tool", toolCallId: "c", toolName: "bash", content: features });
+    expect(mem.messages.filter((m) => m.role === "tool").at(-1)!.content).toBe(features);
+  });
+});
+

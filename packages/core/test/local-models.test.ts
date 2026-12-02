@@ -122,7 +122,7 @@ describe("thinking goes back to the model during its turn", () => {
     const mem = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.small, contextWindow: 8192 });
     const round = (i: number, size = 10) => {
       mem.add({ role: "assistant", content: "", thinking: `thought ${i}`, toolCalls: [{ id: `c${i}`, name: "read", args: {} }] });
-      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: "x".repeat(size) });
+      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: `${i}:${"x".repeat(size - String(i).length - 1)}` });
     };
     const thoughts = () => mem.context().flatMap((m) => (m.role === "assistant" && m.thinking ? [m.thinking] : []));
     mem.beginTurn("one");
@@ -145,7 +145,7 @@ describe("the context budget", () => {
     mem.beginTurn("go");
     for (let i = 0; i < n; i++) {
       mem.add({ role: "assistant", content: "", thinking: "t".repeat(2000), toolCalls: [{ id: `c${i}`, name: "read", args: {} }] });
-      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: "r".repeat(4000) });
+      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "read", content: `${i}:${"r".repeat(4000 - String(i).length - 1)}` });
     }
   };
   it("counts the tools' descriptions and the thinking, and makes everything fit", () => {

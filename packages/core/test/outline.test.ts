@@ -90,7 +90,7 @@ describe("clearing within a turn", () => {
   const policy = POLICIES.standard;
   const round = (mem: ConversationMemory, i: number, p: string, name = "write", size = 3000) => {
     mem.add({ role: "assistant", content: `Step ${i}.`, toolCalls: [{ id: `c${i}`, name, args: name === "write" ? { path: p, content: "x".repeat(size) } : { path: p } }] });
-    mem.add({ role: "tool", toolCallId: `c${i}`, toolName: name, content: name === "write" ? `done ${i}` : "r".repeat(size) });
+    mem.add({ role: "tool", toolCallId: `c${i}`, toolName: name, content: name === "write" ? `done ${i}` : `${i}:${"r".repeat(size - String(i).length - 1)}` });
   };
 
   it("leaves what the files offer, as they are on disk, and keeps the prompt the same until more is cleared", async () => {

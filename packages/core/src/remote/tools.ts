@@ -59,6 +59,26 @@ export function sandboxSetupNeeded(output: string): string | undefined {
   return undefined;
 }
 
+/**
+ * A failed command that tried to reach past the folder: installing or changing programs (winget, choco, rustup
+ * toolchains, Visual Studio's installer...) or opening a path outside it. The sandbox refuses both by design, so
+ * trying again another way can't work: the model is told that, and that the person is the one to ask.
+ */
+export function pastTheFolder(command: string, output: string, folder: string): "install" | "outside" | undefined {
+  const c = command.toLowerCase();
+  if (/\b(winget|choco|scoop)(\.exe)?\b|\brustup(\.exe)?\s+(toolchain|target|component)\s+(install|add)\b|\brustup(\.exe)?\s+(update|default|self)\b|vs_installer|vs_buildtools|\bmsiexec\b|\bnpm(\.cmd)?\s+(install|i)\s+(-g|--global)\b/.test(c)) return "install";
+  if (!/access is denied|access to the path .{0,300} is denied|permission denied|unauthorizedaccess/i.test(output)) return undefined;
+  const root = folder.replace(/[\\/]+$/, "").toLowerCase();
+  // Commands start at a drive letter standing for the folder (Z:\ and the like), so only paths on C: or on the
+  // folder's own drive can be told apart as outside it; the session's own temp folder is the sandbox's.
+  const drives = new Set(["c", root[0]]);
+  // Quoted paths whole (they can have spaces), then the rest.
+  const quoted = [...command.matchAll(/["']([A-Za-z]:\\[^"']*)["']/g)].map((m) => m[1]!);
+  const bare = command.replace(/["'][^"']*["']/g, " ").match(/[A-Za-z]:\\[^"'\s;|,)]*/g) ?? [];
+  const paths = [...quoted, ...bare].map((p) => p.toLowerCase());
+  return paths.some((p) => drives.has(p[0]!) && !p.startsWith(root) && !p.includes("\\temp\\athena-connect-")) ? "outside" : undefined;
+}
+
 /** How long an offer to install waits for an answer before it counts as no. */
 export const INSTALL_ASK_MS = 2 * 60_000;
 
@@ -358,6 +378,12 @@ export function remoteTools(host: RemoteHost): Tool[] {
           if (isErr(again)) return fail(`${offer.note}\n${again}`);
           const result = shown(again);
           return { ...result, content: `${offer.note}\n${result.content}` };
+        }
+        const past = pastTheFolder(command, r.output, host.info.folder);
+        if (past) {
+          const { machine, folder } = host.info;
+          const what = past === "install" ? "Installing or changing programs" : "Looking at or changing anything outside the folder";
+          return fail(`${clip(r.output.trimEnd()) || "(no output)"}\n[Exit code ${r.code ?? "signal"}]\n[${what} isn't possible from here: commands on ${machine} can only change the project folder (${folder}) and read the toolchains on its PATH, and the sandbox refuses everything else, whichever way it's tried. If something needs installing or is somewhere else, tell the person what and how, and carry on with what you can do.]`);
         }
       }
       return shown(r);

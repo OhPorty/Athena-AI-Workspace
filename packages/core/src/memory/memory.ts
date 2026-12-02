@@ -164,10 +164,28 @@ export class ConversationMemory implements RecallSource {
   }
 
   add(given: Message) {
-    const message = given.role === "tool" && given.images?.some((i) => i.data) ? { ...given, images: given.images.map((i) => this.keep(i)) } : given;
+    const lean = given.role === "tool" ? { ...given, content: this.withoutRepeatedLines(given.content) } : given;
+    const message = lean.role === "tool" && lean.images?.some((i) => i.data) ? { ...lean, images: lean.images.map((i) => this.keep(i)) } : lean;
     const entry: StoredMessage = { seq: (this.entries.at(-1)?.seq ?? 0) + 1, turn: this.turn, message, compacted: false };
     this.entries.push(entry);
     if (this.opts.store && this.opts.sessionId) this.opts.store.addMessage(this.opts.sessionId, entry);
+  }
+
+  /**
+   * A tool result with each long line that an earlier result of this turn already had (a build printing the same
+   * list of 15,000 characters every time) replaced by where to find it: the same text over and over only fills the
+   * context, and seeing it once says what it has to say.
+   */
+  private withoutRepeatedLines(text: string): string {
+    const LONG = 1000;
+    const lines = text.split("\n");
+    if (!lines.some((l) => l.length >= LONG)) return text;
+    const earlier = new Map<string, number>();
+    for (const e of this.entries) {
+      if (e.turn !== this.turn || e.message.role !== "tool") continue;
+      for (const l of e.message.content.split("\n")) if (l.length >= LONG && !earlier.has(l)) earlier.set(l, e.seq);
+    }
+    return lines.map((l) => (l.length >= LONG && earlier.has(l) ? `[The same ${l.length}-character line as in an earlier result of this turn (recall id m${earlier.get(l)}).]` : l)).join("\n");
   }
 
   /**
