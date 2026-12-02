@@ -145,6 +145,7 @@ export function readHello(raw: unknown): MachineInfo | undefined {
     installed: installedFrom(i.installed),
     nullDevice: typeof i.nullDevice === "boolean" ? i.nullDevice : undefined,
     pathNames: typeof i.pathNames === "boolean" ? i.pathNames : undefined,
+    ownProc: typeof i.ownProc === "boolean" ? i.ownProc : undefined,
     version: text(i.version, "", 20),
   };
 }

@@ -52,6 +52,20 @@ const CASES: &[Case] = &[
         only: None,
         gap: None,
     },
+    // Every program a command starts can read its own /proc entries (.NET needs them), and sees only this command's
+    // processes, not the rest of the computer's.
+    Case {
+        name: "own-proc",
+        needs: &[],
+        files: &[],
+        steps: &[(
+            "a child reads its own /proc, and sees only its own processes",
+            "",
+            "bash -c 'head -1 /proc/self/status' && n=$(ls -d /proc/[0-9]* | wc -l) && echo \"processes visible: $n\" && [ \"$n\" -lt 20 ]",
+        )],
+        only: Some("unix"),
+        gap: None,
+    },
     Case {
         name: "git",
         needs: &["git"],
@@ -174,11 +188,12 @@ const CASES: &[Case] = &[
 #[ignore = "real toolchains, long: run by the toolchains workflow"]
 fn real_work_in_the_sandbox() {
     let exe = env!("CARGO_BIN_EXE_athena-connect");
-    // Windows: as a person would have it after `athena-connect setup` (this machine runs as administrator).
-    if cfg!(windows) {
-        let setup = std::process::Command::new(exe).arg("setup").output().unwrap();
-        println!("setup: {}", String::from_utf8_lossy(&setup.stdout).trim());
-    }
+    // As a person would have it after `athena-connect setup` (this machine runs as administrator, and Linux's sudo
+    // needs no password here).
+    let setup = std::process::Command::new(exe).arg("setup").output().unwrap();
+    println!("setup: {} {}", String::from_utf8_lossy(&setup.stdout).trim(), String::from_utf8_lossy(&setup.stderr).trim());
+    let helper = athena_connect::setup::helper_for(PathBuf::from(exe));
+    println!("sandbox helper: {}", helper.display());
     let base = tempfile::tempdir().unwrap();
     let os = if cfg!(windows) { "windows" } else { "unix" };
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
@@ -200,7 +215,7 @@ fn real_work_in_the_sandbox() {
         }
         std::fs::create_dir_all(&folder).unwrap();
         let mut f = Folder::new(&folder).unwrap();
-        f.helper = PathBuf::from(exe);
+        f.helper = helper.clone();
         f.enable_commands();
         if f.commands != Support::Available {
             report(case.name, "-", "fail", &format!("commands are off: {:?}", f.commands));

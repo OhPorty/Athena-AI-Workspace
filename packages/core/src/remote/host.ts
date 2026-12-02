@@ -21,6 +21,8 @@ export interface MachineInfo {
   nullDevice?: boolean;
   /** Whether commands there can find a path's drive letter (canonicalize); false on Windows until the person runs athena-connect setup. */
   pathNames?: boolean;
+  /** Linux: whether each command gets its own process list and /proc (false until the person runs athena-connect setup, on Ubuntu). */
+  ownProc?: boolean;
   /** Toolchains already installed there (found outside the sandbox), and the folder each one's programs are in. */
   installed?: Record<string, string>;
   /** Why commands are off, when they are. */

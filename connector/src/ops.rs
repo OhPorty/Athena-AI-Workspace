@@ -62,7 +62,7 @@ impl Folder {
             fence: std::sync::RwLock::new(fence),
             prepared: false,
             probe_log: Vec::new(),
-            helper: std::env::current_exe()?,
+            helper: crate::setup::helper_for(std::env::current_exe()?),
             jobs: Mutex::new(HashMap::new()),
             next_job: Mutex::new(1),
         })

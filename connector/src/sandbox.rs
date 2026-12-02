@@ -180,6 +180,31 @@ pub fn path_names_open() -> bool {
     }
 }
 
+/// Linux: whether commands get their own process list and /proc with this helper (after setup on Ubuntu).
+pub fn private_proc_possible(helper: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        imp::private_proc_possible(helper)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = helper;
+        true
+    }
+}
+
+/// `athena-connect __probe-proc` (Linux).
+pub fn probe_proc() -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        imp::probe_proc()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+}
+
 /// Whether `athena-connect setup` has nothing left to do here: commands can open NUL and find drive letters.
 pub fn devices_open() -> bool {
     null_device_open() && path_names_open()
@@ -242,6 +267,15 @@ mod imp {
 
     pub fn run(fence: &Fence, command: &str) -> i32 {
         use std::os::unix::process::CommandExt;
+        // Its own process list and /proc, where this computer allows it (see private_proc): then, and only then,
+        // /proc is readable (it shows nothing but this command's own processes).
+        let mut fence = fence.clone();
+        match private_proc() {
+            Private::Done(code) => return code,
+            Private::Inside => fence.read_only.push(std::path::PathBuf::from("/proc")),
+            Private::Unavailable => {}
+        }
+        let fence = &fence;
         if let Err(e) = restrict_self(fence) {
             // Never run a command we couldn't confine.
             eprintln!("athena-connect: refusing to run the command, because it couldn't be confined to the folder: {e}");
@@ -251,6 +285,136 @@ mod imp {
         let err = std::process::Command::new(shell).arg("-c").arg(command).exec();
         eprintln!("athena-connect: couldn't start the shell: {err}");
         127
+    }
+
+    /// Where a command runs after private_proc.
+    enum Private {
+        /// In the command's own process namespace, with its own /proc mounted.
+        Inside,
+        /// This computer doesn't allow it (Ubuntu refuses user namespaces to programs without an AppArmor profile
+        /// allowing them; athena-connect setup installs one): commands run as before, without /proc.
+        Unavailable,
+        /// The outside of it: the command ran inside and finished with this exit code.
+        Done(i32),
+    }
+
+    /// Give the command its own process namespace and /proc. Landlock can only open /proc/self as it is when the
+    /// rule is made, the helper's own, so a program the command starts couldn't read its own /proc entries (.NET's
+    /// compiler, for one, can't start without them); and opening all of /proc would show every process on the
+    /// computer. A /proc of its own shows only the command's processes, so it can be opened whole.
+    ///
+    /// The helper unshares a user, mount and PID namespace (mapping you to yourself), then forks: the child is the
+    /// namespace's first process. It mounts a fresh /proc there and starts the command, then waits for it (and
+    /// reaps whatever ends up with it); when it exits, everything left in the namespace goes with it.
+    fn private_proc() -> Private {
+        // Ubuntu without setup doesn't refuse the namespace, it makes a crippled one (mapping yourself into it then
+        // fails, and there's no going back): so it's tried in a throwaway child first.
+        if !namespace_works() {
+            return Private::Unavailable;
+        }
+        unsafe {
+            let (uid, gid) = (libc::getuid(), libc::getgid());
+            if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID) != 0 {
+                return Private::Unavailable;
+            }
+            // From here a failure can't be undone, so it stops the command rather than run it half set up.
+            let map = std::fs::write("/proc/self/uid_map", format!("{uid} {uid} 1\n")).and_then(|_| std::fs::write("/proc/self/setgroups", "deny")).and_then(|_| std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1\n")));
+            if let Err(e) = map {
+                eprintln!("athena-connect: couldn't set up the command's own process list: {e}");
+                return Private::Done(126);
+            }
+            match libc::fork() {
+                -1 => {
+                    eprintln!("athena-connect: couldn't start the command's own process list");
+                    Private::Done(126)
+                }
+                0 => {
+                    // The namespace's first process: its own /proc, unseen outside.
+                    let none = c"none";
+                    let root = c"/";
+                    let proc_ = c"proc";
+                    let at = c"/proc";
+                    // Without its own /proc mounted, the command still runs, as it would without a namespace.
+                    let mounted = libc::mount(none.as_ptr(), root.as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) == 0
+                        && libc::mount(proc_.as_ptr(), at.as_ptr(), proc_.as_ptr(), libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, std::ptr::null()) == 0;
+                    match libc::fork() {
+                        -1 => libc::_exit(126),
+                        0 if mounted => Private::Inside,
+                        0 => Private::Unavailable,
+                        command => {
+                            // Wait for the command, reaping anything else that ends up here meanwhile.
+                            let mut status = 0;
+                            loop {
+                                let pid = libc::waitpid(-1, &mut status, 0);
+                                if pid == command || (pid == -1 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
+                                    break;
+                                }
+                            }
+                            libc::_exit(exit_code(status))
+                        }
+                    }
+                }
+                child => {
+                    let mut status = 0;
+                    while libc::waitpid(child, &mut status, 0) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {}
+                    Private::Done(exit_code(status))
+                }
+            }
+        }
+    }
+
+    /// Whether a user namespace with yourself mapped into it works here, tried in a child that then just exits.
+    fn namespace_works() -> bool {
+        unsafe {
+            let (uid, gid) = (libc::getuid(), libc::getgid());
+            match libc::fork() {
+                -1 => false,
+                0 => {
+                    let ok = libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) == 0
+                        && std::fs::write("/proc/self/uid_map", format!("{uid} {uid} 1\n")).is_ok()
+                        && std::fs::write("/proc/self/setgroups", "deny").is_ok()
+                        && std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1\n")).is_ok();
+                    libc::_exit(if ok { 0 } else { 1 })
+                }
+                child => {
+                    let mut status = 0;
+                    while libc::waitpid(child, &mut status, 0) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {}
+                    libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+                }
+            }
+        }
+    }
+
+    /// A wait status as an exit code (128 + the signal for a killed process, as shells report it).
+    fn exit_code(status: i32) -> i32 {
+        if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else if libc::WIFSIGNALED(status) {
+            128 + libc::WTERMSIG(status)
+        } else {
+            1
+        }
+    }
+
+    /// Whether this computer lets `helper` give commands their own process list (run in a child: unsharing changes
+    /// the process that does it).
+    pub fn private_proc_possible(helper: &std::path::Path) -> bool {
+        std::process::Command::new(helper).arg("__probe-proc").stdin(std::process::Stdio::null()).output().map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("own-proc")).unwrap_or(false)
+    }
+
+    /// `athena-connect __probe-proc`: set up a private /proc and show it works (prints "own-proc" from inside).
+    pub fn probe_proc() -> i32 {
+        match private_proc() {
+            Private::Done(code) => code,
+            Private::Inside => match std::fs::read_to_string("/proc/self/status") {
+                Ok(_) => {
+                    println!("own-proc");
+                    0
+                }
+                Err(_) => 1,
+            },
+            Private::Unavailable => 1,
+        }
     }
 
     fn restrict_self(fence: &Fence) -> Result<(), String> {

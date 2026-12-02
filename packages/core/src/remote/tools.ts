@@ -56,6 +56,10 @@ export function sandboxSetupNeeded(output: string): string | undefined {
   if (/(access is denied|os error 5)[^\n]{0,40}while canonicalizing|failed to canonicalize[^\n]{0,200}(access is denied|os error 5)/i.test(output)) {
     return "find a path's drive letter (canonicalize)";
   }
+  // Linux: a program the command started can't read its own /proc entries until each command gets its own process list.
+  if (/Failed to create CoreCLR, HRESULT: 0x8007000E/i.test(output)) {
+    return "read their own process information (/proc), which .NET needs to start";
+  }
   return undefined;
 }
 
@@ -389,7 +393,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
       const limit = r.code !== 0 && !r.timedOut ? sandboxSetupNeeded(r.output) : undefined;
       if (limit) {
         const machine = host.info.machine;
-        return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[This failed in the sandbox on ${machine}, not in the project: programs there can't ${limit}, which Windows doesn't let sandboxed programs do until it's set up, and cargo, git and Python need it. The person fixes it once by running "athena-connect setup" on ${machine}, which asks them for administrator approval. Tell them that, and carry on with what doesn't need it.]`);
+        return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[This failed in the sandbox on ${machine}, not in the project: programs there can't ${limit}, which the sandbox doesn't allow until it's set up. The person fixes it once by running "athena-connect setup" on ${machine}, which asks them for administrator approval (sudo on Linux). Tell them that, and carry on with what doesn't need it.]`);
       }
       const tip = r.code !== 0 && !r.timedOut ? sandboxTip(command, r.output) : undefined;
       if (tip) return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[${tip}]`);

@@ -94,6 +94,7 @@ describe("installing what a command needs", () => {
     expect(sandboxSetupNeeded("error: Access is denied. (os error 5) writing target/debug/app.exe")).toBeUndefined();
     expect(sandboxSetupNeeded("Caused by:\n  Access is denied. (os error 5) while canonicalizing C:\\Users\\spong\\AppData\\Local\\Temp\\x\\cargo\\registry\\src\\egui-0.38.0")).toContain("drive letter");
     expect(sandboxSetupNeeded("warn: could not canonicalize path Y:\\\nerror: failed to select a version for `winit`")).toBeUndefined();
+    expect(sandboxSetupNeeded("/usr/share/dotnet/sdk/11.0.100/Roslyn/Microsoft.CSharp.Core.targets(97,5): error : Failed to create CoreCLR, HRESULT: 0x8007000E")).toContain("/proc");
     const host = pc(["rust"]).host;
     const fake = { ...host, async request<T>(op: string): Promise<T> {
       if (op === "exec") return { code: 101, timedOut: false, output: "failed to open NUL device for child stdin: Access is denied. (os error 5)" } as T;

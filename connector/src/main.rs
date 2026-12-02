@@ -10,8 +10,9 @@ const HELP: &str = "athena-connect: give your Athena access to one folder on thi
                                    continues your latest conversation in that folder
   athena-connect --new [folder]    the same, in a new conversation
   athena-connect logout            forget this computer's key
-  athena-connect setup             Windows: let commands use NUL and find drive letters (cargo, git and Python
-                                   need them); asks for administrator approval once (--undo removes it)
+  athena-connect setup             let ordinary tools work in the sandbox, once per computer (--undo removes it):
+                                   Windows: NUL and drive letters (asks for administrator approval);
+                                   Linux: each command's own process list (asks for sudo, on Ubuntu)
 ";
 
 fn main() {
@@ -39,6 +40,16 @@ fn main() {
             athena_connect::setup::setup(undo, report)
         }
         // The startup task setup adds (and 0.2.4's): open them again after a restart.
+        // The sandbox helper's probe (Linux): can commands get their own process list and /proc here?
+        Some("__probe-proc") => std::process::exit(sandbox::probe_proc()),
+        // setup's part that runs as root (Linux, through sudo): see setup.rs.
+        Some("__setup-root") => std::process::exit(match athena_connect::setup::linux_root(args.get(2).map(String::as_str) == Some("--undo")) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("athena-connect: {e}");
+                1
+            }
+        }),
         Some("__open-devices" | "__open-null") => std::process::exit(if sandbox::open_devices().is_ok() { 0 } else { 1 }),
         Some("logout") => std::fs::remove_file(client::config_file()).map(|_| println!("This computer's key is forgotten. (Remove it in Athena's settings too.)")).map_err(|_| "This computer wasn't paired.".into()),
         Some("--new" | "-n") => match args.get(2) {

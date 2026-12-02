@@ -17,6 +17,13 @@
 //!   running as SYSTEM from a folder you can write would let anything running as you take over the computer.
 //!
 //! `athena-connect setup --undo` removes the task and the copy (what was opened stays open until the next restart).
+//!
+//! Linux: Landlock can only open /proc/self as it is when the sandbox is made, so a program a command starts
+//! couldn't read its own /proc entries (.NET's compiler, for one, can't start without them), and opening all of /proc
+//! would show every process on the computer. So each command gets its own process list and /proc, in a user
+//! namespace (sandbox.rs). Ubuntu lets only programs with an AppArmor profile that allows it make one; there, setup
+//! asks for sudo once to copy athena-connect where only root can change it (/usr/local/lib/athena-connect) and to
+//! install a profile allowing that copy, and only that copy, a user namespace. Elsewhere there's nothing to do.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -29,8 +36,15 @@ const OLD_TASK: &str = "athena-connect null device";
 /// `athena-connect setup [--undo]`. `report_to`: the approved copy of this, run hidden, writes what went wrong
 /// there for the one that asked for approval to show.
 pub fn setup(undo: bool, report_to: Option<&str>) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = report_to;
+        return linux(undo);
+    }
+    #[allow(unreachable_code)]
     if !cfg!(windows) {
-        println!("Only Windows needs this: commands here can already use /dev/null and find any path.");
+        let _ = report_to;
+        println!("Nothing to set up on this system.");
         return Ok(());
     }
     if !undo && crate::sandbox::devices_open() && task_exists(TASK) && copy_is_current() {
@@ -153,3 +167,118 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     Err(format!("{what} failed: {}", said.trim()))
 }
+
+/// Linux: setup's copy of athena-connect, which only root can change, used as the sandbox helper.
+pub const LINUX_HELPER: &str = "/usr/local/lib/athena-connect/athena-connect";
+/// Linux: the AppArmor profile that lets that copy (only) make a user namespace.
+pub const LINUX_PROFILE: &str = "/etc/apparmor.d/athena-connect";
+
+#[cfg(target_os = "linux")]
+const PROFILE: &str = "# athena-connect: lets its sandbox helper (this copy, which only root can change) give each command its own
+# process list and /proc (a user namespace), which Ubuntu refuses to programs without a profile. Nothing else changes.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile athena-connect /usr/local/lib/athena-connect/athena-connect flags=(unconfined) {
+  userns,
+
+  include if exists <local/athena-connect>
+}
+";
+
+/// The sandbox helper to use: on Linux, setup's protected copy when it's this very athena-connect (only that copy
+/// may make the namespace on Ubuntu); otherwise athena-connect itself.
+pub fn helper_for(exe: PathBuf) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        let copy = PathBuf::from(LINUX_HELPER);
+        if same_bytes(&exe, &copy) {
+            return copy;
+        }
+    }
+    exe
+}
+
+#[cfg(target_os = "linux")]
+fn same_bytes(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux(undo: bool) -> Result<(), String> {
+    use crate::sandbox::private_proc_possible;
+    use std::path::Path;
+    let me = std::env::current_exe().map_err(|e| format!("couldn't find athena-connect itself: {e}"))?;
+    let copy = Path::new(LINUX_HELPER);
+    if undo {
+        if !copy.exists() && !Path::new(LINUX_PROFILE).exists() {
+            println!("Nothing to remove.");
+            return Ok(());
+        }
+        println!("Removing the AppArmor profile and athena-connect's copy needs sudo (your password):");
+        let ok = Command::new("sudo").arg(&me).args(["__setup-root", "--undo"]).status().map(|s| s.success()).unwrap_or(false);
+        if !ok {
+            return Err("it wasn't removed (sudo was refused or failed)".into());
+        }
+        println!("Removed. Commands run without their own process list again (.NET's compiler, for one, can't start).");
+        return Ok(());
+    }
+    if private_proc_possible(&me) {
+        println!("Nothing to set up: this computer lets the sandbox give each command its own process list already.");
+        return Ok(());
+    }
+    if same_bytes(&me, copy) && private_proc_possible(copy) {
+        println!("Already set up: each command in the sandbox gets its own process list.");
+        return Ok(());
+    }
+    let restricted = std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").map(|v| v.trim() == "1").unwrap_or(false);
+    if !restricted {
+        return Err("this computer doesn't let programs have their own process list (user namespaces are off), and it isn't Ubuntu's AppArmor restriction, which is the one setup can lift. Commands still run, without /proc; .NET's compiler, for one, can't start".into());
+    }
+    println!("Ubuntu lets only programs with an AppArmor profile give themselves their own process list. setup copies athena-connect to {LINUX_HELPER}, where only root can change it, and installs a profile allowing that copy (and nothing else) to; so it asks for sudo (your password):");
+    let ok = Command::new("sudo").arg(&me).arg("__setup-root").status().map(|s| s.success()).unwrap_or(false);
+    if !ok {
+        return Err("it wasn't done (sudo was refused or failed); nothing was changed".into());
+    }
+    if private_proc_possible(copy) {
+        println!("Done: each command in the sandbox gets its own process list and /proc (nothing else on this computer is visible to it).");
+        Ok(())
+    } else {
+        Err("the profile is installed, but the sandbox still can't have its own process list; commands run without /proc as before".into())
+    }
+}
+
+/// setup's part that runs as root (through sudo): the protected copy and the AppArmor profile, or (undo) removing them.
+#[cfg(target_os = "linux")]
+pub fn linux_root(undo: bool) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("this part runs as root (athena-connect setup runs it through sudo)".into());
+    }
+    let dir = std::path::Path::new(LINUX_HELPER).parent().ok_or("no folder for the copy")?;
+    if undo {
+        let _ = Command::new("apparmor_parser").args(["-R", LINUX_PROFILE]).output();
+        let _ = std::fs::remove_file(LINUX_PROFILE);
+        let _ = std::fs::remove_dir_all(dir);
+        return Ok(());
+    }
+    let me = std::env::current_exe().map_err(|e| format!("couldn't find athena-connect itself: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't make {}: {e}", dir.display()))?;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+    // In place all at once: a half-written helper is never started.
+    let partial = dir.join(".athena-connect.new");
+    std::fs::copy(&me, &partial).map_err(|e| format!("couldn't copy athena-connect: {e}"))?;
+    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    std::fs::rename(&partial, LINUX_HELPER).map_err(|e| format!("couldn't put the copy in place: {e}"))?;
+    std::fs::write(LINUX_PROFILE, PROFILE).map_err(|e| format!("couldn't write {LINUX_PROFILE}: {e}"))?;
+    run(Command::new("apparmor_parser").args(["-r", LINUX_PROFILE]), "loading the AppArmor profile")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn linux_root(_undo: bool) -> Result<(), String> {
+    Err("this is for Linux".into())
+}
+

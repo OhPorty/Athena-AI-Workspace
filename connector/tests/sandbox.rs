@@ -62,3 +62,30 @@ fn commands_work_inside_and_cannot_touch_anything_outside() {
     let (ok, out) = confined(&folder, &temp, "uname -s && which sh");
     assert!(ok, "{out}");
 }
+
+/// Where each command gets its own process list (after `athena-connect setup` on Ubuntu): a program the command
+/// starts reads its own /proc entries, sees only the command's processes, and nothing of any other process.
+#[test]
+fn a_command_has_its_own_process_list_where_the_system_allows_it() {
+    let helper = athena_connect::setup::helper_for(std::path::PathBuf::from(env!("CARGO_BIN_EXE_athena-connect")));
+    if !private_proc_possible(&helper) {
+        println!("skipped: this computer doesn't give the sandbox its own process list (run athena-connect setup)");
+        return;
+    }
+    let base = tempfile::tempdir().unwrap();
+    let folder = base.path().join("project");
+    let temp = base.path().join("tmp");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut outside = Command::new("sleep").arg("30").spawn().unwrap();
+    let fence = Fence::for_folder(&folder, &temp);
+    let script = format!("bash -c 'head -1 /proc/self/status'; echo visible=$(ls -d /proc/[0-9]* | wc -l); cat /proc/{}/cmdline 2>&1 | head -c 40; echo; cat /proc/1/environ > /dev/null && echo own-init-readable", outside.id());
+    let out = Command::new(&helper).arg("__run").arg(serde_json::to_string(&fence).unwrap()).arg(&script).current_dir(&folder).env("TMPDIR", &temp).output().unwrap();
+    let _ = outside.kill();
+    let _ = outside.wait();
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("Name:\tbash") || text.contains("Name:\thead"), "a child reads its own /proc: {text}");
+    let visible: usize = text.split("visible=").nth(1).and_then(|s| s.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(999);
+    assert!(visible < 10, "only the command's own processes are visible: {text}");
+    assert!(!text.contains("sleep"), "a process outside isn't visible at all: {text}");
+}
