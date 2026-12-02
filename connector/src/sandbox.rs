@@ -78,7 +78,7 @@ pub fn toolchains(folder: &Path) -> Vec<PathBuf> {
 fn system_folders() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
-        ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(|k| std::env::var_os(k)).map(PathBuf::from).collect()
+        ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect()
     }
     #[cfg(not(windows))]
     {
