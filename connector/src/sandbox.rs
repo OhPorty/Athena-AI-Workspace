@@ -234,28 +234,36 @@ mod imp {
 mod toolchain_tests {
     use super::*;
 
-    fn pick(path: &[&str], rustup: Option<&str>) -> Vec<String> {
-        let home = Path::new("/home/sam");
-        let folder = Path::new("/work/proj");
-        let path = path.iter().map(PathBuf::from).collect();
-        program_folders(Some(home), folder, rustup.map(PathBuf::from), None, path, &[PathBuf::from("/usr")], |_| true).iter().map(|p| p.to_string_lossy().into_owned()).collect()
+    /// A path written Unix-style, made absolute on this system (Windows needs a drive: "/home/sam" is C:\home\sam).
+    fn abs(s: &str) -> PathBuf {
+        if cfg!(windows) && s.starts_with('/') {
+            PathBuf::from(format!("C:{}", s.replace('/', "\\")))
+        } else {
+            PathBuf::from(s)
+        }
+    }
+
+    fn pick(path: &[&str], rustup: Option<&str>) -> Vec<PathBuf> {
+        let path = path.iter().map(|p| abs(p)).collect();
+        program_folders(Some(&abs("/home/sam")), &abs("/work/proj"), rustup.map(abs), None, path, &[abs("/usr")], |_| true)
     }
 
     #[test]
     fn a_toolchain_on_another_drive_is_opened_like_one_in_the_user_folder() {
         let got = pick(&["/data/dev/rust/cargo/bin", "/usr/bin"], Some("/data/dev/rust/rustup"));
-        assert!(got.contains(&"/data/dev/rust/cargo/bin".to_string()), "{got:?}");
-        assert!(got.contains(&"/data/dev/rust/rustup".to_string()), "{got:?}");
-        assert!(got.contains(&"/home/sam/.cargo/bin".to_string()) && got.contains(&"/home/sam/.rustup".to_string()), "{got:?}");
-        assert!(!got.iter().any(|p| p.starts_with("/usr")), "system folders are readable already: {got:?}");
+        for want in ["/data/dev/rust/cargo/bin", "/data/dev/rust/rustup", "/home/sam/.cargo/bin", "/home/sam/.rustup"] {
+            assert!(got.contains(&abs(want)), "{want} wasn't opened: {got:?}");
+        }
+        assert!(!got.iter().any(|p| p.starts_with(abs("/usr"))), "system folders are readable already: {got:?}");
     }
 
     #[test]
     fn never_opens_what_would_show_around_the_folder_or_your_files() {
-        let got = pick(&["/", "/home", "/home/sam", "/home/sam/Documents", "/home/other/bin", "/work", "/work/proj/bin", "relative/bin", "/home/sam/tools/bin"], None);
-        for bad in ["/", "/home", "/home/sam", "/home/sam/Documents", "/home/other/bin", "/work", "/work/proj/bin", "relative/bin"] {
-            assert!(!got.contains(&bad.to_string()), "{bad} was opened: {got:?}");
+        let bad = ["/", "/home", "/home/sam", "/home/sam/Documents", "/home/other/bin", "/work", "/work/proj/bin", "relative/bin"];
+        let got = pick(&[&bad[..], &["/home/sam/tools/bin"]].concat(), None);
+        for b in bad {
+            assert!(!got.contains(&abs(b)), "{b} was opened: {got:?}");
         }
-        assert!(got.contains(&"/home/sam/tools/bin".to_string()), "{got:?}");
+        assert!(got.contains(&abs("/home/sam/tools/bin")), "{got:?}");
     }
 }
