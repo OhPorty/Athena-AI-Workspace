@@ -133,6 +133,20 @@ const CASES: &[Case] = &[
         only: Some("windows"),
         gap: None,
     },
+    // Not a toolchain: a venv's Python and ensurepip one step at a time, seen from inside the sandbox (making a venv
+    // fails there, and venv hides what ensurepip said).
+    Case {
+        name: "diagnose-python",
+        needs: &["python"],
+        files: &[],
+        steps: &[
+            ("venv without pip", "python -m venv --without-pip .v", ""),
+            ("its Python: start-up file, private temp folder", ".v\\Scripts\\python -c \"import sys, os, tempfile; print('prefix', sys.prefix, 'isolated', sys.flags.isolated); print('PYTHONPATH', os.environ.get('PYTHONPATH')); import sitecustomize; print('site', sitecustomize.__file__); d = tempfile.mkdtemp(); open(os.path.join(d, 'x'), 'w').write('x'); print('temp ok', d)\"", ""),
+            ("ensurepip, with what it says", ".v\\Scripts\\python -m ensurepip --upgrade --default-pip", ""),
+        ],
+        only: Some("windows"),
+        gap: None,
+    },
     Case {
         name: "msys",
         needs: &["git"],

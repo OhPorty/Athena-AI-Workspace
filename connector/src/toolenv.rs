@@ -49,7 +49,15 @@ pub fn for_commands(temp: &Path, path: Vec<PathBuf>) -> (Vec<(String, std::ffi::
     // Linux: a private runtime folder (what XDG_RUNTIME_DIR names is /run/user/<you>, where your session's sockets
     // are); .NET keeps its named mutexes' files there when it's set, instead of a /tmp the sandbox can't write.
     #[cfg(unix)]
-    put("XDG_RUNTIME_DIR", temp.join("run").into());
+    {
+        // It has to exist, private to you (the spec's mode); .NET doesn't make it.
+        use std::os::unix::fs::PermissionsExt;
+        let run = temp.join("run");
+        if std::fs::create_dir_all(&run).is_ok() {
+            let _ = std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700));
+        }
+        put("XDG_RUNTIME_DIR", run.into());
+    }
     if std::env::var_os("GOROOT").is_none() {
         if let Some(root) = goroot() {
             put("GOROOT", root.into());
