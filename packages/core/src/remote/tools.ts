@@ -251,9 +251,13 @@ export function remoteTools(host: RemoteHost): Tool[] {
     const program = missingProgram(output);
     if (!program) return undefined;
     const kit = Object.entries(TOOLCHAINS).find(([, t]) => t.programs.includes(program));
-    if (!kit || !host.info.installable?.includes(kit[0])) return undefined;
+    if (!kit) return undefined;
     const [id, { name }] = kit;
     const machine = host.info.machine;
+    // Installed there, but the sandbox can't reach it: installing again wouldn't help, so nothing is offered.
+    const at = host.info.installed?.[id];
+    if (at) return { installed: false, note: `[${name} is installed on ${machine} (in ${at}), but commands here can't reach it, so installing it again wouldn't help. Tell the person; the connector on ${machine} may need updating.]` };
+    if (!host.info.installable?.includes(id)) return undefined;
     const no = `[${program} isn't installed on ${machine}, and the person chose not to install ${name} there (or didn't answer). Don't try to install it yourself: carry on without it, and say what you couldn't run or check.]`;
     if (declined.has(id)) return { installed: false, note: no };
     const yes = await ctx.ask({

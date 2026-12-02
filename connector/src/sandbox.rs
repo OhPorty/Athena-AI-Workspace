@@ -47,7 +47,8 @@ impl Fence {
     #[cfg(not(windows))]
     pub fn for_folder(folder: &Path, temp: &Path) -> Fence {
         let mut read_only: Vec<PathBuf> = SYSTEM_READ_ONLY.iter().map(PathBuf::from).filter(|p| p.exists()).collect();
-        read_only.extend(toolchains());
+        let tools: Vec<PathBuf> = toolchains(folder).into_iter().filter(|t| !read_only.iter().any(|s| t.starts_with(s))).collect();
+        read_only.extend(tools);
         let shell = if Path::new("/bin/bash").exists() { "bash" } else { "sh" };
         Fence { read_write: vec![folder.to_path_buf(), temp.to_path_buf(), PathBuf::from("/dev")], read_only, container: None, shell: Some(shell.into()), drive: None }
     }
@@ -56,25 +57,66 @@ impl Fence {
     /// (Windows' own folders are readable to every container already).
     #[cfg(windows)]
     pub fn for_folder(folder: &Path, temp: &Path) -> Fence {
-        Fence { read_write: vec![folder.to_path_buf(), temp.to_path_buf()], read_only: toolchains(), container: Some(imp::container_name(folder)), shell: Some("powershell".into()), drive: None }
+        Fence { read_write: vec![folder.to_path_buf(), temp.to_path_buf()], read_only: toolchains(folder), container: Some(imp::container_name(folder)), shell: Some("powershell".into()), drive: None }
     }
 }
 
-/// Toolchains installed for this user, readable (not writable) by commands.
+/// Toolchain folders in your user folder, where installers put them by default.
+const HOME_TOOLCHAINS: &[&str] = &[".cargo/bin", ".rustup", ".local/bin", ".local/lib", ".nvm", ".bun", ".deno", ".pyenv", "go/bin", ".dotnet"];
+
+/// Toolchains installed on this computer, readable (not writable) by commands: the usual folders in your user
+/// folder, Rust's homes (RUSTUP_HOME, CARGO_HOME's bin), and every program folder on PATH, wherever it is (a
+/// toolchain on another drive, like H:\dev\rust\cargo\bin, is as much yours as one in your user folder).
 /// Only program folders: not ~/.cargo itself, which holds crates.io tokens (commands get their own CARGO_HOME).
-#[cfg(not(windows))]
-pub fn toolchains() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return vec![] };
-    [".cargo/bin", ".rustup", ".local/bin", ".local/lib", ".nvm", ".bun", ".deno", ".pyenv", "go/bin", ".dotnet"]
-        .iter()
-        .map(|d| home.join(d))
-        .filter(|p| p.exists())
-        .collect()
+pub fn toolchains(folder: &Path) -> Vec<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    program_folders(dirs::home_dir().as_deref(), folder, var("RUSTUP_HOME"), var("CARGO_HOME"), path, &system_folders(), |p| p.is_dir())
 }
 
-#[cfg(windows)]
-pub fn toolchains() -> Vec<PathBuf> {
-    imp::toolchains()
+/// Folders every command can read already, so there's nothing to open.
+fn system_folders() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(|k| std::env::var_os(k)).map(PathBuf::from).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        SYSTEM_READ_ONLY.iter().map(PathBuf::from).collect()
+    }
+}
+
+/// Which of these folders commands may read and run from. Never a drive's root, your user folder, anything above it
+/// or above the project folder (that would show what's around them), another user's folder, a folder directly in
+/// your user folder (Documents, Desktop) or AppData itself.
+fn program_folders(home: Option<&Path>, folder: &Path, rustup_home: Option<PathBuf>, cargo_home: Option<PathBuf>, path: Vec<PathBuf>, system: &[PathBuf], is_dir: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let known: Vec<PathBuf> = home.map(|h| HOME_TOOLCHAINS.iter().map(|d| d.split('/').fold(h.to_path_buf(), |p, part| p.join(part))).collect()).unwrap_or_default();
+    let candidates = known.iter().cloned().chain(rustup_home).chain(cargo_home.map(|c| c.join("bin"))).chain(path);
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in candidates {
+        let lower = p.to_string_lossy().to_lowercase().replace('/', "\\");
+        let named = p.components().filter(|c| matches!(c, std::path::Component::Normal(_))).count();
+        let ok = p.is_absolute()
+            && named > 0
+            && !folder.starts_with(&p)
+            && !p.starts_with(folder)
+            && !system.iter().any(|s| p.starts_with(s))
+            && !lower.contains("windowsapps")
+            && !lower.ends_with("\\appdata\\local")
+            && !lower.ends_with("\\appdata\\roaming")
+            && match home {
+                Some(h) if h.starts_with(&p) => false,
+                Some(h) if p.starts_with(h) => known.contains(&p) || p.components().count() >= h.components().count() + 2,
+                Some(h) => h.parent().is_none_or(|users| !p.starts_with(users)),
+                None => true,
+            }
+            && is_dir(&p);
+        if ok && !out.iter().any(|x| p.starts_with(x)) {
+            out.retain(|x| !x.starts_with(&p));
+            out.push(p);
+        }
+    }
+    out
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -185,5 +227,35 @@ mod imp {
     pub fn run(_fence: &Fence, _command: &str) -> i32 {
         eprintln!("athena-connect: {NOT_YET}");
         126
+    }
+}
+
+#[cfg(test)]
+mod toolchain_tests {
+    use super::*;
+
+    fn pick(path: &[&str], rustup: Option<&str>) -> Vec<String> {
+        let home = Path::new("/home/sam");
+        let folder = Path::new("/work/proj");
+        let path = path.iter().map(PathBuf::from).collect();
+        program_folders(Some(home), folder, rustup.map(PathBuf::from), None, path, &[PathBuf::from("/usr")], |_| true).iter().map(|p| p.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn a_toolchain_on_another_drive_is_opened_like_one_in_the_user_folder() {
+        let got = pick(&["/data/dev/rust/cargo/bin", "/usr/bin"], Some("/data/dev/rust/rustup"));
+        assert!(got.contains(&"/data/dev/rust/cargo/bin".to_string()), "{got:?}");
+        assert!(got.contains(&"/data/dev/rust/rustup".to_string()), "{got:?}");
+        assert!(got.contains(&"/home/sam/.cargo/bin".to_string()) && got.contains(&"/home/sam/.rustup".to_string()), "{got:?}");
+        assert!(!got.iter().any(|p| p.starts_with("/usr")), "system folders are readable already: {got:?}");
+    }
+
+    #[test]
+    fn never_opens_what_would_show_around_the_folder_or_your_files() {
+        let got = pick(&["/", "/home", "/home/sam", "/home/sam/Documents", "/home/other/bin", "/work", "/work/proj/bin", "relative/bin", "/home/sam/tools/bin"], None);
+        for bad in ["/", "/home", "/home/sam", "/home/sam/Documents", "/home/other/bin", "/work", "/work/proj/bin", "relative/bin"] {
+            assert!(!got.contains(&bad.to_string()), "{bad} was opened: {got:?}");
+        }
+        assert!(got.contains(&"/home/sam/tools/bin".to_string()), "{got:?}");
     }
 }

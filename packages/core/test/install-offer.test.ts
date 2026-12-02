@@ -4,12 +4,12 @@ import { missingProgram, remoteTools } from "../src/remote/tools.ts";
 import type { RemoteHost } from "../src/remote/host.ts";
 import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
 
-function pc(installable?: string[]) {
+function pc(installable?: string[], present?: Record<string, string>) {
   let installed = false;
   const calls: string[] = [];
   const host: RemoteHost = {
     connected: true,
-    info: { machine: "PORTYPC", os: "windows", shell: "powershell", folder: "H:\\proj", commands: true, version: "0.2.2", installable },
+    info: { machine: "PORTYPC", os: "windows", shell: "powershell", folder: "H:\\proj", commands: true, version: "0.2.2", installable, installed: present },
     async request<T>(op: string, args: Record<string, unknown>): Promise<T> {
       calls.push(op === "install" ? `install ${args.toolchain}` : `${op} ${args.command}`);
       if (op === "install") {
@@ -73,5 +73,17 @@ describe("installing what a command needs", () => {
     const unknown = remoteTools(pc(["rust"]).host).find((t) => t.name === "bash")!;
     await unknown.run({ command: "ffmpeg -version" }, ctxAnswering(true, asked));
     expect(asked).toHaveLength(0);
+  });
+
+  it("doesn't offer to install what's installed there but out of the sandbox's reach, and says so", async () => {
+    const { host, calls } = pc(["rust"], { rust: "H:\\dev\\rust\\cargo\\bin" });
+    const asked: PermissionRequest[] = [];
+    const bash = remoteTools(host).find((t) => t.name === "bash")!;
+    const r = await bash.run({ command: "cargo build" }, ctxAnswering(true, asked));
+    expect(asked).toHaveLength(0);
+    expect(calls).toEqual(["exec cargo build"]);
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain("Rust (rustup, cargo, rustc) is installed on PORTYPC (in H:\\dev\\rust\\cargo\\bin)");
+    expect(r.content).not.toContain("isn't installed");
   });
 });

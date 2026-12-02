@@ -118,6 +118,16 @@ export function disconnectedHost(workspace: string): RemoteHost {
   };
 }
 
+/** Toolchains a connector found installed, and where: short ids, a folder each (shown to the model, so kept short). */
+function installedFrom(v: unknown): Record<string, string> | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [id, dir] of Object.entries(v).slice(0, 20)) {
+    if (/^[a-z]{1,20}$/.test(id) && typeof dir === "string" && dir.trim()) out[id] = dir.trim().replace(/[\r\n\]\[]/g, " ").slice(0, 300);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** Plain checks on what a connector says about itself. */
 export function readHello(raw: unknown): MachineInfo | undefined {
   const h = raw as { type?: string; info?: Partial<MachineInfo> };
@@ -132,6 +142,7 @@ export function readHello(raw: unknown): MachineInfo | undefined {
     commands: i.commands === true,
     commandsOff: i.commands === true ? undefined : text(i.commandsOff, "commands can't be confined to the folder there", 300),
     installable: Array.isArray(i.installable) ? i.installable.filter((t): t is string => typeof t === "string" && /^[a-z]{1,20}$/.test(t)).slice(0, 20) : undefined,
+    installed: installedFrom(i.installed),
     version: text(i.version, "", 20),
   };
 }

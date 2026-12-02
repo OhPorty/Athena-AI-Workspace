@@ -17,6 +17,8 @@ export interface MachineInfo {
   commands: boolean;
   /** Toolchains the connector can install there when a command needs one and the person says yes (e.g. "rust"). */
   installable?: string[];
+  /** Toolchains already installed there (found outside the sandbox), and the folder each one's programs are in. */
+  installed?: Record<string, string>;
   /** Why commands are off, when they are. */
   commandsOff?: string;
   version: string;

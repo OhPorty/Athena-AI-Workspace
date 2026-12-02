@@ -8,8 +8,9 @@
 //!   and a low integrity label: containers run at low integrity, and Windows
 //!   doesn't let those write to anything labelled higher, whatever the
 //!   permissions say (the same label Windows gives AppData\LocalLow);
-//! - your toolchains (Rust, Node, Python... under your user folder): read and
-//!   run, to a capability every container gets.
+//! - your toolchains (Rust, Node, Python...: the program folders on PATH and
+//!   Rust's homes, on any drive; see sandbox::toolchains): read and run, to a
+//!   capability every container gets.
 //!
 //! System folders (Windows, Program Files) already let containers read them.
 //! Nothing else under your user folder does: documents, SSH keys and other
@@ -63,21 +64,6 @@ pub fn container_name(folder: &Path) -> String {
         h = h.wrapping_mul(0x100_0000_01b3);
     }
     format!("athena-connect.{h:016x}")
-}
-
-/// Program folders under your user folder (from PATH), plus Rust's.
-pub fn toolchains() -> Vec<PathBuf> {
-    let Some(home) = dirs::home_dir() else { return vec![] };
-    let depth = home.components().count();
-    let mut out: Vec<PathBuf> = [".cargo\\bin", ".rustup"].iter().map(|d| home.join(d)).filter(|p| p.is_dir()).collect();
-    for p in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        let lower = p.to_string_lossy().to_lowercase();
-        // Only folders well inside your user folder (never the user folder or AppData itself), and not app aliases.
-        if p.starts_with(&home) && p.components().count() >= depth + 2 && p.is_dir() && !lower.contains("windowsapps") && !lower.ends_with("\\appdata\\local") && !lower.ends_with("\\appdata\\roaming") && !out.iter().any(|x| p.starts_with(x)) {
-            out.push(p);
-        }
-    }
-    out
 }
 
 /// Before the first command: check the folder's drive can enforce permissions, create the

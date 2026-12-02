@@ -84,7 +84,12 @@ impl Folder {
         if !crate::install::installable().contains(&id) {
             return err(format!("this computer can't install {id} through athena-connect"));
         }
-        let installed = crate::install::install(id, &self.temp)?;
+        // Already here (an older Athena didn't know): nothing to install, only to let commands reach it.
+        let present = crate::install::installed().into_iter().find(|(t, _)| *t == id);
+        let installed = match present {
+            Some((_, dir)) => format!("it was already installed, in {}", dir.display()),
+            None => crate::install::install(id)?,
+        };
         // The new toolchain's folders, readable (not writable) by commands, like the others.
         let mut fence = self.fence.write().unwrap();
         fence.read_only = Fence::for_folder(self.jail.root(), &self.temp).read_only;
@@ -357,7 +362,8 @@ impl Folder {
             cmd.env("APPDATA", d);
         }
         if let Some(home) = dirs::home_dir() {
-            if home.join(".rustup").exists() {
+            // Rust installed elsewhere (RUSTUP_HOME set, e.g. on another drive) keeps its home; otherwise the usual one.
+            if std::env::var_os("RUSTUP_HOME").is_none_or(|v| v.is_empty()) && home.join(".rustup").exists() {
                 cmd.env("RUSTUP_HOME", home.join(".rustup"));
             }
             let cargo_bin = home.join(".cargo").join("bin");
