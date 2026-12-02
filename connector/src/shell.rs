@@ -2,13 +2,27 @@
 
 /// Defined before every command: whether what ran since error number `since` succeeded. A program's exit code is
 /// what counts for programs, and a PowerShell command's own error for those; lines a program wrote to its error
-/// output (Windows PowerShell turns them into errors under `2>&1`) aren't failures.
-pub const POWERSHELL_PRELUDE: &str = "function __AthenaOk($since) { $n = $Error.Count - $since; $bad = 0; if ($n -gt 0) { $bad = @($Error | Select-Object -First $n | Where-Object { $_.FullyQualifiedErrorId -notlike 'NativeCommandError*' }).Count }; return (($global:LASTEXITCODE -eq 0) -and ($bad -eq 0)) }";
+/// output (Windows PowerShell turns them into errors under `2>&1`) aren't failures. In a command that asks for
+/// errors to be ignored (`-ErrorAction SilentlyContinue`; Windows PowerShell still records them), only exit codes
+/// count: see `quiets_errors`.
+pub const POWERSHELL_PRELUDE: &str = "function __AthenaOk($since) { if ($script:__athenaQuiet) { return ($global:LASTEXITCODE -eq 0) }; $n = $Error.Count - $since; $bad = 0; if ($n -gt 0) { $bad = @($Error | Select-Object -First $n | Where-Object { $_.FullyQualifiedErrorId -notlike 'NativeCommandError*' }).Count }; return (($global:LASTEXITCODE -eq 0) -and ($bad -eq 0)) }";
+
+/// Whether a command asks PowerShell to ignore its errors (`-ErrorAction SilentlyContinue`, `-ea 0`, or the
+/// preference variable): then a command's own errors are what it chose not to treat as failures.
+pub fn quiets_errors(command: &str) -> bool {
+    let c = command.to_lowercase();
+    let words: Vec<&str> = c.split_whitespace().collect();
+    words.windows(2).any(|w| matches!(w[0], "-erroraction" | "-ea") && matches!(w[1].trim_matches(|ch| ch == '\'' || ch == '"' || ch == ';'), "silentlycontinue" | "0"))
+        || c.split_whitespace().collect::<String>().contains("$erroractionpreference='silentlycontinue'")
+        || c.split_whitespace().collect::<String>().contains("$erroractionpreference=\"silentlycontinue\"")
+}
 
 /// A command as Windows PowerShell can run it:
 /// - `a && b` runs b only if a succeeded, `a || b` only if it failed (Windows PowerShell has neither);
 /// - `2>&1` is dropped: the connector collects a command's error output with its output already, and under it
 ///   Windows PowerShell turns every line a program writes there (like cargo's "Compiling …") into an error;
+/// - `where x` at the start of a command becomes `where.exe x`: in PowerShell `where` is Where-Object (a filter),
+///   so it would find nothing and say nothing; `| where { ... }` stays the filter;
 /// - `| head -n 5` and `| tail -n 5` become `Select-Object -First 5` / `-Last 5` (Windows has no head or tail);
 /// - before `Select-Object -First`, what feeds it runs to the end first (`(cargo search x) | Select-Object -First 5`):
 ///   otherwise PowerShell stops the program once it has enough lines, and its exit code becomes -1, a failure,
@@ -74,8 +88,19 @@ pub fn for_powershell(command: &str) -> String {
         i += 1;
     }
     for part in parts.iter_mut() {
-        if let Some(piped) = pipeline(&part.1) {
-            part.1 = piped;
+        let statements = split_top(&part.1, ';');
+        let mut any = false;
+        let fixed: Vec<String> = statements
+            .iter()
+            .map(|s| {
+                let s2 = program_finder(s).unwrap_or_else(|| s.clone());
+                let s3 = pipeline(&s2).unwrap_or_else(|| s2.clone());
+                any |= &s3 != s;
+                s3
+            })
+            .collect();
+        if any {
+            part.1 = fixed.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ");
             changed = true;
         }
     }
@@ -95,10 +120,22 @@ pub fn for_powershell(command: &str) -> String {
     out
 }
 
+/// `where x` (the Unix-style program finder) as `where.exe x`, when it starts a statement.
+fn program_finder(statement: &str) -> Option<String> {
+    let t = statement.trim_start();
+    let lower = t.to_lowercase();
+    let rest = lower.strip_prefix("where ")?;
+    let first = rest.trim_start().chars().next()?;
+    if first == '{' || first == '-' || first == '(' || first == '$' {
+        return None;
+    }
+    Some(format!("where.exe {}", t[6..].trim_start()))
+}
+
 /// A pipeline with head/tail translated and whatever feeds `Select-Object -First` run to the end first, or None
 /// when there's nothing to change.
 fn pipeline(part: &str) -> Option<String> {
-    let mut stages = split_pipes(part);
+    let mut stages = split_top(part, '|');
     if stages.len() < 2 {
         return None;
     }
@@ -147,8 +184,8 @@ fn is_select_first(stage: &str) -> bool {
     matches!(words.next(), Some("select-object" | "select")) && words.any(|w| w.starts_with("-f"))
 }
 
-/// A command split at its pipes (`|` outside quotes, brackets and braces).
-fn split_pipes(command: &str) -> Vec<String> {
+/// A command split at `sep` (`|` or `;`) outside quotes, brackets and braces.
+fn split_top(command: &str, sep: char) -> Vec<String> {
     let mut stages = vec![String::new()];
     let mut quote: Option<char> = None;
     let mut depth = 0i32;
@@ -185,7 +222,7 @@ fn split_pipes(command: &str) -> Vec<String> {
                     depth -= 1;
                     current.push(c);
                 }
-                '|' if depth == 0 => stages.push(String::new()),
+                c if c == sep && depth == 0 => stages.push(String::new()),
                 _ => current.push(c),
             },
         }
@@ -196,6 +233,25 @@ fn split_pipes(command: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::for_powershell;
+
+    #[test]
+    fn where_finds_programs_unless_it_filters() {
+        assert_eq!(for_powershell("where gcc 2>&1; where g++ 2>&1; where clang 2>&1"), "where.exe gcc; where.exe g++; where.exe clang");
+        assert_eq!(for_powershell("where link.exe"), "where.exe link.exe");
+        assert_eq!(for_powershell("Get-Process | where { $_.CPU -gt 10 }"), "Get-Process | where { $_.CPU -gt 10 }");
+        assert_eq!(for_powershell("Get-ChildItem | where Name -like 'a*'"), "Get-ChildItem | where Name -like 'a*'");
+        assert_eq!(for_powershell("echo 'where x'; ls"), "echo 'where x'; ls");
+    }
+
+    #[test]
+    fn ignored_errors_are_recognised() {
+        use super::quiets_errors;
+        assert!(quiets_errors("Get-ChildItem 'C:\\nope' -ErrorAction SilentlyContinue | Select-Object Name"));
+        assert!(quiets_errors("gci x -ea 0"));
+        assert!(quiets_errors("$ErrorActionPreference = 'SilentlyContinue'; gci x"));
+        assert!(!quiets_errors("Get-ChildItem x -ErrorAction Stop"));
+        assert!(!quiets_errors("cargo build"));
+    }
 
     #[test]
     fn head_and_tail_become_select_object_and_first_lets_the_program_finish() {

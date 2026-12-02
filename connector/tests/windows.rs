@@ -154,3 +154,25 @@ fn setup_lets_sandboxed_cargo_unpack_packages_and_use_nul_and_survives_a_restart
     assert!(!Command::new("schtasks").args(["/Query", "/TN", TASK]).output().unwrap().status.success());
     assert!(!copy.exists());
 }
+
+/// Bash habits in PowerShell: `where x` finds programs, and a command that asks for its errors to be ignored
+/// (-ErrorAction SilentlyContinue, which PowerShell still records) isn't reported as failed for them.
+#[test]
+fn where_finds_programs_and_ignored_errors_are_not_failures() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = base.path().join("habits");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut f = Folder::new(&folder).unwrap();
+    f.helper = PathBuf::from(env!("CARGO_BIN_EXE_athena-connect"));
+    f.enable_commands();
+    assert_eq!(f.commands, Support::Available);
+    let run = |command: &str| f.handle("exec", &json!({ "command": command, "timeoutMs": 60000 })).unwrap();
+    let out = run("Get-ChildItem 'no-such-folder' -ErrorAction SilentlyContinue | Select-Object Name; 'done'");
+    assert_eq!(out["code"], 0, "{out}");
+    assert!(out["output"].as_str().unwrap().contains("done"), "{out}");
+    let out = run("where cmd");
+    assert!(out["output"].as_str().unwrap().to_lowercase().contains("cmd.exe"), "{out}");
+    // A real failure still is one.
+    let out = run("Get-ChildItem 'no-such-folder'");
+    assert_ne!(out["code"], 0, "{out}");
+}

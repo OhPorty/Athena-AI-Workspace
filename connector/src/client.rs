@@ -152,6 +152,11 @@ pub fn run(folder: &Path, fresh: bool) -> Result<(), String> {
 
     println!("{TEAL}{BOLD}Athena has access to {root}{RESET}");
     println!("{DIM}Only this folder: anything outside it is refused here, on this computer.{RESET}");
+    // Your choice, but worth knowing: commands stay in the sandbox either way, while athena-connect's own reading
+    // and writing for Athena is then done with administrator rights, kept in the folder only by its own checks.
+    if cfg!(windows) && crate::setup::elevated() {
+        println!("{GOLD}This window is running as administrator.{RESET} Commands are still kept in the folder, but athena-connect's own file access for Athena runs with administrator rights, kept in the folder only by athena-connect's checks rather than by Windows. A normal window is safer; only {BOLD}athena-connect setup{RESET} needs administrator rights.");
+    }
     if let Some(why) = &commands_off {
         println!("{GOLD}Commands are off:{RESET} {why}. Athena can still read and edit files here.");
     } else if !crate::sandbox::devices_open() {

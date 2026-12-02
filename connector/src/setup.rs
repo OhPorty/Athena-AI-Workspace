@@ -26,8 +26,9 @@ pub const TASK: &str = "athena-connect sandbox setup";
 /// What 0.2.4 called it (setup-null): replaced by this one.
 const OLD_TASK: &str = "athena-connect null device";
 
-/// `athena-connect setup [--undo]`.
-pub fn setup(undo: bool) -> Result<(), String> {
+/// `athena-connect setup [--undo]`. `report_to`: the approved copy of this, run hidden, writes what went wrong
+/// there for the one that asked for approval to show.
+pub fn setup(undo: bool, report_to: Option<&str>) -> Result<(), String> {
     if !cfg!(windows) {
         println!("Only Windows needs this: commands here can already use /dev/null and find any path.");
         return Ok(());
@@ -37,15 +38,31 @@ pub fn setup(undo: bool) -> Result<(), String> {
         return Ok(());
     }
     if elevated() {
-        return if undo { remove() } else { install() };
+        let done = if undo { remove() } else { install() };
+        if let (Err(e), Some(path)) = (&done, report_to) {
+            let _ = std::fs::write(path, e);
+        }
+        return done;
     }
     // Ask Windows for administrator approval (the UAC prompt) and run this again with it.
     println!("Asking Windows for administrator approval…");
     let me = std::env::current_exe().map_err(|e| format!("couldn't find athena-connect itself: {e}"))?;
-    let args = if undo { "'setup','--undo'" } else { "'setup'" };
-    let script = format!("$p = Start-Process -FilePath '{}' -ArgumentList {args} -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode", me.display().to_string().replace('\'', "''"));
+    let note = std::env::temp_dir().join(format!("athena-connect-setup-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&note);
+    let quoted = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let mut args = vec![quoted("setup")];
+    if undo {
+        args.push(quoted("--undo"));
+    }
+    args.extend([quoted("--report"), quoted(&format!("\"{}\"", note.display()))]);
+    let script = format!("$p = Start-Process -FilePath {} -ArgumentList {} -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode", quoted(&me.display().to_string()), args.join(","));
     let status = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).status().map_err(|e| format!("couldn't ask for administrator approval: {e}"))?;
-    if !status.success() && !undo && !crate::sandbox::devices_open() {
+    let said = std::fs::read_to_string(&note).ok();
+    let _ = std::fs::remove_file(&note);
+    if let Some(e) = &said {
+        println!("With administrator approval, this went wrong: {e}");
+    }
+    if !status.success() && said.is_none() && !undo && !crate::sandbox::devices_open() {
         return Err("it wasn't approved, or didn't work (nothing was changed). Try again, or run athena-connect setup from a terminal opened as administrator".into());
     }
     report(undo);
@@ -70,7 +87,7 @@ fn report(undo: bool) {
 }
 
 /// Running as administrator.
-fn elevated() -> bool {
+pub fn elevated() -> bool {
     Command::new("net").arg("session").output().map(|o| o.status.success()).unwrap_or(false)
 }
 

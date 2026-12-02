@@ -33,7 +33,11 @@ fn main() {
             Some(server) => client::login(server),
             None => Err("Give your Athena's address: athena-connect login https://athena.example.com".into()),
         },
-        Some("setup" | "setup-null") => athena_connect::setup::setup(args.get(2).map(String::as_str) == Some("--undo")),
+        Some("setup" | "setup-null") => {
+            let undo = args.iter().any(|a| a == "--undo");
+            let report = args.iter().position(|a| a == "--report").and_then(|i| args.get(i + 1)).map(String::as_str);
+            athena_connect::setup::setup(undo, report)
+        }
         // The startup task setup adds (and 0.2.4's): open them again after a restart.
         Some("__open-devices" | "__open-null") => std::process::exit(if sandbox::open_devices().is_ok() { 0 } else { 1 }),
         Some("logout") => std::fs::remove_file(client::config_file()).map(|_| println!("This computer's key is forgotten. (Remove it in Athena's settings too.)")).map_err(|_| "This computer wasn't paired.".into()),

@@ -190,10 +190,11 @@ fn command_line(shell: &str, command: &str, folder: &Path, temp: Option<&Path>) 
     // code; lines it wrote to its error output don't count).
     let folder = folder.display().to_string().replace('\'', "''");
     // `a && b` / `a || b`, which Windows PowerShell doesn't know, as conditions it does.
+    let quiet = if crate::shell::quiets_errors(command) { "$true" } else { "$false" };
     let command = crate::shell::for_powershell(command);
     let prelude = crate::shell::POWERSHELL_PRELUDE;
     let body = format!(
-        "$ProgressPreference='SilentlyContinue'\r\nImport-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility, Microsoft.PowerShell.Security -ErrorAction SilentlyContinue\r\ntry {{ [Console]::OutputEncoding=[Text.Encoding]::UTF8 }} catch {{}}\r\n{prelude}\r\nSet-Location -LiteralPath '{folder}'\r\n$Error.Clear()\r\n$LASTEXITCODE = 0\r\n{command}\r\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\r\nif (-not (__AthenaOk 0)) {{ exit 1 }}\r\n"
+        "$ProgressPreference='SilentlyContinue'\r\nImport-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility, Microsoft.PowerShell.Security -ErrorAction SilentlyContinue\r\ntry {{ [Console]::OutputEncoding=[Text.Encoding]::UTF8 }} catch {{}}\r\n{prelude}\r\n$script:__athenaQuiet = {quiet}\r\nSet-Location -LiteralPath '{folder}'\r\n$Error.Clear()\r\n$LASTEXITCODE = 0\r\n{command}\r\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\r\nif (-not (__AthenaOk 0)) {{ exit 1 }}\r\n"
     );
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(body.as_bytes());
