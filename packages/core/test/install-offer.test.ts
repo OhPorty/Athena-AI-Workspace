@@ -1,6 +1,6 @@
 // A command that needs a toolchain the other computer doesn't have: Athena asks to install it.
 import { describe, expect, it } from "vitest";
-import { missingProgram, nullDeviceDenied, remoteTools } from "../src/remote/tools.ts";
+import { missingProgram, sandboxSetupNeeded, remoteTools } from "../src/remote/tools.ts";
 import type { RemoteHost } from "../src/remote/host.ts";
 import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
 
@@ -88,10 +88,12 @@ describe("installing what a command needs", () => {
   });
 
   it("recognises a program the sandbox wouldn't let open NUL, and says what fixes it", async () => {
-    expect(nullDeviceDenied("error: could not execute process `rustc -vV` (never executed)\n\nCaused by:\n  failed to open NUL device for child stdin: Access is denied. (os error 5)")).toBe(true);
-    expect(nullDeviceDenied("PermissionError: [Errno 13] Permission denied: 'nul'")).toBe(true);
-    expect(nullDeviceDenied("fatal: could not open '/dev/null' for reading: Permission denied")).toBe(true);
-    expect(nullDeviceDenied("error: Access is denied. (os error 5) writing target/debug/app.exe")).toBe(false);
+    expect(sandboxSetupNeeded("error: could not execute process `rustc -vV` (never executed)\n\nCaused by:\n  failed to open NUL device for child stdin: Access is denied. (os error 5)")).toBeTruthy();
+    expect(sandboxSetupNeeded("PermissionError: [Errno 13] Permission denied: 'nul'")).toBeTruthy();
+    expect(sandboxSetupNeeded("fatal: could not open '/dev/null' for reading: Permission denied")).toBeTruthy();
+    expect(sandboxSetupNeeded("error: Access is denied. (os error 5) writing target/debug/app.exe")).toBeUndefined();
+    expect(sandboxSetupNeeded("Caused by:\n  Access is denied. (os error 5) while canonicalizing C:\\Users\\spong\\AppData\\Local\\Temp\\x\\cargo\\registry\\src\\egui-0.38.0")).toContain("drive letter");
+    expect(sandboxSetupNeeded("warn: could not canonicalize path Y:\\\nerror: failed to select a version for `winit`")).toBeUndefined();
     const host = pc(["rust"]).host;
     const fake = { ...host, async request<T>(op: string): Promise<T> {
       if (op === "exec") return { code: 101, timedOut: false, output: "failed to open NUL device for child stdin: Access is denied. (os error 5)" } as T;
@@ -100,7 +102,7 @@ describe("installing what a command needs", () => {
     const asked: PermissionRequest[] = [];
     const r = await remoteTools(fake).find((t) => t.name === "bash")!.run({ command: "cargo build" }, ctxAnswering(true, asked));
     expect(r.isError).toBe(true);
-    expect(r.content).toContain('running "athena-connect setup-null" on PORTYPC');
+    expect(r.content).toContain('running "athena-connect setup" on PORTYPC');
     expect(asked).toHaveLength(0);
   });
 });

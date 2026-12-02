@@ -144,6 +144,7 @@ export function readHello(raw: unknown): MachineInfo | undefined {
     installable: Array.isArray(i.installable) ? i.installable.filter((t): t is string => typeof t === "string" && /^[a-z]{1,20}$/.test(t)).slice(0, 20) : undefined,
     installed: installedFrom(i.installed),
     nullDevice: typeof i.nullDevice === "boolean" ? i.nullDevice : undefined,
+    pathNames: typeof i.pathNames === "boolean" ? i.pathNames : undefined,
     version: text(i.version, "", 20),
   };
 }

@@ -44,9 +44,19 @@ export const TOOLCHAINS: Record<string, { name: string; programs: string[] }> = 
   git: { name: "Git", programs: ["git"] },
 };
 
-/** A program failed because the sandbox wouldn't let it open the null device (NUL on Windows, /dev/null). */
-export function nullDeviceDenied(output: string): boolean {
-  return /(NUL device|\bnul\b|\/dev\/null|os\.devnull)[^\n]{0,120}(access is denied|permission denied|os error 5)|(access is denied|permission denied)[^\n]{0,40}['"]?(nul|\/dev\/null)\b/i.test(output);
+/**
+ * A program failed on something Windows doesn't let sandboxed programs do, which `athena-connect setup` fixes:
+ * what, in plain words, or undefined. (A warning that a path couldn't be canonicalized, as rustup gives for the
+ * folder's drive letter, isn't a failure.)
+ */
+export function sandboxSetupNeeded(output: string): string | undefined {
+  if (/(NUL device|\bnul\b|\/dev\/null|os\.devnull)[^\n]{0,120}(access is denied|permission denied|os error 5)|(access is denied|permission denied)[^\n]{0,40}['"]?(nul|\/dev\/null)\b/i.test(output)) {
+    return "open the null device (NUL)";
+  }
+  if (/(access is denied|os error 5)[^\n]{0,40}while canonicalizing|failed to canonicalize[^\n]{0,200}(access is denied|os error 5)/i.test(output)) {
+    return "find a path's drive letter (canonicalize)";
+  }
+  return undefined;
 }
 
 /** How long an offer to install waits for an answer before it counts as no. */
@@ -335,9 +345,10 @@ export function remoteTools(host: RemoteHost): Tool[] {
       };
       const r = await run();
       if (isErr(r)) return fail(r);
-      if (r.code !== 0 && !r.timedOut && nullDeviceDenied(r.output)) {
+      const limit = r.code !== 0 && !r.timedOut ? sandboxSetupNeeded(r.output) : undefined;
+      if (limit) {
         const machine = host.info.machine;
-        return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[This failed in the sandbox on ${machine}, not in the project: programs there can't open the null device (NUL), which Windows before 11 24H2 doesn't let sandboxed programs do, and cargo, git and Python need it. The person fixes it once by running "athena-connect setup-null" on ${machine}, which asks them for administrator approval. Tell them that, and carry on with what doesn't need it.]`);
+        return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[This failed in the sandbox on ${machine}, not in the project: programs there can't ${limit}, which Windows doesn't let sandboxed programs do until it's set up, and cargo, git and Python need it. The person fixes it once by running "athena-connect setup" on ${machine}, which asks them for administrator approval. Tell them that, and carry on with what doesn't need it.]`);
       }
       if (r.code !== 0 && !r.timedOut) {
         const offer = await offerInstall(r.output, ctx);

@@ -96,25 +96,37 @@ try { "after import, Join-Path: " + (Join-Path 'a' 'b') } catch { "still no Join
     assert!(!temp.exists());
 }
 
-/// Before Windows 11 24H2 sandboxed programs can't open NUL (cargo, git and Python need it). GitHub's Windows
-/// machines run an older Windows, as administrator, so setup-null can be tried for real here.
+/// Windows doesn't let sandboxed programs open NUL (before 11 24H2) or find a path's drive letter, which cargo
+/// needs for every package it unpacks. GitHub's Windows machines have both limits and run as administrator, so
+/// `athena-connect setup` can be tried for real here, with cargo itself.
 #[test]
-fn setup_null_lets_sandboxed_commands_use_nul_and_survives_a_restart_through_its_task() {
-    use athena_connect::null_device::TASK;
+fn setup_lets_sandboxed_cargo_unpack_packages_and_use_nul_and_survives_a_restart_through_its_task() {
+    use athena_connect::setup::TASK;
     use std::process::Command;
-    println!("null device open before setup: {}", athena_connect::sandbox::null_device_open());
     let exe = env!("CARGO_BIN_EXE_athena-connect");
-    let setup = Command::new(exe).arg("setup-null").output().unwrap();
-    let said = format!("{}{}", String::from_utf8_lossy(&setup.stdout), String::from_utf8_lossy(&setup.stderr));
-    assert!(setup.status.success(), "setup-null failed: {said}");
-    assert!(athena_connect::sandbox::null_device_open(), "{said}");
-
-    // A sandboxed command can write to NUL now, the way cargo, git and Python do.
     let base = tempfile::tempdir().unwrap();
-    let mut f = Folder::new(base.path()).unwrap();
+    let folder = base.path().join("probe");
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::write(folder.join("Cargo.toml"), "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nitoa = \"1\"\n").unwrap();
+    std::fs::write(folder.join("src").join("lib.rs"), "").unwrap();
+    let mut f = Folder::new(&folder).unwrap();
     f.helper = PathBuf::from(exe);
     f.enable_commands();
     assert_eq!(f.commands, Support::Available);
+    let fetch = |f: &Folder| f.handle("exec", &json!({ "command": "cargo fetch", "timeoutMs": 300000 })).unwrap();
+    println!("null device open before setup: {}, drive letters: {}", athena_connect::sandbox::null_device_open(), athena_connect::sandbox::path_names_open());
+    let before = fetch(&f);
+    println!("cargo fetch before setup: code {} | {}", before["code"], before["output"].as_str().unwrap_or("").replace(['\r', '\n'], " "));
+
+    let setup = Command::new(exe).arg("setup").output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&setup.stdout), String::from_utf8_lossy(&setup.stderr));
+    assert!(setup.status.success(), "setup failed: {said}");
+    assert!(athena_connect::sandbox::null_device_open(), "{said}");
+    assert!(athena_connect::sandbox::path_names_open(), "{said}");
+
+    // cargo unpacks a package (it finds each one's drive letter) and starts rustc with NUL as its input.
+    let after = fetch(&f);
+    assert_eq!(after["code"], 0, "cargo fetch in the sandbox after setup: {after}");
     let out = f.handle("exec", &json!({ "command": "cmd /c \"echo a> NUL && echo nul-ok\"", "timeoutMs": 60000 })).unwrap();
     assert!(out["output"].as_str().unwrap().contains("nul-ok"), "{out}");
 
@@ -126,15 +138,18 @@ fn setup_null_lets_sandboxed_commands_use_nul_and_survives_a_restart_through_its
     for _ in 0..60 {
         let q = Command::new("schtasks").args(["/Query", "/TN", TASK, "/V", "/FO", "LIST"]).output().unwrap();
         last = String::from_utf8_lossy(&q.stdout).lines().find(|l| l.trim_start().starts_with("Last Result")).unwrap_or("").to_string();
-        if last.trim_end().ends_with(": 0") || last.split_whitespace().last() == Some("0") {
+        if last.split_whitespace().last() == Some("0") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     assert_eq!(last.split_whitespace().last(), Some("0"), "the startup task didn't succeed: {last}");
+    // Run again, it has nothing left to do.
+    let again = Command::new(exe).arg("setup").output().unwrap();
+    assert!(String::from_utf8_lossy(&again.stdout).contains("Already set up"), "{}", String::from_utf8_lossy(&again.stdout));
 
     // --undo removes the task and the copy.
-    let undo = Command::new(exe).args(["setup-null", "--undo"]).output().unwrap();
+    let undo = Command::new(exe).args(["setup", "--undo"]).output().unwrap();
     assert!(undo.status.success(), "{}", String::from_utf8_lossy(&undo.stdout));
     assert!(!Command::new("schtasks").args(["/Query", "/TN", TASK]).output().unwrap().status.success());
     assert!(!copy.exists());

@@ -17,9 +17,10 @@
 //! projects stay out of reach. Each command also runs in a job, so stopping
 //! it stops everything it started.
 //!
-//! Windows' null device (NUL) doesn't let containers open it before Windows 11 24H2, so cargo, git and Python
-//! (which all use it) fail in the sandbox there. `athena-connect setup-null` (once, as administrator) opens it to a
-//! capability only these containers hold; see null_device.
+//! Two things Windows doesn't let containers do that ordinary tools need: open the null device (NUL; before
+//! Windows 11 24H2), which cargo, git and Python use, and find a path's drive letter (Rust's canonicalize, which
+//! cargo runs on every package it unpacks). `athena-connect setup` (once, as administrator) opens both to
+//! capabilities only these containers hold; see open_devices and setup.rs.
 //!
 //! The grants stay on the folder after the session (they only let that
 //! folder's own container in), so a big folder is set up once, not every time.
@@ -29,8 +30,10 @@ use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1, GetNamedSecurityInfoW, GetSecurityInfo, SetEntriesInAclW, SetNamedSecurityInfoW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, TRUSTEE_IS_NAME, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W};
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{NtOpenDirectoryObject, NtOpenSymbolicLinkObject};
+use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING, CloseHandle, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1, GetNamedSecurityInfoW, GetSecurityInfo, SetEntriesInAclW, SetNamedSecurityInfoW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE, TRUSTEE_IS_NAME, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W};
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
 use windows_sys::Win32::Security::{
     DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, AclSizeInformation, ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERITED_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SE_DACL_PROTECTED, SID_AND_ATTRIBUTES,
@@ -55,6 +58,8 @@ const TOOLS: &str = "athenaConnectToolchains";
 const NETWORK: &[&str] = &["internetClient", "internetClientServer"];
 /// The capability every container gets, which Windows' null device is opened to (by setup-null).
 const NULL_DEVICE: &str = "athenaConnectNullDevice";
+/// The capability every container gets, which the names Windows resolves drive letters through are opened to (by setup).
+const PATH_NAMES: &str = "athenaConnectPathNames";
 /// The null device itself, not whatever "NUL" means to a caller's drive mappings.
 const NULL_PATH: &str = r"\\?\GLOBALROOT\Device\Null";
 /// Read and write (FILE_GENERIC_READ | FILE_GENERIC_WRITE): reads end at once, writes go nowhere.
@@ -184,7 +189,7 @@ unsafe fn run_confined(fence: &Fence, command: &str) -> Result<i32, String> {
     let name = fence.container.as_deref().ok_or("no container")?;
     let folder = fence.read_write.first().ok_or("no folder")?;
     let container = derive_container(name)?;
-    let mut caps = vec![capability(TOOLS)?, capability(NULL_DEVICE)?];
+    let mut caps = vec![capability(TOOLS)?, capability(NULL_DEVICE)?, capability(PATH_NAMES)?];
     for n in NETWORK {
         caps.push(capability(n)?);
     }
@@ -268,87 +273,187 @@ unsafe fn run_confined(fence: &Fence, command: &str) -> Result<i32, String> {
     Ok(code as i32)
 }
 
+/// A Windows object setup opens to the sandbox: the null device, or one of the names Windows resolves drive
+/// letters through.
+enum Obj {
+    /// A device, opened like a file.
+    Device(&'static str),
+    /// A directory in Windows' object namespace (\GLOBAL??, where drive letters are listed).
+    Directory(&'static str),
+    /// A name in that directory (the Mount Manager), which points at a device.
+    Link(&'static str),
+    /// A drive letter's name in that directory.
+    Drive(char),
+}
+
+/// What resolving a path's drive letter needs (Rust's canonicalize, which cargo runs on every package it unpacks):
+/// listing \GLOBAL??, reading each drive letter's link and the Mount Manager's, and asking the Mount Manager.
+/// AppContainers may do none of it; read-only, to our capability, is enough (microsoft/mxc#694).
+fn path_name_objects() -> Vec<(Obj, u32)> {
+    const DIRECTORY_QUERY: u32 = 0x1;
+    const DIRECTORY_TRAVERSE: u32 = 0x2;
+    const SYMBOLIC_LINK_QUERY: u32 = 0x1;
+    const FILE_GENERIC_READ: u32 = 0x0012_0089;
+    let mut out = vec![
+        (Obj::Directory(r"\GLOBAL??"), DIRECTORY_QUERY | DIRECTORY_TRAVERSE | READ_CONTROL),
+        (Obj::Link(r"\GLOBAL??\MountPointManager"), SYMBOLIC_LINK_QUERY | READ_CONTROL),
+        (Obj::Device(r"\\.\MountPointManager"), FILE_GENERIC_READ),
+    ];
+    let drives = unsafe { GetLogicalDrives() };
+    for l in b'A'..=b'Z' {
+        if drives & (1 << (l - b'A')) != 0 {
+            out.push((Obj::Drive(l as char), SYMBOLIC_LINK_QUERY | READ_CONTROL));
+        }
+    }
+    out
+}
+
 /// Whether commands in the sandbox can open Windows' null device: Windows 11 24H2 and later let every container
-/// open it; before that, only once setup-null has opened it to our capability (until the next restart, when
-/// Windows resets it and the startup task setup-null made opens it again).
+/// open it; before that, only once setup has opened it to our capability (until the next restart, when Windows
+/// resets it and the startup task setup made opens it again).
 pub fn null_device_open() -> bool {
     unsafe {
-        let Ok(h) = open_null(READ_CONTROL) else { return false };
-        let _h = Guard(|| {
-            CloseHandle(h);
-        });
-        let mut dacl: *mut ACL = null_mut();
-        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        if GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd) != ERROR_SUCCESS {
-            return false;
-        }
-        let _sd = Guard(|| {
-            LocalFree(sd);
-        });
+        let null = Obj::Device(NULL_PATH);
         let mut all: PSID = null_mut();
         let every_container = ConvertStringSidToSidW(wide("S-1-15-2-1").as_ptr(), &mut all) != 0 && {
-            let yes = allows(dacl, all, NULL_ACCESS);
+            let yes = object_allows(&null, all, NULL_ACCESS);
             LocalFree(all);
             yes
         };
-        every_container || capability(NULL_DEVICE).map(|c| allows(dacl, c.0, NULL_ACCESS)).unwrap_or(false)
+        every_container || capability(NULL_DEVICE).map(|c| object_allows(&null, c.0, NULL_ACCESS)).unwrap_or(false)
     }
 }
 
-/// Open Windows' null device to the sandbox's capability, read and write. Needs administrator rights (Windows
-/// owns the device). Nothing else about the device changes: its other permissions and its integrity label stay.
-pub fn open_null_device() -> Result<(), String> {
+/// Whether commands in the sandbox can find a path's drive letter (see path_name_objects). Drive letters that
+/// aren't in \GLOBAL?? (a network drive mapped for one sign-in) don't count.
+pub fn path_names_open() -> bool {
     unsafe {
-        let h = open_null(READ_CONTROL | WRITE_DAC).map_err(|e| if e.contains("error 5") { "changing the null device's permissions needs administrator rights".to_string() } else { e })?;
-        let _h = Guard(|| {
-            CloseHandle(h);
-        });
-        let mut dacl: *mut ACL = null_mut();
-        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        let e = GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd);
-        if e != ERROR_SUCCESS {
-            return Err(format!("reading the null device's permissions failed (Windows error {e})"));
-        }
-        let _sd = Guard(|| {
-            LocalFree(sd);
-        });
-        let cap = capability(NULL_DEVICE)?;
-        if allows(dacl, cap.0, NULL_ACCESS) {
-            return Ok(());
-        }
-        let ea = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: NULL_ACCESS,
-            grfAccessMode: GRANT_ACCESS,
-            grfInheritance: 0,
-            Trustee: TRUSTEE_W { pMultipleTrustee: null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: cap.0 as *mut u16 },
-        };
-        let mut new: *mut ACL = null_mut();
-        let e = SetEntriesInAclW(1, &ea, dacl, &mut new);
-        if e != ERROR_SUCCESS {
-            return Err(format!("building the null device's permissions failed (Windows error {e})"));
-        }
-        let _new = Guard(|| {
-            LocalFree(new as *mut c_void);
-        });
-        let e = SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), new, null());
-        if e != ERROR_SUCCESS {
-            return Err(format!("changing the null device's permissions failed (Windows error {e})"));
+        let Ok(cap) = capability(PATH_NAMES) else { return false };
+        path_name_objects().iter().all(|(o, access)| match o {
+            Obj::Drive(_) if open_object(o, READ_CONTROL).is_err() => true,
+            _ => object_allows(o, cap.0, *access),
+        })
+    }
+}
+
+/// Open the null device and the drive-letter names to the sandbox's capabilities. Needs administrator rights
+/// (Windows owns these objects). Nothing else about them changes: their other permissions and labels stay.
+pub fn open_devices() -> Result<(), String> {
+    unsafe {
+        let null_cap = capability(NULL_DEVICE)?;
+        grant_object(&Obj::Device(NULL_PATH), null_cap.0, NULL_ACCESS).map_err(|e| format!("the null device: {e}"))?;
+        let paths = capability(PATH_NAMES)?;
+        for (o, access) in path_name_objects() {
+            match grant_object(&o, paths.0, access) {
+                Ok(()) => {}
+                // A drive letter only this sign-in has (not in \GLOBAL??): nothing to open.
+                Err(_) if matches!(o, Obj::Drive(_)) && open_object(&o, READ_CONTROL).is_err() => {}
+                Err(e) => return Err(format!("{}: {e}", o.name())),
+            }
         }
         Ok(())
     }
 }
 
-/// The null device, checked to be one (a character device), with this access to its permissions.
-unsafe fn open_null(access: u32) -> Result<HANDLE, String> {
-    let h = CreateFileW(wide(NULL_PATH).as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut());
-    if h == INVALID_HANDLE_VALUE {
-        return Err(format!("couldn't open the null device (Windows error {})", GetLastError()));
+impl Obj {
+    fn name(&self) -> String {
+        match self {
+            Obj::Device(n) | Obj::Directory(n) | Obj::Link(n) => n.to_string(),
+            Obj::Drive(l) => format!(r"\GLOBAL??\{l}:"),
+        }
     }
-    if GetFileType(h) != FILE_TYPE_CHAR {
+}
+
+/// Open an object with this access to its permissions; the kind of object, for reading and changing them.
+unsafe fn open_object(o: &Obj, access: u32) -> Result<(HANDLE, SE_OBJECT_TYPE), String> {
+    match o {
+        Obj::Device(path) => {
+            let h = CreateFileW(wide(path).as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut());
+            if h == INVALID_HANDLE_VALUE {
+                let e = GetLastError();
+                return Err(if e == ERROR_ACCESS_DENIED { "changing it needs administrator rights".into() } else { format!("couldn't open it (Windows error {e})") });
+            }
+            if *path == NULL_PATH && GetFileType(h) != FILE_TYPE_CHAR {
+                CloseHandle(h);
+                return Err("it isn't the null device".into());
+            }
+            Ok((h, SE_FILE_OBJECT))
+        }
+        Obj::Directory(name) => nt_open(name, access, true),
+        Obj::Link(_) | Obj::Drive(_) => nt_open(&o.name(), access, false),
+    }
+}
+
+/// Open a directory or link in Windows' object namespace.
+unsafe fn nt_open(name: &str, access: u32, directory: bool) -> Result<(HANDLE, SE_OBJECT_TYPE), String> {
+    const STATUS_ACCESS_DENIED: i32 = 0xC000_0022_u32 as i32;
+    let mut text: Vec<u16> = OsStr::new(name).encode_wide().collect();
+    let bytes = (text.len() * 2) as u16;
+    text.push(0);
+    let us = UNICODE_STRING { Length: bytes, MaximumLength: bytes + 2, Buffer: text.as_mut_ptr() };
+    let oa = OBJECT_ATTRIBUTES { Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: null_mut(), ObjectName: &us, Attributes: OBJ_CASE_INSENSITIVE, SecurityDescriptor: null(), SecurityQualityOfService: null() };
+    let mut h: HANDLE = null_mut();
+    let status = if directory { NtOpenDirectoryObject(&mut h, access, &oa) } else { NtOpenSymbolicLinkObject(&mut h, access, &oa) };
+    if status < 0 {
+        return Err(if status == STATUS_ACCESS_DENIED { "changing it needs administrator rights".into() } else { format!("couldn't open it (status {status:#x})") });
+    }
+    Ok((h, SE_KERNEL_OBJECT))
+}
+
+/// Whether an object's permissions let `sid` have `access`.
+unsafe fn object_allows(o: &Obj, sid: PSID, access: u32) -> bool {
+    let Ok((h, kind)) = open_object(o, READ_CONTROL) else { return false };
+    let _h = Guard(|| {
         CloseHandle(h);
-        return Err("the null device isn't what it should be".into());
+    });
+    let mut dacl: *mut ACL = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    if GetSecurityInfo(h, kind, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd) != ERROR_SUCCESS {
+        return false;
     }
-    Ok(h)
+    let _sd = Guard(|| {
+        LocalFree(sd);
+    });
+    allows(dacl, sid, access)
+}
+
+/// Give `sid` this access to an object, adding one entry and changing nothing else (unless it has it already).
+unsafe fn grant_object(o: &Obj, sid: PSID, access: u32) -> Result<(), String> {
+    let (h, kind) = open_object(o, READ_CONTROL | WRITE_DAC)?;
+    let _h = Guard(|| {
+        CloseHandle(h);
+    });
+    let mut dacl: *mut ACL = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    let e = GetSecurityInfo(h, kind, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd);
+    if e != ERROR_SUCCESS {
+        return Err(format!("reading its permissions failed (Windows error {e})"));
+    }
+    let _sd = Guard(|| {
+        LocalFree(sd);
+    });
+    if allows(dacl, sid, access) {
+        return Ok(());
+    }
+    let ea = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: access,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: 0,
+        Trustee: TRUSTEE_W { pMultipleTrustee: null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: sid as *mut u16 },
+    };
+    let mut new: *mut ACL = null_mut();
+    let e = SetEntriesInAclW(1, &ea, dacl, &mut new);
+    if e != ERROR_SUCCESS {
+        return Err(format!("building its permissions failed (Windows error {e})"));
+    }
+    let _new = Guard(|| {
+        LocalFree(new as *mut c_void);
+    });
+    let e = SetSecurityInfo(h, kind, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), new, null());
+    if e != ERROR_SUCCESS {
+        return Err(format!("changing its permissions failed (Windows error {e})"));
+    }
+    Ok(())
 }
 
 /// Whether an ACL lets `sid` (directly) have all of `access`.

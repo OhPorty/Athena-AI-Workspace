@@ -17,8 +17,10 @@ export interface MachineInfo {
   commands: boolean;
   /** Toolchains the connector can install there when a command needs one and the person says yes (e.g. "rust"). */
   installable?: string[];
-  /** Whether commands there can open the null device (NUL); false on Windows before 11 24H2 until the person runs setup-null. */
+  /** Whether commands there can open the null device (NUL); false on Windows before 11 24H2 until the person runs athena-connect setup. */
   nullDevice?: boolean;
+  /** Whether commands there can find a path's drive letter (canonicalize); false on Windows until the person runs athena-connect setup. */
+  pathNames?: boolean;
   /** Toolchains already installed there (found outside the sandbox), and the folder each one's programs are in. */
   installed?: Record<string, string>;
   /** Why commands are off, when they are. */

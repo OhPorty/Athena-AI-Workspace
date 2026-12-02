@@ -137,7 +137,7 @@ pub fn prepare(fence: &mut Fence) -> Result<(), String> {
 }
 
 /// Whether commands in the sandbox can open the null device (NUL, /dev/null). Always on Linux; on Windows before
-/// 11 24H2 only after `athena-connect setup-null` (see sandbox_windows.rs).
+/// 11 24H2 only after `athena-connect setup` (see sandbox_windows.rs).
 pub fn null_device_open() -> bool {
     #[cfg(windows)]
     {
@@ -149,11 +149,29 @@ pub fn null_device_open() -> bool {
     }
 }
 
-/// Open the null device to the sandbox (Windows, as administrator; see sandbox_windows.rs and null_device.rs).
-pub fn open_null_device() -> Result<(), String> {
+/// Whether commands in the sandbox can find a path's drive letter (Rust's canonicalize). Always on Linux; on
+/// Windows only after `athena-connect setup` (see sandbox_windows.rs).
+pub fn path_names_open() -> bool {
     #[cfg(windows)]
     {
-        imp::open_null_device()
+        imp::path_names_open()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Whether `athena-connect setup` has nothing left to do here: commands can open NUL and find drive letters.
+pub fn devices_open() -> bool {
+    null_device_open() && path_names_open()
+}
+
+/// Open the null device and drive-letter names to the sandbox (Windows, as administrator; see setup.rs).
+pub fn open_devices() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        imp::open_devices()
     }
     #[cfg(not(windows))]
     {
