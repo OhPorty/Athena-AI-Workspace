@@ -639,7 +639,8 @@ function handleClientMessage(live: LiveSession, listener: { send: (m: ServerMess
   switch (msg.type) {
     case "prompt":
       if (live.busy) return listener.send({ type: "error", message: "A turn is already running in this session." });
-      void live.prompt(String(msg.text ?? ""), Array.isArray(msg.images) ? msg.images : []);
+      // A turn that can't start (e.g. the folder's computer isn't connected) tells whoever sent it; the server carries on.
+      live.prompt(String(msg.text ?? ""), Array.isArray(msg.images) ? msg.images : []).catch((err: Error) => listener.send({ type: "error", message: err.message }));
       return;
     case "answer":
       if (!live.answer(msg.id, !!msg.allow)) listener.send({ type: "error", message: "That question was already answered." });

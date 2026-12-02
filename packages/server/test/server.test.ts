@@ -345,6 +345,36 @@ describe("athena-connect reconnecting", () => {
     await d.close();
     await e.close();
   }, 20_000);
+
+  it("a message to a folder whose computer isn't connected says so, and the server keeps running", async () => {
+    const { server, client, dbPath } = await setup([end("one")]);
+    const { Accounts, newTotpSecret, totpCode } = await import("../src/index.ts");
+    const secret = newTotpSecret();
+    await new Accounts(dbPath).create("me", "violet harbor lanterns drift", secret, "owner");
+    const pair = (await (await fetch(`${server.url}/api/connect/pair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "me", password: "violet harbor lanterns drift", code: totpCode(secret), machine: "PORTYPC" }) })).json()) as { key: string };
+    const { WebSocket } = await import("ws");
+    const ws = new WebSocket(`${server.url.replace("http", "ws")}/api/connect`, { headers: { authorization: `Bearer ${pair.key}` } });
+    const got: any[] = [];
+    ws.on("message", (raw) => {
+      const m = JSON.parse(String(raw));
+      got.push(m);
+      if (m.type === "request") ws.send(JSON.stringify({ type: "response", id: m.id, ok: false, error: "No file." }));
+    });
+    await new Promise((r) => ws.once("open", r));
+    ws.send(JSON.stringify({ type: "hello", info: { machine: "PORTYPC", os: "windows", shell: "powershell", folder: "H:\\proj", commands: false, version: "0.2.3" } }));
+    for (let i = 0; i < 150 && !got.some((m) => m.type === "ready"); i++) await new Promise((r) => setTimeout(r, 20));
+    const id = got.find((m) => m.type === "ready")?.session.id;
+    expect(id, JSON.stringify(got)).toBeTruthy();
+    const box = inbox();
+    const stream = await client.connect(id, box.push);
+    ws.close();
+    await new Promise((r) => ws.once("close", r));
+    await new Promise((r) => setTimeout(r, 50));
+    stream.send({ type: "prompt", text: "cargo build" });
+    expect(await box.wait((m) => m.type === "error")).toMatchObject({ message: expect.stringContaining("PORTYPC isn't connected") });
+    expect(await client.health()).toBe(true);
+    stream.close();
+  }, 20_000);
 });
 
 describe("plan mode", () => {
