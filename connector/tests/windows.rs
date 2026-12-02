@@ -176,3 +176,32 @@ fn where_finds_programs_and_ignored_errors_are_not_failures() {
     let out = run("Get-ChildItem 'no-such-folder'");
     assert_ne!(out["code"], 0, "{out}");
 }
+
+/// A path the person allows: readable to this folder's commands (its own container, not every container), read
+/// only, and refused again once taken back.
+#[test]
+fn a_path_the_person_allows_is_readable_and_can_be_taken_back() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = base.path().join("allowing");
+    let tool = base.path().join("sometool");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&tool).unwrap();
+    std::fs::write(tool.join("data.txt"), "tool-data").unwrap();
+    let mut f = Folder::new(&folder).unwrap();
+    f.helper = PathBuf::from(env!("CARGO_BIN_EXE_athena-connect"));
+    f.enable_commands();
+    assert_eq!(f.commands, Support::Available);
+    let read = |f: &Folder| f.handle("exec", &json!({ "command": format!("Get-Content -LiteralPath '{}'", tool.join("data.txt").display()), "timeoutMs": 60000 })).unwrap();
+    assert!(!read(&f)["output"].as_str().unwrap().contains("tool-data"), "not readable before it's allowed");
+    let ok = f.handle("allow", &json!({ "path": tool.display().to_string() })).unwrap();
+    assert!(ok["allowed"].as_str().is_some(), "{ok}");
+    let out = read(&f);
+    assert!(out["output"].as_str().unwrap().contains("tool-data"), "readable once allowed: {out}");
+    let write = f.handle("exec", &json!({ "command": format!("Set-Content -LiteralPath '{}' -Value x", tool.join("data.txt").display()), "timeoutMs": 60000 })).unwrap();
+    assert_ne!(write["code"], 0, "read only: {write}");
+    // Taken back: the container is out of the folder's permissions again.
+    let real = athena_connect::allow::remove(&folder, &tool).unwrap().unwrap();
+    let fence = athena_connect::sandbox::Fence::for_folder(&folder, &std::env::temp_dir());
+    athena_connect::sandbox::close_allowed(&fence, &real).unwrap();
+    assert!(!read(&f)["output"].as_str().unwrap().contains("tool-data"), "refused again once taken back");
+}
