@@ -118,7 +118,7 @@ describe("thinking goes back to the model during its turn", () => {
     expect(bodies[4].messages[1]).not.toHaveProperty("reasoning_content");
   });
 
-  it("for the current turn and the answer of the last finished one, and not for calls whose results were cleared", () => {
+  it("only for the current turn, and not for calls whose results were cleared", () => {
     const mem = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.small, contextWindow: 8192 });
     const round = (i: number, size = 10) => {
       mem.add({ role: "assistant", content: "", thinking: `thought ${i}`, toolCalls: [{ id: `c${i}`, name: "read", args: {} }] });
@@ -134,15 +134,9 @@ describe("thinking goes back to the model during its turn", () => {
     expect(thoughts()).not.toContain("thought 3"); // its result was cleared
     mem.add({ role: "assistant", content: "done", thinking: "bye" });
     mem.beginTurn("two");
-    expect(thoughts()).toEqual(["bye"]); // the thinking behind the last answer
-    mem.add({ role: "assistant", content: "two done", thinking: "second" });
-    mem.beginTurn("three");
-    expect(thoughts()).toEqual(["second"]); // only the last finished turn's
-    const tight = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.small, contextWindow: 8192 });
-    tight.beginTurn("one");
-    tight.add({ role: "assistant", content: "done", thinking: "t".repeat(40_000) });
-    tight.beginTurn("two");
-    expect(tight.context().some((m) => m.role === "assistant" && m.thinking)).toBe(false); // too big for the window: it goes first
+    // Not across turns: tried with the last finished turn's thinking sent back (Qwen3.6 on Apollo, 2026-12-01), and the
+    // next turn thought far longer, not shorter.
+    expect(thoughts()).toEqual([]);
   });
 });
 

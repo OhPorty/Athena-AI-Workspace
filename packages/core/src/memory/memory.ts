@@ -63,8 +63,6 @@ export interface MemoryOptions {
   contextWindow: number;
   store?: MemoryStore;
   sessionId?: string;
-  /** Send the thinking behind the last finished turn's answer back with it (default true). */
-  lastTurnThinking?: boolean;
   /** Where attached images are kept. Without one, images stay inline (tests). */
   blobs?: BlobStore;
 }
@@ -420,7 +418,6 @@ export class ConversationMemory implements RecallSource {
 
     // Finished turns: request, final answer, tools used.
     const finishedTurns = [...new Set(this.entries.filter((e) => e.turn < this.turn && e.coveredBy === undefined).map((e) => e.turn))];
-    const lastFinished = finishedTurns.at(-1);
     for (const t of finishedTurns) {
       const es = this.entries.filter((e) => e.turn === t && e.coveredBy === undefined);
       const ask = es.find((e) => e.message.role === "user");
@@ -431,10 +428,7 @@ export class ConversationMemory implements RecallSource {
       const last = es.at(-1)!.seq;
       const note = tools ? `\n\n[Tools used in this turn: ${tools}. Details: recall ids m${first}-m${last}.]` : "";
       const said = answer?.message.content ?? "(no answer)";
-      // The thinking behind the last finished turn's answer goes back with it: models trained to keep their thinking
-      // across turns (Qwen3.6) reason again from scratch without it. Older turns' thinking stays in the record only.
-      const thought = t === lastFinished && this.opts.lastTurnThinking !== false && !limits.dropThinking && answer?.message.role === "assistant" ? answer.message.thinking : undefined;
-      out.push({ role: "assistant", content: (answer && limits.answerChars ? clip(said, limits.answerChars, answer.seq) : said) + note, ...(thought ? { thinking: thought } : {}) });
+      out.push({ role: "assistant", content: (answer && limits.answerChars ? clip(said, limits.answerChars, answer.seq) : said) + note });
     }
 
     // Current turn, with stubs for compacted tool output.
