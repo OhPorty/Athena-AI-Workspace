@@ -143,6 +143,8 @@ const CASES: &[Case] = &[
             ("venv without pip", "python -m venv --without-pip .v", ""),
             ("its Python: start-up file, private temp folder", ".v\\Scripts\\python -c \"import sys, os, tempfile; print('prefix', sys.prefix, 'isolated', sys.flags.isolated); print('PYTHONPATH', os.environ.get('PYTHONPATH')); import sitecustomize; print('site', sitecustomize.__file__); d = tempfile.mkdtemp(); open(os.path.join(d, 'x'), 'w').write('x'); print('temp ok', d)\"", ""),
             ("ensurepip, with what it says", ".v\\Scripts\\python -m ensurepip --upgrade --default-pip", ""),
+            ("a second venv without pip", "python -m venv --without-pip .w", ""),
+            ("ensurepip through its real path (as venv runs it)", "$real = python -c \"import os; print(os.path.realpath(r'.w\\Scripts\\python.exe'))\"; \"real path: $real\"; & $real -c \"import sys; print('started', sys.executable, sys.prefix)\"; & $real -m ensurepip --upgrade --default-pip", ""),
         ],
         only: Some("windows"),
         gap: None,
