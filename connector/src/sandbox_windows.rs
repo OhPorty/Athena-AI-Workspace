@@ -361,6 +361,13 @@ pub fn open_devices() -> Result<(), String> {
     unsafe {
         let null_cap = capability(NULL_DEVICE)?;
         grant_object(&Obj::Device(NULL_PATH), null_cap.0, NULL_ACCESS).map_err(|e| format!("the null device: {e}"))?;
+        // Toolchain folders on PATH that containers can't read and only an administrator can open (some installers,
+        // Node's among them, leave containers out of a folder in Program Files): read and run, to every container.
+        if let Ok(tools) = capability(TOOLS) {
+            for p in super::toolchains(Path::new("\\")) {
+                let _ = grant(&p, tools.0, READ_RUN);
+            }
+        }
         let paths = capability(PATH_NAMES)?;
         for (o, access) in path_name_objects() {
             match grant_object(&o, paths.0, access) {

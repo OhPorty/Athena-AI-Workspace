@@ -45,7 +45,7 @@ def main() -> None:
     md = [f"## Real work in the sandbox: {machine}", "", summary or "(the suite didn't finish)", "",
           "| Toolchain | Step | Result | What it printed (end) |", "|---|---|---|---|"]
     for case, step, result, why in rows:
-        icon = {"pass": "✅", "fail": "❌", "skip": "➖"}.get(result, result)
+        icon = {"pass": "✅", "fail": "❌", "skip": "➖", "known-gap": "🔶"}.get(result, result)
         md.append(f"| {case} | {step} | {icon} {result} | {why.replace('|', '¦')[:600]} |")
     if refused:
         md += ["", "### What the sandbox refused (Windows audit log, during the suite)", "",
@@ -61,6 +61,9 @@ def main() -> None:
     for case, step, result, why in rows:
         if result == "fail":
             print(f"::warning title=Sandbox refused ordinary work ({machine})::{esc(f'{case} | {step} | {why}'[:3000])}")
+    for case, step, result, why in rows:
+        if case.startswith("diagnose"):
+            print(f"::notice title=Diagnostic ({machine}) {case}::{esc(f'{step}: {why}'[:4000])}")
     short = "; ".join(f"{case}/{step}: {result}" for case, step, result, _ in rows)
     print(f"::notice title=Toolchains in the sandbox ({machine})::{esc((summary + ' — ' + short)[:4000])}")
     for i in range(0, min(len(refused), 120), 30):

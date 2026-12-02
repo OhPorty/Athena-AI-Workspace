@@ -89,7 +89,7 @@ pub fn for_commands(temp: &Path, path: Vec<PathBuf>) -> (Vec<(String, std::ffi::
 }
 
 /// Where Go is installed, from where `go` is on PATH (its bin folder's parent, when that has Go's sources).
-fn goroot() -> Option<PathBuf> {
+pub fn goroot() -> Option<PathBuf> {
     static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
     ROOT.get_or_init(|| {
         let exe = if cfg!(windows) { "go.exe" } else { "go" };

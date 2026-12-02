@@ -22,6 +22,8 @@ struct Case {
     files: &'static [(&'static str, &'static str)],
     steps: &'static [(&'static str, &'static str, &'static str)],
     only: Option<&'static str>,
+    /// Windows: a known gap, why (a failure there is reported as such, not as news).
+    gap: Option<&'static str>,
 }
 
 const CASES: &[Case] = &[
@@ -35,6 +37,7 @@ const CASES: &[Case] = &[
         ],
         steps: &[("build (links, with a build script)", "cargo build", "cargo build"), ("test", "cargo test", "cargo test"), ("run", "cargo run -q", "cargo run -q")],
         only: None,
+        gap: None,
     },
     Case {
         name: "rust-c",
@@ -47,6 +50,7 @@ const CASES: &[Case] = &[
         ],
         steps: &[("build (compiles C through cc)", "cargo build", "cargo build"), ("run", "cargo run -q", "cargo run -q")],
         only: None,
+        gap: None,
     },
     Case {
         name: "git",
@@ -59,6 +63,7 @@ const CASES: &[Case] = &[
             ("diff", "Add-Content readme.txt more; git diff --stat", "echo more >> readme.txt && git diff --stat"),
         ],
         only: None,
+        gap: None,
     },
     Case {
         name: "git-hook",
@@ -69,6 +74,7 @@ const CASES: &[Case] = &[
             ("commit runs a shell hook", "git add a.txt; git -c core.hooksPath=hooks -c user.name=t -c user.email=t@example.com commit -q -m first", "git add a.txt && git -c core.hooksPath=hooks -c user.name=t -c user.email=t@example.com commit -q -m first"),
         ],
         only: None,
+        gap: Some("MSYS programs (Git's sh) can't start in an AppContainer until msys2-runtime #403 / git-for-windows/msys2-runtime #148 are released"),
     },
     Case {
         name: "python",
@@ -81,6 +87,7 @@ const CASES: &[Case] = &[
             ("use it", ".venv\\Scripts\\python -c \"import six; print('six', six.__version__)\"", ".venv/bin/python -c \"import six; print('six', six.__version__)\""),
         ],
         only: None,
+        gap: None,
     },
     Case {
         name: "node",
@@ -91,6 +98,7 @@ const CASES: &[Case] = &[
         ],
         steps: &[("npm install", "npm install --no-audit --no-fund", "npm install --no-audit --no-fund"), ("npm test (spawns node)", "npm test", "npm test")],
         only: None,
+        gap: None,
     },
     Case {
         name: "dotnet",
@@ -98,6 +106,7 @@ const CASES: &[Case] = &[
         files: &[],
         steps: &[("new console app", "dotnet new console -o app --force", "dotnet new console -o app --force"), ("build", "dotnet build app", "dotnet build app"), ("run", "dotnet run --project app", "dotnet run --project app")],
         only: None,
+        gap: None,
     },
     Case {
         name: "go",
@@ -105,6 +114,7 @@ const CASES: &[Case] = &[
         files: &[("go.mod", "module probe\n\ngo 1.21\n"), ("main.go", "package main\n\nimport (\n\t\"fmt\"\n\t\"os/exec\"\n)\n\nfunc main() {\n\t_ = exec.Command(\"go\", \"version\").Run()\n\tfmt.Println(\"go-ok\")\n}\n"), ("main_test.go", "package main\n\nimport \"testing\"\n\nfunc TestOk(t *testing.T) {}\n")],
         steps: &[("build", "go build -o probe.exe .", "go build -o probe ."), ("test", "go test ./...", "go test ./...")],
         only: None,
+        gap: None,
     },
     Case {
         name: "cmake-c",
@@ -112,6 +122,7 @@ const CASES: &[Case] = &[
         files: &[("CMakeLists.txt", "cmake_minimum_required(VERSION 3.10)\nproject(probe C)\nadd_executable(probe main.c)\n"), ("main.c", "#include <stdio.h>\nint main(void) { printf(\"c-ok\\n\"); return 0; }\n")],
         steps: &[("configure (finds a C compiler)", "cmake -S . -B build", "cmake -S . -B build"), ("build", "cmake --build build", "cmake --build build")],
         only: None,
+        gap: None,
     },
     // Not a toolchain: where Node and npm are, as seen from inside the sandbox (npm wasn't found there).
     Case {
@@ -120,6 +131,7 @@ const CASES: &[Case] = &[
         files: &[],
         steps: &[("where node and npm are", "'PATH entries with node:'; $env:PATH -split ';' | Where-Object { $_ -match 'node' }; 'found:'; Get-Command node, npm, npm.cmd, npm.ps1 -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }; 'readable:'; Get-Command node -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem (Split-Path $_.Source) -Name -ErrorAction SilentlyContinue | Select-Object -First 15 }", "")],
         only: Some("windows"),
+        gap: None,
     },
     Case {
         name: "msys",
@@ -128,6 +140,7 @@ const CASES: &[Case] = &[
         // Git for Windows' sh.exe sits in usr\bin under Git's own folder, however many folders up from git.exe that is.
         steps: &[("Git for Windows' sh (MSYS)", "$d = Split-Path (Get-Command git).Source; while ($d -and -not (Test-Path (Join-Path $d 'usr\\bin\\sh.exe'))) { $d = Split-Path $d }; & (Join-Path $d 'usr\\bin\\sh.exe') -c 'echo msys-ok'", "")],
         only: Some("windows"),
+        gap: Some("MSYS programs (Git's sh) can't start in an AppContainer until msys2-runtime #403 / git-for-windows/msys2-runtime #148 are released"),
     },
 ];
 
@@ -182,8 +195,11 @@ fn real_work_in_the_sandbox() {
                 report(case.name, step, "pass", &tail(&said, if case.name.starts_with("diagnose") { 40 } else { 3 }));
                 passed += 1;
             } else {
-                let why = if out["timedOut"] == true { format!("timed out. {}", tail(&said, 12)) } else { format!("exit {}. {}", out["code"], tail(&said, 12)) };
-                report(case.name, step, "fail", &why);
+                let why = if out["timedOut"] == true { format!("timed out. {}", tail(&said, 30)) } else { format!("exit {}. {}", out["code"], tail(&said, 30)) };
+                match case.gap.filter(|_| cfg!(windows)) {
+                    Some(known) => report(case.name, step, "known-gap", &format!("{known}. {why}")),
+                    None => report(case.name, step, "fail", &why),
+                }
                 failed += 1;
                 broken = true;
             }

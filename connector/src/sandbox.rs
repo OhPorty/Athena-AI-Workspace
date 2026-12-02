@@ -58,7 +58,13 @@ impl Fence {
             }
         }
         let shell = if Path::new("/bin/bash").exists() { "bash" } else { "sh" };
-        Fence { read_write: vec![folder.to_path_buf(), temp.to_path_buf(), PathBuf::from("/dev")], read_only, container: None, shell: Some(shell.into()), drive: None }
+        let mut read_write = vec![folder.to_path_buf(), temp.to_path_buf(), PathBuf::from("/dev")];
+        // .NET keeps its named mutexes' files in /tmp/.dotnet whatever TMPDIR says (dotnet/runtime#132827): once
+        // .NET has made it (any run of dotnet on this computer), commands may use it.
+        if Path::new("/tmp/.dotnet").is_dir() {
+            read_write.push(PathBuf::from("/tmp/.dotnet"));
+        }
+        Fence { read_write, read_only, container: None, shell: Some(shell.into()), drive: None }
     }
 
     /// The fence for a folder: the folder and a private temp folder writable; toolchains readable
@@ -78,7 +84,9 @@ const HOME_TOOLCHAINS: &[&str] = &[".cargo/bin", ".rustup", ".local/bin", ".loca
 /// Only program folders: not ~/.cargo itself, which holds crates.io tokens (commands get their own CARGO_HOME).
 pub fn toolchains(folder: &Path) -> Vec<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    let mut path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    // Go reads its own sources and tools from where it's installed, the folder above its bin.
+    path.extend(crate::toolenv::goroot());
     program_folders(dirs::home_dir().as_deref(), folder, var("RUSTUP_HOME"), var("CARGO_HOME"), path, &system_folders(), |p| p.is_dir())
 }
 
@@ -86,7 +94,9 @@ pub fn toolchains(folder: &Path) -> Vec<PathBuf> {
 fn system_folders() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
-        ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect()
+        // Only Windows' own folder: Program Files usually lets containers read it, but not always (Node's installer
+        // gives C:\Program Files\nodejs permissions without them), so toolchains there are opened like any other.
+        std::env::var_os("SystemRoot").map(PathBuf::from).into_iter().collect()
     }
     #[cfg(not(windows))]
     {
