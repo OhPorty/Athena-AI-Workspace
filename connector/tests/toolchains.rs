@@ -117,7 +117,8 @@ const CASES: &[Case] = &[
         name: "msys",
         needs: &["git"],
         files: &[],
-        steps: &[("Git for Windows' sh (MSYS)", "& (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'usr\\bin\\sh.exe') -c 'echo msys-ok'", "")],
+        // Git for Windows' sh.exe sits in usr\bin under Git's own folder, however many folders up from git.exe that is.
+        steps: &[("Git for Windows' sh (MSYS)", "$d = Split-Path (Get-Command git).Source; while ($d -and -not (Test-Path (Join-Path $d 'usr\\bin\\sh.exe'))) { $d = Split-Path $d }; & (Join-Path $d 'usr\\bin\\sh.exe') -c 'echo msys-ok'", "")],
         only: Some("windows"),
     },
 ];

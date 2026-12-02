@@ -1,7 +1,9 @@
 # Real work in the sandbox: a small project per toolchain (Rust, C through cc, Git, Python, Node, .NET, Go, CMake,
 # MSYS), built, tested and installed into inside the sandbox on Windows and Linux (tests/toolchains.rs).
 # It reports and doesn't block releases: what fails is what the sandbox still refuses ordinary work, found here
-# instead of in someone's session. Results: the run's summary page, and annotations (readable without owner access).
+# instead of in someone's session. On Windows, Windows' own audit log records every access refused during the suite
+# (which program, which file, registry key or object), so each failure comes with its cause.
+# Results: the run's summary page, and annotations (readable without owner access).
 name: toolchains
 
 on:
@@ -17,37 +19,49 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        include:
+          - { os: windows-latest, python: python }
+          - { os: ubuntu-24.04, python: python3 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Log every refused access (files, registry, kernel objects), without a SACL per object: global object
+      # access auditing, failures only. These machines run as administrator and are thrown away after the run.
+      - name: record refused accesses (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          auditpol /set /subcategory:"File System" /failure:enable
+          auditpol /set /subcategory:"Registry" /failure:enable
+          auditpol /set /subcategory:"Kernel Object" /failure:enable
+          auditpol /resourceSACL /set /type:File /user:Everyone /failure /access:FA
+          auditpol /resourceSACL /set /type:Key /user:Everyone /failure /access:KA
+          wevtutil sl Security /ms:2147483648
+          wevtutil cl Security
       - name: real work in the sandbox
         shell: bash
         run: |
           set -o pipefail
           cargo test --locked --test toolchains -- --ignored --nocapture 2>&1 | tee toolchains.txt
+      - name: collect refused accesses (Windows)
+        if: always() && runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $rows = Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656 } -ErrorAction SilentlyContinue |
+            Where-Object { $_.KeywordsDisplayNames -contains 'Audit Failure' } |
+            ForEach-Object {
+              $d = @{}
+              foreach ($n in ([xml]$_.ToXml()).Event.EventData.Data) { $d[$n.Name] = $n.'#text' }
+              [pscustomobject]@{ Process = (Split-Path -Leaf $d['ProcessName']); Kind = $d['ObjectType']; Object = $d['ObjectName'] }
+            }
+          $rows | Group-Object Process, Kind, Object | Sort-Object Count -Descending |
+            ForEach-Object { "{0}`t{1}`t{2}`t{3}" -f $_.Count, $_.Group[0].Process, $_.Group[0].Kind, $_.Group[0].Object } |
+            Set-Content -Path refused.txt -Encoding utf8
+          "refused accesses recorded: $((Get-Content refused.txt -ErrorAction SilentlyContinue | Measure-Object).Count) distinct"
       - name: report
         if: always()
         shell: bash
-        run: |
-          [ -f toolchains.txt ] || exit 0
-          os="${{ matrix.os }}"
-          {
-            echo "## Real work in the sandbox: $os"
-            grep -a "^toolchain-summary:" toolchains.txt | sed 's/^toolchain-summary: //' || true
-            echo
-            echo "| Toolchain | Step | Result | What it printed (end) |"
-            echo "|---|---|---|---|"
-            grep -a "^toolchain-result:" toolchains.txt | sed 's/^toolchain-result: //' | while IFS= read -r line; do
-              line=$(printf '%s' "$line" | tr -d '\r' | sed 's/|/\\|/4g')
-              echo "| $line |"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-          # One annotation per failed step (annotations are readable through the API without owner access).
-          grep -a "^toolchain-result: .* | fail | " toolchains.txt | head -40 | while IFS= read -r line; do
-            line=$(printf '%s' "$line" | tr -d '\r' | sed 's/^toolchain-result: //; s/%/%25/g' | cut -c1-3000)
-            echo "::warning title=Sandbox refused ordinary work ($os)::$line"
-          done
-          summary=$(grep -a "^toolchain-summary:" toolchains.txt | sed 's/^toolchain-summary: //' || true)
-          echo "::notice title=Toolchains in the sandbox ($os)::${summary:-no summary (the suite didn't finish)}"
+        run: ${{ matrix.python }} .github/scripts/toolchains_report.py toolchains.txt "${{ matrix.os }}" refused.txt
