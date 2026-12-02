@@ -361,19 +361,23 @@ impl Folder {
             let _ = std::fs::create_dir_all(&d);
             cmd.env("APPDATA", d);
         }
+        let mut path: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
         if let Some(home) = dirs::home_dir() {
             // Rust installed elsewhere (RUSTUP_HOME set, e.g. on another drive) keeps its home; otherwise the usual one.
             if std::env::var_os("RUSTUP_HOME").is_none_or(|v| v.is_empty()) && home.join(".rustup").exists() {
                 cmd.env("RUSTUP_HOME", home.join(".rustup"));
             }
             let cargo_bin = home.join(".cargo").join("bin");
-            let mut path: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
             if cargo_bin.exists() && !path.contains(&cargo_bin) {
                 path.push(cargo_bin);
             }
-            if let Ok(p) = std::env::join_paths(path) {
-                cmd.env("PATH", p);
-            }
+        }
+        // What toolchains need and can't find from inside the sandbox (caches, Go's home, Git's identity, Visual
+        // Studio's developer environment): see toolenv.rs.
+        let (vars, path) = crate::toolenv::for_commands(&self.temp, path);
+        cmd.envs(vars);
+        if let Ok(p) = std::env::join_paths(path) {
+            cmd.env("PATH", p);
         }
         #[cfg(unix)]
         {

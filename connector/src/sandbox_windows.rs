@@ -36,13 +36,13 @@ use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING, Close
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1, GetNamedSecurityInfoW, GetSecurityInfo, SetEntriesInAclW, SetNamedSecurityInfoW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE, TRUSTEE_IS_NAME, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W};
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, AclSizeInformation, ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERITED_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SE_DACL_PROTECTED, SID_AND_ATTRIBUTES,
+    DeriveCapabilitySidsFromName, InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERITED, EqualSid, FreeSid, GetAce, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, AclSizeInformation, ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERITED_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SE_DACL_PROTECTED, SID_AND_ATTRIBUTES,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, GetFileType, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR, OPEN_EXISTING, DefineDosDeviceW, QueryDosDeviceW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW, DDD_REMOVE_DEFINITION};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
-use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, FILE_PERSISTENT_ACLS, SE_GROUP_ENABLED, SYSTEM_MANDATORY_LABEL_ACE_TYPE};
+use windows_sys::Win32::System::SystemServices::{SECURITY_DESCRIPTOR_REVISION, ACCESS_ALLOWED_ACE_TYPE, FILE_PERSISTENT_ACLS, SE_GROUP_ENABLED, SYSTEM_MANDATORY_LABEL_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, ReleaseMutex, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -96,6 +96,7 @@ pub fn prepare(fence: &mut Fence) -> Result<(), String> {
         for p in &fence.read_write {
             grant(p, sid.0, FULL).map_err(|e| format!("couldn't open {} to the sandbox: {e}", p.display()))?;
             label_low(p).map_err(|e| format!("couldn't let the sandbox write in {}: {e}", p.display()))?;
+            show_parents(p, sid.0);
         }
         let tools = capability(TOOLS)?;
         for p in &fence.read_only {
@@ -630,6 +631,65 @@ unsafe fn grant(path: &Path, sid: PSID, access: u32) -> Result<(), String> {
     let e = SetNamedSecurityInfoW(p.as_ptr(), SE_FILE_OBJECT, info, null_mut(), null_mut(), new, null());
     if e != ERROR_SUCCESS {
         return Err(format!("changing its permissions failed (Windows error {e})"));
+    }
+    Ok(())
+}
+
+/// Let this folder's container see that each folder above `path` exists (its attributes: not what's in it, not
+/// even its name list). Tools that work out a path's real name (Git, through Windows' final-path lookup) then check
+/// every folder above it on the way down, and stop when one can't be seen ("unable to create directory").
+/// Best effort: a folder above that only an administrator may change (C:\, C:\Users) just stays as it is.
+unsafe fn show_parents(path: &Path, sid: PSID) {
+    const SEE_THAT_IT_EXISTS: u32 = 0x0080 | 0x0010_0000; // FILE_READ_ATTRIBUTES | SYNCHRONIZE
+    for parent in path.ancestors().skip(1) {
+        let _ = grant_here(parent, sid, SEE_THAT_IT_EXISTS);
+    }
+}
+
+/// Give `sid` this access to one folder itself (not what's inside it). Set with SetFileSecurityW, which changes just
+/// this folder: SetNamedSecurityInfoW would also walk everything below it to re-apply inheritance (all of C:\Users).
+unsafe fn grant_here(path: &Path, sid: PSID, access: u32) -> Result<(), String> {
+    let p = wide(path);
+    let mut dacl: *mut ACL = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    let e = GetNamedSecurityInfoW(p.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd);
+    if e != ERROR_SUCCESS {
+        return Err(format!("reading its permissions failed (Windows error {e})"));
+    }
+    let _sd = Guard(|| {
+        LocalFree(sd);
+    });
+    if allows(dacl, sid, access) {
+        return Ok(());
+    }
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    GetSecurityDescriptorControl(sd, &mut control, &mut revision);
+    let ea = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: access,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: 0,
+        Trustee: TRUSTEE_W { pMultipleTrustee: null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: sid as *mut u16 },
+    };
+    let mut new: *mut ACL = null_mut();
+    if SetEntriesInAclW(1, &ea, dacl, &mut new) != ERROR_SUCCESS {
+        return Err("building its permissions failed".into());
+    }
+    let _new = Guard(|| {
+        LocalFree(new as *mut c_void);
+    });
+    let mut abs: SECURITY_DESCRIPTOR = std::mem::zeroed();
+    let psd = &mut abs as *mut SECURITY_DESCRIPTOR as PSECURITY_DESCRIPTOR;
+    if InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION) == 0 || SetSecurityDescriptorDacl(psd, 1, new, 0) == 0 {
+        return Err(last_error("building its security descriptor"));
+    }
+    // Keep whether it inherits from its own parent exactly as it was.
+    let keep = control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED);
+    if keep != 0 {
+        SetSecurityDescriptorControl(psd, keep, keep);
+    }
+    if SetFileSecurityW(p.as_ptr(), DACL_SECURITY_INFORMATION, psd) == 0 {
+        return Err(last_error("changing its permissions"));
     }
     Ok(())
 }

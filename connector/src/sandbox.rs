@@ -49,6 +49,14 @@ impl Fence {
         let mut read_only: Vec<PathBuf> = SYSTEM_READ_ONLY.iter().map(PathBuf::from).filter(|p| p.exists()).collect();
         let tools: Vec<PathBuf> = toolchains(folder).into_iter().filter(|t| !read_only.iter().any(|s| t.starts_with(s))).collect();
         read_only.extend(tools);
+        // Name lookups (every download): /etc/resolv.conf often points elsewhere, on Ubuntu into
+        // /run/systemd/resolve, which nothing else here makes readable.
+        let resolver = std::fs::canonicalize("/etc/resolv.conf").ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        for dir in resolver.into_iter().chain(std::iter::once(PathBuf::from("/run/systemd/resolve"))) {
+            if dir.is_dir() && !read_only.iter().any(|s| dir.starts_with(s)) {
+                read_only.push(dir);
+            }
+        }
         let shell = if Path::new("/bin/bash").exists() { "bash" } else { "sh" };
         Fence { read_write: vec![folder.to_path_buf(), temp.to_path_buf(), PathBuf::from("/dev")], read_only, container: None, shell: Some(shell.into()), drive: None }
     }
