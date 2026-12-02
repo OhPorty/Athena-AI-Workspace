@@ -1,6 +1,6 @@
 // A command that needs a toolchain the other computer doesn't have: Athena asks to install it.
 import { describe, expect, it } from "vitest";
-import { missingProgram, pastTheFolder, sandboxSetupNeeded, remoteTools } from "../src/remote/tools.ts";
+import { missingProgram, pastTheFolder, sandboxSetupNeeded, sandboxTip, remoteTools } from "../src/remote/tools.ts";
 import type { RemoteHost } from "../src/remote/host.ts";
 import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
 
@@ -129,4 +129,13 @@ describe("installing what a command needs", () => {
     expect(r.content).toContain("Installing or changing programs isn't possible from here");
     expect(r.content).toContain("tell the person what and how");
   });
+
+  it("gives the way that works for known sandbox failures", () => {
+    const venv = "Error: Command '['C:\\\\x\\\\.venv\\\\Scripts\\\\python.exe', '-m', 'ensurepip', '--upgrade', '--default-pip']' returned non-zero exit status 1.";
+    expect(sandboxTip("python -m venv .venv", venv)).toContain("--without-pip");
+    expect(sandboxTip("python -m venv --without-pip .venv", venv)).toBeUndefined();
+    expect(sandboxTip("git commit -m x", "error: cannot spawn .git/hooks/pre-commit: exit -1073741502 (sh)")).toContain("MSYS");
+    expect(sandboxTip("cargo build", "error[E0425]: cannot find value")).toBeUndefined();
+  });
 });
+

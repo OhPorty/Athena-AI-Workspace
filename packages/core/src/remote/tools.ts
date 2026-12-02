@@ -79,6 +79,27 @@ export function pastTheFolder(command: string, output: string, folder: string): 
   return paths.some((p) => drives.has(p[0]!) && !p.startsWith(root) && !p.includes("\\temp\\athena-connect-")) ? "outside" : undefined;
 }
 
+/**
+ * Known ways ordinary commands fail in the Windows sandbox, each with what works instead (found by athena-connect's
+ * toolchain suite, which runs real work in the sandbox). The model gets the way that works, not a puzzle.
+ */
+const SANDBOX_TIPS: { when: (command: string, output: string) => boolean; tip: string }[] = [
+  {
+    // venv runs ensurepip without PYTHONPATH, where the connector's fix for Python's private temp folders lives.
+    when: (c, o) => /\bvenv\b/.test(c) && !/--without-pip/.test(c) && /ensurepip[\s\S]{0,200}returned non-zero exit status/.test(o),
+    tip: "In this sandbox `python -m venv` can't install pip in the same step (Python's private temp folders; cpython#134587). Make it in two: `python -m venv --without-pip <dir>`, then `<dir>\\Scripts\\python -m ensurepip --upgrade --default-pip`.",
+  },
+  {
+    // MSYS programs (Git for Windows' sh and bash, so shell-script Git hooks) can't start in an AppContainer yet.
+    when: (_c, o) => /0xc0000142|-1073741502/i.test(o) && /\b(sh|bash|hook|msys)\b/i.test(o + _c),
+    tip: "MSYS programs (Git for Windows' sh and bash, and so Git hooks written as shell scripts) can't start in this sandbox until MSYS2's runtime fix is released. Use PowerShell instead of sh/bash; if a Git hook is what failed, tell the person (they can run that commit themselves).",
+  },
+];
+
+export function sandboxTip(command: string, output: string): string | undefined {
+  return SANDBOX_TIPS.find((t) => t.when(command, output))?.tip;
+}
+
 /** How long an offer to install waits for an answer before it counts as no. */
 export const INSTALL_ASK_MS = 2 * 60_000;
 
@@ -370,6 +391,8 @@ export function remoteTools(host: RemoteHost): Tool[] {
         const machine = host.info.machine;
         return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[This failed in the sandbox on ${machine}, not in the project: programs there can't ${limit}, which Windows doesn't let sandboxed programs do until it's set up, and cargo, git and Python need it. The person fixes it once by running "athena-connect setup" on ${machine}, which asks them for administrator approval. Tell them that, and carry on with what doesn't need it.]`);
       }
+      const tip = r.code !== 0 && !r.timedOut ? sandboxTip(command, r.output) : undefined;
+      if (tip) return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[${tip}]`);
       if (r.code !== 0 && !r.timedOut) {
         const offer = await offerInstall(r.output, ctx);
         if (offer && !offer.installed) return fail(`${clip(r.output.trimEnd())}\n${offer.note}`);
