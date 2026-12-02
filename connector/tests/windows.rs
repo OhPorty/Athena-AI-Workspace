@@ -201,7 +201,9 @@ fn a_path_the_person_allows_is_readable_and_can_be_taken_back() {
     assert_ne!(write["code"], 0, "read only: {write}");
     // Taken back: the container is out of the folder's permissions again.
     let real = athena_connect::allow::remove(&folder, &tool).unwrap().unwrap();
+    // Named by the folder as typed (here the short 8.3 form of the temp folder): the same container as the session's.
     let fence = athena_connect::sandbox::Fence::for_folder(&folder, &std::env::temp_dir());
+    assert_eq!(fence.container, athena_connect::sandbox::Fence::for_folder(f.jail.root(), &std::env::temp_dir()).container);
     athena_connect::sandbox::close_allowed(&fence, &real).unwrap();
     assert!(!read(&f)["output"].as_str().unwrap().contains("tool-data"), "refused again once taken back");
 }

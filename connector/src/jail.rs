@@ -148,7 +148,7 @@ fn same_component(a: Component, b: Component) -> bool {
 
 /// Windows canonical paths start with `\\?\`; compare and show them without it.
 #[cfg(windows)]
-fn dunce(p: PathBuf) -> PathBuf {
+pub(crate) fn dunce(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
@@ -159,7 +159,7 @@ fn dunce(p: PathBuf) -> PathBuf {
     }
 }
 #[cfg(not(windows))]
-fn dunce(p: PathBuf) -> PathBuf {
+pub(crate) fn dunce(p: PathBuf) -> PathBuf {
     p
 }
 

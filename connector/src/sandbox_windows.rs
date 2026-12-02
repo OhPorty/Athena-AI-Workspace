@@ -75,6 +75,10 @@ pub fn support() -> Support {
 
 /// The folder's own container: the same name every time for the same folder.
 pub fn container_name(folder: &Path) -> String {
+    // The folder as the connector knows it (resolved, long names, no \\?\): any other spelling of the same folder
+    // (a short 8.3 name, the current directory as typed) names the same container, so `athena-connect disallow`
+    // takes back what the session granted.
+    let folder = std::fs::canonicalize(folder).map(crate::jail::dunce).unwrap_or_else(|_| folder.to_path_buf());
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in folder.to_string_lossy().to_lowercase().bytes() {
         h ^= b as u64;
