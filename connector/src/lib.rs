@@ -3,6 +3,7 @@
 pub mod client;
 pub mod install;
 pub mod jail;
+pub mod null_device;
 pub mod ops;
 pub mod sandbox;
 pub mod shell;

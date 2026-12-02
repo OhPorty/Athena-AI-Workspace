@@ -148,12 +148,14 @@ pub fn run(folder: &Path, fresh: bool) -> Result<(), String> {
     let shell = folder.shell().to_string();
 
     let mut socket = connect(&cfg)?;
-    send(&mut socket, json!({ "type": "hello", "info": { "machine": machine_name(), "os": std::env::consts::OS, "shell": shell, "folder": root, "commands": commands, "commandsOff": commands_off, "version": env!("CARGO_PKG_VERSION"), "installable": if commands { crate::install::installable() } else { vec![] }, "installed": crate::install::installed().into_iter().map(|(id, dir)| (id.to_string(), serde_json::Value::String(dir.display().to_string()))).collect::<serde_json::Map<_, _>>() }, "fresh": fresh }))?;
+    send(&mut socket, json!({ "type": "hello", "info": { "machine": machine_name(), "os": std::env::consts::OS, "shell": shell, "folder": root, "commands": commands, "commandsOff": commands_off, "version": env!("CARGO_PKG_VERSION"), "installable": if commands { crate::install::installable() } else { vec![] }, "nullDevice": !commands || crate::sandbox::null_device_open(), "installed": crate::install::installed().into_iter().map(|(id, dir)| (id.to_string(), serde_json::Value::String(dir.display().to_string()))).collect::<serde_json::Map<_, _>>() }, "fresh": fresh }))?;
 
     println!("{TEAL}{BOLD}Athena has access to {root}{RESET}");
     println!("{DIM}Only this folder: anything outside it is refused here, on this computer.{RESET}");
     if let Some(why) = &commands_off {
         println!("{GOLD}Commands are off:{RESET} {why}. Athena can still read and edit files here.");
+    } else if !crate::sandbox::null_device_open() {
+        println!("{GOLD}Commands here can't use NUL{RESET} (this version of Windows doesn't let sandboxed programs open it), so cargo, git and Python will fail. To fix it once: {BOLD}athena-connect setup-null{RESET} (asks for administrator approval).");
     }
 
     // Replies from request threads, and lines typed here, go out through this channel.

@@ -44,6 +44,11 @@ export const TOOLCHAINS: Record<string, { name: string; programs: string[] }> = 
   git: { name: "Git", programs: ["git"] },
 };
 
+/** A program failed because the sandbox wouldn't let it open the null device (NUL on Windows, /dev/null). */
+export function nullDeviceDenied(output: string): boolean {
+  return /(NUL device|\bnul\b|\/dev\/null|os\.devnull)[^\n]{0,120}(access is denied|permission denied|os error 5)|(access is denied|permission denied)[^\n]{0,40}['"]?(nul|\/dev\/null)\b/i.test(output);
+}
+
 /** How long an offer to install waits for an answer before it counts as no. */
 export const INSTALL_ASK_MS = 2 * 60_000;
 
@@ -330,6 +335,10 @@ export function remoteTools(host: RemoteHost): Tool[] {
       };
       const r = await run();
       if (isErr(r)) return fail(r);
+      if (r.code !== 0 && !r.timedOut && nullDeviceDenied(r.output)) {
+        const machine = host.info.machine;
+        return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[This failed in the sandbox on ${machine}, not in the project: programs there can't open the null device (NUL), which Windows before 11 24H2 doesn't let sandboxed programs do, and cargo, git and Python need it. The person fixes it once by running "athena-connect setup-null" on ${machine}, which asks them for administrator approval. Tell them that, and carry on with what doesn't need it.]`);
+      }
       if (r.code !== 0 && !r.timedOut) {
         const offer = await offerInstall(r.output, ctx);
         if (offer && !offer.installed) return fail(`${clip(r.output.trimEnd())}\n${offer.note}`);

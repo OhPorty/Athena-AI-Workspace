@@ -1,6 +1,6 @@
 // A command that needs a toolchain the other computer doesn't have: Athena asks to install it.
 import { describe, expect, it } from "vitest";
-import { missingProgram, remoteTools } from "../src/remote/tools.ts";
+import { missingProgram, nullDeviceDenied, remoteTools } from "../src/remote/tools.ts";
 import type { RemoteHost } from "../src/remote/host.ts";
 import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
 
@@ -85,5 +85,22 @@ describe("installing what a command needs", () => {
     expect(r.isError).toBe(true);
     expect(r.content).toContain("Rust (rustup, cargo, rustc) is installed on PORTYPC (in H:\\dev\\rust\\cargo\\bin)");
     expect(r.content).not.toContain("isn't installed");
+  });
+
+  it("recognises a program the sandbox wouldn't let open NUL, and says what fixes it", async () => {
+    expect(nullDeviceDenied("error: could not execute process `rustc -vV` (never executed)\n\nCaused by:\n  failed to open NUL device for child stdin: Access is denied. (os error 5)")).toBe(true);
+    expect(nullDeviceDenied("PermissionError: [Errno 13] Permission denied: 'nul'")).toBe(true);
+    expect(nullDeviceDenied("fatal: could not open '/dev/null' for reading: Permission denied")).toBe(true);
+    expect(nullDeviceDenied("error: Access is denied. (os error 5) writing target/debug/app.exe")).toBe(false);
+    const host = pc(["rust"]).host;
+    const fake = { ...host, async request<T>(op: string): Promise<T> {
+      if (op === "exec") return { code: 101, timedOut: false, output: "failed to open NUL device for child stdin: Access is denied. (os error 5)" } as T;
+      throw new Error(op);
+    } };
+    const asked: PermissionRequest[] = [];
+    const r = await remoteTools(fake).find((t) => t.name === "bash")!.run({ command: "cargo build" }, ctxAnswering(true, asked));
+    expect(r.isError).toBe(true);
+    expect(r.content).toContain('running "athena-connect setup-null" on PORTYPC');
+    expect(asked).toHaveLength(0);
   });
 });

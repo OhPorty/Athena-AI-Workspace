@@ -17,6 +17,10 @@
 //! projects stay out of reach. Each command also runs in a job, so stopping
 //! it stops everything it started.
 //!
+//! Windows' null device (NUL) doesn't let containers open it before Windows 11 24H2, so cargo, git and Python
+//! (which all use it) fail in the sandbox there. `athena-connect setup-null` (once, as administrator) opens it to a
+//! capability only these containers hold; see null_device.
+//!
 //! The grants stay on the folder after the session (they only let that
 //! folder's own container in), so a big folder is set up once, not every time.
 
@@ -26,13 +30,13 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, TRUSTEE_IS_NAME, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W};
+use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1, GetNamedSecurityInfoW, GetSecurityInfo, SetEntriesInAclW, SetNamedSecurityInfoW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, TRUSTEE_IS_NAME, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W};
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
 use windows_sys::Win32::Security::{
     DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, AclSizeInformation, ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERITED_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SE_DACL_PROTECTED, SID_AND_ATTRIBUTES,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
-use windows_sys::Win32::Storage::FileSystem::{DefineDosDeviceW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW, DDD_REMOVE_DEFINITION};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, GetFileType, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR, OPEN_EXISTING, DefineDosDeviceW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW, DDD_REMOVE_DEFINITION};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, FILE_PERSISTENT_ACLS, SE_GROUP_ENABLED, SYSTEM_MANDATORY_LABEL_ACE_TYPE};
@@ -49,6 +53,14 @@ const READ_RUN: u32 = 0x0012_00A9;
 const TOOLS: &str = "athenaConnectToolchains";
 /// Network: downloads (cargo, npm, pip) and dev servers. Not this computer's local network.
 const NETWORK: &[&str] = &["internetClient", "internetClientServer"];
+/// The capability every container gets, which Windows' null device is opened to (by setup-null).
+const NULL_DEVICE: &str = "athenaConnectNullDevice";
+/// The null device itself, not whatever "NUL" means to a caller's drive mappings.
+const NULL_PATH: &str = r"\\?\GLOBALROOT\Device\Null";
+/// Read and write (FILE_GENERIC_READ | FILE_GENERIC_WRITE): reads end at once, writes go nowhere.
+const NULL_ACCESS: u32 = 0x0012_019F;
+const READ_CONTROL: u32 = 0x0002_0000;
+const WRITE_DAC: u32 = 0x0004_0000;
 const DRIVE_REMOTE: u32 = 4;
 const ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
 
@@ -172,7 +184,7 @@ unsafe fn run_confined(fence: &Fence, command: &str) -> Result<i32, String> {
     let name = fence.container.as_deref().ok_or("no container")?;
     let folder = fence.read_write.first().ok_or("no folder")?;
     let container = derive_container(name)?;
-    let mut caps = vec![capability(TOOLS)?];
+    let mut caps = vec![capability(TOOLS)?, capability(NULL_DEVICE)?];
     for n in NETWORK {
         caps.push(capability(n)?);
     }
@@ -254,6 +266,108 @@ unsafe fn run_confined(fence: &Fence, command: &str) -> Result<i32, String> {
     GetExitCodeProcess(pi.hProcess, &mut code);
     CloseHandle(pi.hProcess);
     Ok(code as i32)
+}
+
+/// Whether commands in the sandbox can open Windows' null device: Windows 11 24H2 and later let every container
+/// open it; before that, only once setup-null has opened it to our capability (until the next restart, when
+/// Windows resets it and the startup task setup-null made opens it again).
+pub fn null_device_open() -> bool {
+    unsafe {
+        let Ok(h) = open_null(READ_CONTROL) else { return false };
+        let _h = Guard(|| {
+            CloseHandle(h);
+        });
+        let mut dacl: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        if GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd) != ERROR_SUCCESS {
+            return false;
+        }
+        let _sd = Guard(|| {
+            LocalFree(sd);
+        });
+        let mut all: PSID = null_mut();
+        let every_container = ConvertStringSidToSidW(wide("S-1-15-2-1").as_ptr(), &mut all) != 0 && {
+            let yes = allows(dacl, all, NULL_ACCESS);
+            LocalFree(all);
+            yes
+        };
+        every_container || capability(NULL_DEVICE).map(|c| allows(dacl, c.0, NULL_ACCESS)).unwrap_or(false)
+    }
+}
+
+/// Open Windows' null device to the sandbox's capability, read and write. Needs administrator rights (Windows
+/// owns the device). Nothing else about the device changes: its other permissions and its integrity label stay.
+pub fn open_null_device() -> Result<(), String> {
+    unsafe {
+        let h = open_null(READ_CONTROL | WRITE_DAC).map_err(|e| if e.contains("error 5") { "changing the null device's permissions needs administrator rights".to_string() } else { e })?;
+        let _h = Guard(|| {
+            CloseHandle(h);
+        });
+        let mut dacl: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let e = GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd);
+        if e != ERROR_SUCCESS {
+            return Err(format!("reading the null device's permissions failed (Windows error {e})"));
+        }
+        let _sd = Guard(|| {
+            LocalFree(sd);
+        });
+        let cap = capability(NULL_DEVICE)?;
+        if allows(dacl, cap.0, NULL_ACCESS) {
+            return Ok(());
+        }
+        let ea = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: NULL_ACCESS,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: 0,
+            Trustee: TRUSTEE_W { pMultipleTrustee: null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: cap.0 as *mut u16 },
+        };
+        let mut new: *mut ACL = null_mut();
+        let e = SetEntriesInAclW(1, &ea, dacl, &mut new);
+        if e != ERROR_SUCCESS {
+            return Err(format!("building the null device's permissions failed (Windows error {e})"));
+        }
+        let _new = Guard(|| {
+            LocalFree(new as *mut c_void);
+        });
+        let e = SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), new, null());
+        if e != ERROR_SUCCESS {
+            return Err(format!("changing the null device's permissions failed (Windows error {e})"));
+        }
+        Ok(())
+    }
+}
+
+/// The null device, checked to be one (a character device), with this access to its permissions.
+unsafe fn open_null(access: u32) -> Result<HANDLE, String> {
+    let h = CreateFileW(wide(NULL_PATH).as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut());
+    if h == INVALID_HANDLE_VALUE {
+        return Err(format!("couldn't open the null device (Windows error {})", GetLastError()));
+    }
+    if GetFileType(h) != FILE_TYPE_CHAR {
+        CloseHandle(h);
+        return Err("the null device isn't what it should be".into());
+    }
+    Ok(h)
+}
+
+/// Whether an ACL lets `sid` (directly) have all of `access`.
+unsafe fn allows(dacl: *mut ACL, sid: PSID, access: u32) -> bool {
+    if dacl.is_null() {
+        return false;
+    }
+    let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+    if GetAclInformation(dacl, &mut info as *mut _ as *mut c_void, std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) == 0 {
+        return false;
+    }
+    (0..info.AceCount).any(|i| {
+        let mut ace: *mut c_void = null_mut();
+        if GetAce(dacl, i, &mut ace) == 0 {
+            return false;
+        }
+        let a = ace as *const ACCESS_ALLOWED_ACE;
+        (*a).Header.AceType as u32 == ACCESS_ALLOWED_ACE_TYPE && (*a).Mask & access == access && EqualSid(&(*a).SidStart as *const u32 as PSID, sid) != 0
+    })
 }
 
 // --- helpers ---------------------------------------------------------------

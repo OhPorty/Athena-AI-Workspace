@@ -136,6 +136,31 @@ pub fn prepare(fence: &mut Fence) -> Result<(), String> {
     imp::prepare(fence)
 }
 
+/// Whether commands in the sandbox can open the null device (NUL, /dev/null). Always on Linux; on Windows before
+/// 11 24H2 only after `athena-connect setup-null` (see sandbox_windows.rs).
+pub fn null_device_open() -> bool {
+    #[cfg(windows)]
+    {
+        imp::null_device_open()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Open the null device to the sandbox (Windows, as administrator; see sandbox_windows.rs and null_device.rs).
+pub fn open_null_device() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        imp::open_null_device()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
 /// Let commands read toolchains added since `prepare` (Windows opens them to the sandbox; Linux reads the fence).
 pub fn open_toolchains(fence: &Fence) {
     imp::open_toolchains(fence)

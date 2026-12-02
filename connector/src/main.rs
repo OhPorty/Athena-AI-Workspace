@@ -10,6 +10,8 @@ const HELP: &str = "athena-connect: give your Athena access to one folder on thi
                                    continues your latest conversation in that folder
   athena-connect --new [folder]    the same, in a new conversation
   athena-connect logout            forget this computer's key
+  athena-connect setup-null        Windows before 11 24H2: let commands use NUL (cargo, git and Python need it);
+                                   asks for administrator approval once (--undo removes it)
 ";
 
 fn main() {
@@ -31,6 +33,9 @@ fn main() {
             Some(server) => client::login(server),
             None => Err("Give your Athena's address: athena-connect login https://athena.example.com".into()),
         },
+        Some("setup-null") => athena_connect::null_device::setup(args.get(2).map(String::as_str) == Some("--undo")),
+        // The startup task setup-null adds: open the null device again after a restart.
+        Some("__open-null") => std::process::exit(if sandbox::open_null_device().is_ok() { 0 } else { 1 }),
         Some("logout") => std::fs::remove_file(client::config_file()).map(|_| println!("This computer's key is forgotten. (Remove it in Athena's settings too.)")).map_err(|_| "This computer wasn't paired.".into()),
         Some("--new" | "-n") => match args.get(2) {
             Some(folder) => client::run(std::path::Path::new(folder), true),
