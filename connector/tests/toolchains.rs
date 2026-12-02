@@ -113,6 +113,14 @@ const CASES: &[Case] = &[
         steps: &[("configure (finds a C compiler)", "cmake -S . -B build", "cmake -S . -B build"), ("build", "cmake --build build", "cmake --build build")],
         only: None,
     },
+    // Not a toolchain: where Node and npm are, as seen from inside the sandbox (npm wasn't found there).
+    Case {
+        name: "diagnose-node",
+        needs: &["node"],
+        files: &[],
+        steps: &[("where node and npm are", "'PATH entries with node:'; $env:PATH -split ';' | Where-Object { $_ -match 'node' }; 'found:'; Get-Command node, npm, npm.cmd, npm.ps1 -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }; 'readable:'; Get-Command node -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem (Split-Path $_.Source) -Name -ErrorAction SilentlyContinue | Select-Object -First 15 }", "")],
+        only: Some("windows"),
+    },
     Case {
         name: "msys",
         needs: &["git"],
@@ -171,7 +179,7 @@ fn real_work_in_the_sandbox() {
             let out = f.handle("exec", &json!({ "command": command, "timeoutMs": 900_000 })).unwrap_or_else(|e| json!({ "code": -1, "output": e, "timedOut": false }));
             let said = out["output"].as_str().unwrap_or("").to_string();
             if out["code"] == 0 && out["timedOut"] != true {
-                report(case.name, step, "pass", &tail(&said, 3));
+                report(case.name, step, "pass", &tail(&said, if case.name.starts_with("diagnose") { 40 } else { 3 }));
                 passed += 1;
             } else {
                 let why = if out["timedOut"] == true { format!("timed out. {}", tail(&said, 12)) } else { format!("exit {}. {}", out["code"], tail(&said, 12)) };

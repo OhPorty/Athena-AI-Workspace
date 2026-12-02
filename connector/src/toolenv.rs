@@ -41,6 +41,15 @@ pub fn for_commands(temp: &Path, path: Vec<PathBuf>) -> (Vec<(String, std::ffi::
     put("DOTNET_NOLOGO", "1".into());
     put("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1".into());
     put("DOTNET_GENERATE_ASPNET_CERTIFICATE", "false".into());
+    // .NET's build servers (the compiler server and MSBuild's reusable nodes) talk over named pipes the sandbox
+    // refuses: the build still works without them, after tens of thousands of refused attempts.
+    put("UseSharedCompilation", "false".into());
+    put("MSBUILDDISABLENODEREUSE", "1".into());
+    put("DOTNET_CLI_USE_MSBUILD_SERVER", "0".into());
+    // Linux: a private runtime folder (what XDG_RUNTIME_DIR names is /run/user/<you>, where your session's sockets
+    // are); .NET keeps its named mutexes' files there when it's set, instead of a /tmp the sandbox can't write.
+    #[cfg(unix)]
+    put("XDG_RUNTIME_DIR", temp.join("run").into());
     if std::env::var_os("GOROOT").is_none() {
         if let Some(root) = goroot() {
             put("GOROOT", root.into());
@@ -48,6 +57,14 @@ pub fn for_commands(temp: &Path, path: Vec<PathBuf>) -> (Vec<(String, std::ffi::
     }
     if let Some(file) = git_settings(temp) {
         put("GIT_CONFIG_GLOBAL", file.into());
+    }
+    #[cfg(windows)]
+    if let Some(dir) = python_site(temp) {
+        let mut paths = vec![dir];
+        paths.extend(std::env::var_os("PYTHONPATH").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default());
+        if let Ok(joined) = std::env::join_paths(paths) {
+            put("PYTHONPATH", joined);
+        }
     }
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut path = path;
@@ -63,6 +80,10 @@ pub fn for_commands(temp: &Path, path: Vec<PathBuf>) -> (Vec<(String, std::ffi::
                 put(k, v.into());
             }
         }
+        // Microsoft's C/C++ compiler writes debug information through a separate server process (mspdbsrv) that it
+        // can't reach from the sandbox ("C1902: Program database manager mismatch"); kept in each object file
+        // instead (/Z7, as Rust's cc does), it needs none. _CL_ comes after the build's own options, so it wins.
+        put("_CL_", "/Z7".into());
     }
     (vars, path)
 }
@@ -73,11 +94,68 @@ fn goroot() -> Option<PathBuf> {
     ROOT.get_or_init(|| {
         let exe = if cfg!(windows) { "go.exe" } else { "go" };
         let bin = std::env::split_paths(&std::env::var_os("PATH")?).find(|d| d.join(exe).is_file())?;
-        let real = std::fs::canonicalize(bin.join(exe)).ok()?;
+        let real = plain(std::fs::canonicalize(bin.join(exe)).ok()?);
         let root = real.parent()?.parent()?.to_path_buf();
         root.join("src").is_dir().then_some(root)
     })
     .clone()
+}
+
+/// Windows, Python 3.12.4 and later: a folder made "for this user only" (os.mkdir mode 0o700, which tempfile,
+/// pytest and pip use for every temporary folder) gets permissions that name only you, administrators and SYSTEM,
+/// not the sandbox, so Python can't use the folder it just made. Not fixed in Python yet (cpython#134587). A
+/// sitecustomize, which Python runs at start, makes such folders the ordinary way inside the sandbox: they get the
+/// session folder's permissions (you and this sandbox), which is what keeps them private here anyway.
+#[cfg(windows)]
+fn python_site(temp: &Path) -> Option<PathBuf> {
+    const SITE: &str = r#"# Written by athena-connect for commands in its sandbox. Python 3.12.4+ makes a folder created with mode 0o700
+# (tempfile, pytest, pip) private to the user in a way that leaves out the sandbox (cpython#134587), so here such
+# folders are made the ordinary way and get the session folder's permissions, which already keep them private.
+import os as _os
+
+if _os.name == "nt":
+    _athena_mkdir = _os.mkdir
+
+    def mkdir(path, mode=0o777, *, dir_fd=None):
+        if mode == 0o700:
+            mode = 0o777
+        return _athena_mkdir(path, mode) if dir_fd is None else _athena_mkdir(path, mode, dir_fd=dir_fd)
+
+    mkdir.__doc__ = _athena_mkdir.__doc__
+    _os.mkdir = mkdir
+
+# Then the sitecustomize that would have run without this one, if there is one.
+import sys as _sys
+import importlib.util as _util
+
+_here = _os.path.dirname(_os.path.abspath(__file__))
+for _p in _sys.path:
+    _f = _os.path.join(_p or ".", "sitecustomize.py")
+    if _p and _os.path.abspath(_p) != _here and _os.path.isfile(_f):
+        _spec = _util.spec_from_file_location("_next_sitecustomize", _f)
+        _spec.loader.exec_module(_util.module_from_spec(_spec))
+        break
+"#;
+    let dir = temp.join("python-site");
+    let file = dir.join("sitecustomize.py");
+    if !file.exists() {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&file, SITE).ok()?;
+    }
+    Some(dir)
+}
+
+/// A path as programs expect it: Windows' long form (\\?\C:\..., what canonicalize gives) as the ordinary one
+/// (C:\...). Go, for one, can't use the long form as its GOROOT.
+fn plain(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p
+    }
 }
 
 /// A Git settings file for the session: your name and e-mail (for commits), nothing else.
@@ -157,5 +235,18 @@ pub fn msvc_found() -> Option<bool> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+    use std::path::PathBuf;
+
+    #[test]
+    fn long_windows_paths_become_ordinary_ones() {
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\hostedtoolcache\go\x64")), PathBuf::from(r"C:\hostedtoolcache\go\x64"));
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share\go")), PathBuf::from(r"\\server\share\go"));
+        assert_eq!(plain(PathBuf::from("/usr/local/go")), PathBuf::from("/usr/local/go"));
     }
 }
