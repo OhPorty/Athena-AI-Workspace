@@ -39,12 +39,12 @@ use windows_sys::Win32::Security::{
     DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, AclSizeInformation, ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERITED_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SE_DACL_PROTECTED, SID_AND_ATTRIBUTES,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, GetFileType, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR, OPEN_EXISTING, DefineDosDeviceW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW, DDD_REMOVE_DEFINITION};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, GetFileType, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR, OPEN_EXISTING, DefineDosDeviceW, QueryDosDeviceW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW, DDD_REMOVE_DEFINITION};
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, FILE_PERSISTENT_ACLS, SE_GROUP_ENABLED, SYSTEM_MANDATORY_LABEL_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    CreateMutexW, ReleaseMutex, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
@@ -111,9 +111,26 @@ pub fn prepare(fence: &mut Fence) -> Result<(), String> {
 }
 
 /// Give the folder a free drive letter for the session, like `subst`.
+///
+/// Choosing a letter and defining it is one step for every athena-connect on this computer: Windows doesn't refuse
+/// a second definition of a letter, it puts it on top of the first, so two sessions starting at once could both
+/// take Z: and one would start its commands in the other's folder.
 unsafe fn map_drive(folder: &Path) -> Result<String, String> {
+    let lock = CreateMutexW(null(), 0, wide("Local\\athena-connect-drive-letters").as_ptr());
+    if lock.is_null() {
+        return Err(last_error("choosing a drive letter"));
+    }
+    WaitForSingleObject(lock, 60_000);
+    let _unlock = Guard(|| {
+        ReleaseMutex(lock);
+        CloseHandle(lock);
+    });
     let used = GetLogicalDrives();
-    let letter = (b'D'..=b'Z').rev().find(|l| used & (1 << (l - b'A')) == 0).ok_or("there's no free drive letter for the folder")?;
+    let defined = |l: u8| {
+        let mut buf = [0u16; 512];
+        QueryDosDeviceW(wide(format!("{}:", l as char)).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) != 0
+    };
+    let letter = (b'D'..=b'Z').rev().find(|&l| used & (1 << (l - b'A')) == 0 && !defined(l)).ok_or("there's no free drive letter for the folder")?;
     let drive = format!("{}:", letter as char);
     if DefineDosDeviceW(0, wide(&drive).as_ptr(), wide(folder).as_ptr()) == 0 {
         return Err(last_error("giving the folder a drive letter"));
