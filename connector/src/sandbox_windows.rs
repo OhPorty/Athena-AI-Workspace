@@ -33,7 +33,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{NtOpenDirectoryObject, NtOpenSymbolicLinkObject};
 use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING, CloseHandle, GetLastError, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1, GetNamedSecurityInfoW, GetSecurityInfo, SetEntriesInAclW, SetNamedSecurityInfoW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE, TRUSTEE_IS_NAME, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W};
+use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1, GetNamedSecurityInfoW, GetSecurityInfo, SetEntriesInAclW, SetNamedSecurityInfoW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, REVOKE_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE, TRUSTEE_IS_NAME, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W};
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
 use windows_sys::Win32::Security::{
     DeriveCapabilitySidsFromName, InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERITED, EqualSid, FreeSid, GetAce, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, AclSizeInformation, ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERITED_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SE_DACL_PROTECTED, SID_AND_ATTRIBUTES,
@@ -97,6 +97,11 @@ pub fn prepare(fence: &mut Fence) -> Result<(), String> {
             grant(p, sid.0, FULL).map_err(|e| format!("couldn't open {} to the sandbox: {e}", p.display()))?;
             label_low(p).map_err(|e| format!("couldn't let the sandbox write in {}: {e}", p.display()))?;
             show_parents(p, sid.0);
+        }
+        // What you've allowed this folder (allow.rs): to its own container only. One you can't change the
+        // permissions of is reported when you allow it; here it's just tried again.
+        for p in &fence.allowed {
+            let _ = open_allowed_to(sid.0, p, true);
         }
         let tools = capability(TOOLS)?;
         for p in &fence.read_only {
@@ -325,6 +330,66 @@ fn path_name_objects() -> Vec<(Obj, u32)> {
         }
     }
     out
+}
+
+/// Open (or take back) a path you allowed to this folder's own container, read and run.
+pub fn open_allowed(fence: &Fence, path: &Path, open: bool) -> Result<(), String> {
+    let name = fence.container.as_deref().ok_or("no container")?;
+    unsafe {
+        let sid = derive_container(name)?;
+        open_allowed_to(sid.0, path, open)
+    }
+}
+
+unsafe fn open_allowed_to(sid: PSID, path: &Path, open: bool) -> Result<(), String> {
+    let r = if open { grant(path, sid, READ_RUN) } else { revoke(path, sid) };
+    r.map_err(|e| {
+        if e.contains("Windows error 5") {
+            format!("{e}. Only an administrator can change who may read {}: run `athena-connect allow \"{}\"` from a terminal opened as administrator, in the project folder", path.display(), path.display())
+        } else {
+            e
+        }
+    })
+}
+
+/// Take `sid` out of a folder's (or file's) permissions, everything inside included.
+unsafe fn revoke(path: &Path, sid: PSID) -> Result<(), String> {
+    let p = wide(path);
+    let mut dacl: *mut ACL = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    let e = GetNamedSecurityInfoW(p.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd);
+    if e != ERROR_SUCCESS {
+        return Err(format!("reading its permissions failed (Windows error {e})"));
+    }
+    let _sd = Guard(|| {
+        LocalFree(sd);
+    });
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    GetSecurityDescriptorControl(sd, &mut control, &mut revision);
+    let ea = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: 0,
+        grfAccessMode: REVOKE_ACCESS,
+        grfInheritance: 0,
+        Trustee: TRUSTEE_W { pMultipleTrustee: null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: sid as *mut u16 },
+    };
+    let mut new: *mut ACL = null_mut();
+    let e = SetEntriesInAclW(1, &ea, dacl, &mut new);
+    if e != ERROR_SUCCESS {
+        return Err(format!("building its permissions failed (Windows error {e})"));
+    }
+    let _new = Guard(|| {
+        LocalFree(new as *mut c_void);
+    });
+    let mut info = DACL_SECURITY_INFORMATION;
+    if control & SE_DACL_PROTECTED != 0 {
+        info |= PROTECTED_DACL_SECURITY_INFORMATION;
+    }
+    let e = SetNamedSecurityInfoW(p.as_ptr(), SE_FILE_OBJECT, info, null_mut(), null_mut(), new, null());
+    if e != ERROR_SUCCESS {
+        return Err(format!("changing its permissions failed (Windows error {e})"));
+    }
+    Ok(())
 }
 
 /// Whether commands in the sandbox can open Windows' null device: Windows 11 24H2 and later let every container

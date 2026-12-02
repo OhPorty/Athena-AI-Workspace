@@ -78,6 +78,21 @@ impl Folder {
         self.fence.write().unwrap().shell = Some(shell.to_string());
     }
 
+    /// Let this folder's commands read a path outside it, after the person said yes in Athena (allow.rs): checked
+    /// here whatever was approved, opened, then remembered for this folder and shown in the terminal.
+    fn allow(&self, args: &Value) -> Result<Value, String> {
+        let path = args.get("path").and_then(Value::as_str).ok_or("allow needs a path")?;
+        let real = crate::allow::check(self.jail.root(), Path::new(path), dirs::home_dir().as_deref())?;
+        let mut fence = self.fence.write().unwrap();
+        sandbox::open_allowed(&fence, &real)?;
+        crate::allow::add(self.jail.root(), &real)?;
+        if !fence.allowed.contains(&real) {
+            fence.allowed.push(real.clone());
+        }
+        println!("\nCommands here may now read {} (you allowed it in Athena). To take it back: athena-connect disallow \"{}\"", real.display(), real.display());
+        Ok(json!({ "allowed": real.display().to_string() }))
+    }
+
     /// Install a toolchain Athena asked for after the person said yes, then let commands reach it.
     fn install(&self, args: &Value) -> Result<Value, String> {
         let id = args.get("toolchain").and_then(Value::as_str).ok_or("install needs a toolchain")?;
@@ -224,6 +239,7 @@ impl Folder {
             "exec_output" => self.exec_output(args),
             "exec_kill" => self.exec_kill(args),
             "install" => self.install(args),
+            "allow" => self.allow(args),
             _ => err(format!("this connector doesn't know how to {op}")),
         }
     }

@@ -150,7 +150,7 @@ pub fn run(folder: &Path, fresh: bool) -> Result<(), String> {
     let unreachable = folder.unreachable();
 
     let mut socket = connect(&cfg)?;
-    send(&mut socket, json!({ "type": "hello", "info": { "machine": machine_name(), "os": std::env::consts::OS, "shell": shell, "folder": root, "commands": commands, "commandsOff": commands_off, "version": env!("CARGO_PKG_VERSION"), "installable": if commands { crate::install::installable() } else { vec![] }, "nullDevice": !commands || crate::sandbox::null_device_open(), "pathNames": !commands || crate::sandbox::path_names_open(), "ownProc": !commands || own_proc, "unreachable": unreachable.iter().map(|(p, d)| (p.clone(), serde_json::Value::String(d.display().to_string()))).collect::<serde_json::Map<_, _>>(), "installed": crate::install::installed().into_iter().map(|(id, dir)| (id.to_string(), serde_json::Value::String(dir.display().to_string()))).collect::<serde_json::Map<_, _>>() }, "fresh": fresh }))?;
+    send(&mut socket, json!({ "type": "hello", "info": { "machine": machine_name(), "os": std::env::consts::OS, "shell": shell, "folder": root, "commands": commands, "commandsOff": commands_off, "version": env!("CARGO_PKG_VERSION"), "installable": if commands { crate::install::installable() } else { vec![] }, "nullDevice": !commands || crate::sandbox::null_device_open(), "pathNames": !commands || crate::sandbox::path_names_open(), "ownProc": !commands || own_proc, "canAllow": commands, "unreachable": unreachable.iter().map(|(p, d)| (p.clone(), serde_json::Value::String(d.display().to_string()))).collect::<serde_json::Map<_, _>>(), "installed": crate::install::installed().into_iter().map(|(id, dir)| (id.to_string(), serde_json::Value::String(dir.display().to_string()))).collect::<serde_json::Map<_, _>>() }, "fresh": fresh }))?;
 
     println!("{TEAL}{BOLD}Athena has access to {root}{RESET}");
     println!("{DIM}Only this folder: anything outside it is refused here, on this computer.{RESET}");
@@ -163,6 +163,11 @@ pub fn run(folder: &Path, fresh: bool) -> Result<(), String> {
         println!("{GOLD}Commands are off:{RESET} {why}. Athena can still read and edit files here.");
     } else if !crate::sandbox::devices_open() {
         println!("{GOLD}Commands here can't use NUL or find drive letters{RESET} (Windows doesn't let sandboxed programs), so cargo, git and Python will fail. To fix it once: {BOLD}athena-connect setup{RESET} (asks for administrator approval).");
+    }
+    let allowed = crate::allow::load(folder.jail.root());
+    if !allowed.is_empty() {
+        let list: Vec<String> = allowed.iter().map(|p| p.display().to_string()).collect();
+        println!("{DIM}Commands here may also read (you allowed it): {}. `athena-connect disallow <path>` takes one back.{RESET}", list.join(", "));
     }
     if !unreachable.is_empty() {
         let list: Vec<String> = unreachable.iter().map(|(p, d)| format!("{p} ({})", d.display())).collect();

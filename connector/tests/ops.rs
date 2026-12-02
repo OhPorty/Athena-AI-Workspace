@@ -114,3 +114,37 @@ fn the_self_check_names_only_what_the_sandbox_cannot_reach() {
     // git is on every machine these tests run on, and its folder (/usr/bin) is readable to commands.
     assert!(!unreachable.iter().any(|(p, _)| p == "git"), "{unreachable:?}");
 }
+
+/// A path the person allows (the model asks; Athena asks the person; the connector checks and opens it): read only,
+/// for this folder, remembered; taken back with disallow. A secret store is refused whoever approves.
+#[test]
+fn a_path_the_person_allows_is_readable_and_can_be_taken_back() {
+    let config = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_CONFIG_HOME", config.path()); // keep this test's list out of the real config folder
+    let (base, folder, f) = setup();
+    let tool = base.path().join("sometool");
+    std::fs::create_dir_all(&tool).unwrap();
+    std::fs::write(tool.join("data.txt"), "tool-data").unwrap();
+    let read = |f: &Folder| f.handle("exec", &json!({ "command": format!("cat {}/data.txt", tool.display()) })).unwrap();
+    assert!(!read(&f)["output"].as_str().unwrap().contains("tool-data"), "not readable before it's allowed");
+
+    let ok = f.handle("allow", &json!({ "path": tool.display().to_string() })).unwrap();
+    assert!(ok["allowed"].as_str().unwrap().ends_with("sometool"), "{ok}");
+    assert!(read(&f)["output"].as_str().unwrap().contains("tool-data"), "readable once allowed");
+    let write = f.handle("exec", &json!({ "command": format!("echo x > {}/data.txt", tool.display()) })).unwrap();
+    assert_ne!(write["code"], 0, "read only: {write}");
+    assert_eq!(std::fs::read_to_string(tool.join("data.txt")).unwrap(), "tool-data");
+    // Remembered for this folder: a new session there has it too.
+    let again = Folder::new(&folder).unwrap();
+    assert_eq!(athena_connect::allow::load(again.jail.root()).len(), 1);
+
+    let secret = dirs::home_dir().unwrap().join(".ssh");
+    if secret.exists() {
+        let e = f.handle("allow", &json!({ "path": secret.display().to_string() })).unwrap_err();
+        assert!(e.contains("credentials"), "{e}");
+    }
+    assert!(f.handle("allow", &json!({ "path": "/" })).is_err(), "never a whole drive");
+
+    assert!(athena_connect::allow::remove(&folder, &tool).unwrap().is_some());
+    assert!(athena_connect::allow::load(&folder).is_empty());
+}

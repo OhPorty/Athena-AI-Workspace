@@ -32,6 +32,9 @@ pub struct Fence {
     /// The shell commands run in ("bash", "sh", "powershell" or "cmd").
     #[serde(default)]
     pub shell: Option<String>,
+    /// Paths outside the folder that you've let this folder's commands read (allow.rs): read only.
+    #[serde(default)]
+    pub allowed: Vec<PathBuf>,
     /// Windows: a drive letter standing for the folder during the session (e.g. "Z:"), where commands start.
     /// PowerShell checks the folders above where it starts, which the sandbox can't see; a drive's root has none.
     #[serde(default)]
@@ -64,14 +67,14 @@ impl Fence {
         if Path::new("/tmp/.dotnet").is_dir() {
             read_write.push(PathBuf::from("/tmp/.dotnet"));
         }
-        Fence { read_write, read_only, container: None, shell: Some(shell.into()), drive: None }
+        Fence { read_write, read_only, container: None, shell: Some(shell.into()), drive: None, allowed: crate::allow::load(folder) }
     }
 
     /// The fence for a folder: the folder and a private temp folder writable; toolchains readable
     /// (Windows' own folders are readable to every container already).
     #[cfg(windows)]
     pub fn for_folder(folder: &Path, temp: &Path) -> Fence {
-        Fence { read_write: vec![folder.to_path_buf(), temp.to_path_buf()], read_only: toolchains(folder), container: Some(imp::container_name(folder)), shell: Some("powershell".into()), drive: None }
+        Fence { read_write: vec![folder.to_path_buf(), temp.to_path_buf()], read_only: toolchains(folder), container: Some(imp::container_name(folder)), shell: Some("powershell".into()), drive: None, allowed: crate::allow::load(folder) }
     }
 }
 
@@ -218,6 +221,34 @@ pub fn open_devices() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        Ok(())
+    }
+}
+
+/// Open a path you allowed to this folder's commands, read only (Windows: to the folder's own container; Linux: the
+/// next command's sandbox has it). Errors say what to do (Windows: an administrator window for a path you can't
+/// change the permissions of).
+pub fn open_allowed(fence: &Fence, path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        imp::open_allowed(fence, path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (fence, path);
+        Ok(())
+    }
+}
+
+/// Take back a path you allowed (Windows: removes the folder's container from its permissions).
+pub fn close_allowed(fence: &Fence, path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        imp::open_allowed(fence, path, false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (fence, path);
         Ok(())
     }
 }
@@ -423,6 +454,7 @@ mod imp {
             .handle_access(AccessFs::from_all(NEEDED))
             .and_then(|r| r.create())
             .and_then(|r| r.add_rules(path_beneath_rules(&fence.read_only, AccessFs::from_read(NEEDED))))
+            .and_then(|r| r.add_rules(path_beneath_rules(&fence.allowed, AccessFs::from_read(NEEDED))))
             .and_then(|r| r.add_rules(path_beneath_rules(&fence.read_write, AccessFs::from_all(NEEDED))))
             .and_then(|r| r.restrict_self())
             .map_err(|e| e.to_string())?;

@@ -1,5 +1,6 @@
 //! athena-connect: gives an Athena server access to one folder on this computer, and nothing else.
 
+pub mod allow;
 pub mod client;
 pub mod install;
 pub mod jail;

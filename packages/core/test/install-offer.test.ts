@@ -156,5 +156,27 @@ describe("installing what a command needs", () => {
     expect(refusedSomething("error[E0425]: cannot find value `x`")).toBe(false);
     expect(refusedSomething("Unhandled exception. System.Security.SecurityException: Requested registry access is not allowed.")).toBe(true);
   });
+
+  it("asks the person before a path outside the folder is opened, and only then calls the connector", async () => {
+    const calls: string[] = [];
+    const host = pc(undefined).host;
+    host.info.canAllow = true;
+    const fake = { ...host, async request<T>(op: string, args: Record<string, unknown>): Promise<T> {
+      calls.push(`${op} ${args.path ?? ""}`);
+      if (op === "allow") return { allowed: String(args.path) } as T;
+      throw new Error(op);
+    } };
+    const tool = remoteTools(fake).find((t) => t.name === "request_access")!;
+    const asked: PermissionRequest[] = [];
+    const no = await tool.run({ path: "C:\\ProgramData\\SomeTool", reason: "Its license file." }, ctxAnswering(false, asked));
+    expect(no.content).toContain("said no");
+    expect(calls).toEqual([]);
+    const yes = await tool.run({ path: "C:\\ProgramData\\SomeTool", reason: "Its license file." }, ctxAnswering(true, asked));
+    expect(asked[1]).toMatchObject({ tool: "access", summary: "Let commands in this folder on PORTYPC read C:\\ProgramData\\SomeTool?" });
+    expect(calls).toEqual(["allow C:\\ProgramData\\SomeTool"]);
+    expect(yes.content).toContain("may now read");
+    // An older connector, which can't: no such tool.
+    expect(remoteTools(pc(undefined).host).some((t) => t.name === "request_access")).toBe(false);
+  });
 });
 

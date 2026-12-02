@@ -25,6 +25,8 @@ export interface MachineInfo {
   ownProc?: boolean;
   /** Programs installed there that commands can't reach (the connector's self-check), and the folder each is in. */
   unreachable?: Record<string, string>;
+  /** Whether the connector can open a path outside the folder to commands, read only, when the person allows it. */
+  canAllow?: boolean;
   /** Toolchains already installed there (found outside the sandbox), and the folder each one's programs are in. */
   installed?: Record<string, string>;
   /** Why commands are off, when they are. */

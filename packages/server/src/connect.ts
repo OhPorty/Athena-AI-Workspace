@@ -147,6 +147,7 @@ export function readHello(raw: unknown): MachineInfo | undefined {
     pathNames: typeof i.pathNames === "boolean" ? i.pathNames : undefined,
     ownProc: typeof i.ownProc === "boolean" ? i.ownProc : undefined,
     unreachable: installedFrom(i.unreachable, /^[a-z0-9][a-z0-9.+-]{0,29}$/),
+    canAllow: i.canAllow === true,
     version: text(i.version, "", 20),
   };
 }

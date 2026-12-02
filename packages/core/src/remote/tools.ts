@@ -421,11 +421,11 @@ export function remoteTools(host: RemoteHost): Tool[] {
         if (past) {
           const { machine, folder } = host.info;
           const what = past === "install" ? "Installing or changing programs" : "Looking at or changing anything outside the folder";
-          return fail(`${clip(r.output.trimEnd()) || "(no output)"}\n[Exit code ${r.code ?? "signal"}]\n[${what} isn't possible from here: commands on ${machine} can only change the project folder (${folder}) and read the toolchains on its PATH, and the sandbox refuses everything else, whichever way it's tried. If something needs installing or is somewhere else, tell the person what and how, and carry on with what you can do.]`);
+          return fail(`${clip(r.output.trimEnd()) || "(no output)"}\n[Exit code ${r.code ?? "signal"}]\n[${what} isn't possible from here: commands on ${machine} can only change the project folder (${folder}) and read the toolchains on its PATH, and the sandbox refuses everything else, whichever way it's tried. If something needs installing, tell the person what and how${host.info.canAllow ? "; if a program needs to read something outside the folder, request_access asks the person for it" : ""}. Carry on with what you can do.]`);
         }
         // Refused, and none of the above knows why: it may be the sandbox, not the project.
         if (refusedSomething(r.output)) {
-          return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[Something was refused here. Commands on ${host.info.machine} run in a sandbox that lets them change only the project folder (${host.info.folder}) and read the toolchains on its PATH, so a refusal can be the sandbox holding back something the program needs, not a fault in the project. If what was refused is in the project folder, look into it there; if it's outside it or it isn't clear, tell the person what failed and what was refused, rather than work around it.]`);
+          return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[Something was refused here. Commands on ${host.info.machine} run in a sandbox that lets them change only the project folder (${host.info.folder}) and read the toolchains on its PATH, so a refusal can be the sandbox holding back something the program needs, not a fault in the project. If what was refused is in the project folder, look into it there; if it's outside it or it isn't clear, tell the person what failed and what was refused${host.info.canAllow ? " (or, if a program needs to read a folder outside, ask for it with request_access)" : ""}, rather than work around it.]`);
         }
       }
       return shown(r);
@@ -456,5 +456,35 @@ export function remoteTools(host: RemoteHost): Tool[] {
     },
   };
 
-  return [...tools, bash, bashOutput, kill];
+  // Reading a path outside the folder, when a program needs it: the person decides, the connector checks and opens it.
+  const requestAccess: Tool = {
+    name: "request_access",
+    // It changes nothing in the folder, and asks the person itself (a generic permission prompt would ask twice).
+    readOnly: true,
+    description: `Ask the person to let commands in ${where} also read a path outside it (read only, for this folder only, remembered), when a program needs something there: a tool's data or settings folder that commands were refused, say. The person decides. Whatever they approve, the connector never opens a whole drive, their user folder, anything containing the project, or where credentials are kept. Say why it's needed.`,
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "The full path on that computer, as narrow as will do (the folder the program reads, not its parent)" },
+        reason: { type: "string", description: "What needs it and why, for the person" },
+      },
+      required: ["path", "reason"],
+    },
+    async run(args, ctx) {
+      const path = String(args.path ?? "").trim();
+      if (!path) return fail("Name the path to ask for.");
+      const machine = host.info.machine;
+      const yes = await ctx.ask({
+        tool: "access",
+        summary: `Let commands in this folder on ${machine} read ${path}?`,
+        reason: `${String(args.reason ?? "").trim()} Read only, for this folder only. It's remembered, and shown each time athena-connect starts there; "athena-connect disallow" there takes it back.`,
+      });
+      if (!yes) return fail(`[The person said no to reading ${path}. Carry on without it, and say what that leaves undone.]`);
+      const r = await call<{ allowed: string }>(host, "allow", { path });
+      if (isErr(r)) return fail(`[The person said yes, but ${path} couldn't be opened: ${r}. Tell them.]`);
+      return ok(`Commands in this folder on ${machine} may now read ${r.allowed} (read only). Run what needed it again.`);
+    },
+  };
+
+  return [...tools, bash, bashOutput, kill, ...(host.info.canAllow ? [requestAccess] : [])];
 }

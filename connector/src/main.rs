@@ -10,6 +10,8 @@ const HELP: &str = "athena-connect: give your Athena access to one folder on thi
                                    continues your latest conversation in that folder
   athena-connect --new [folder]    the same, in a new conversation
   athena-connect logout            forget this computer's key
+  athena-connect allow <path>      let commands in this folder also read <path> (read only; you decide)
+  athena-connect disallow <path>   take it back; `athena-connect allowed` lists them
   athena-connect setup             let ordinary tools work in the sandbox, once per computer (--undo removes it):
                                    Windows: NUL and drive letters (asks for administrator approval);
                                    Linux: each command's own process list (asks for sudo, on Ubuntu)
@@ -34,6 +36,27 @@ fn main() {
             Some(server) => client::login(server),
             None => Err("Give your Athena's address: athena-connect login https://athena.example.com".into()),
         },
+        Some("allow") => match args.get(2) {
+            Some(path) => allow_here(path),
+            None => Err("Name what commands here may read: athena-connect allow <path>".into()),
+        },
+        Some("disallow") => match args.get(2) {
+            Some(path) => disallow_here(path),
+            None => Err("Name what to take back: athena-connect disallow <path>".into()),
+        },
+        Some("allowed") => {
+            let here = std::env::current_dir().unwrap_or_else(|_| ".".into());
+            let all = athena_connect::allow::load(&here);
+            if all.is_empty() {
+                println!("Commands in {} may read nothing outside it beyond the system and your toolchains.", here.display());
+            } else {
+                println!("Commands in {} may also read:", here.display());
+                for p in all {
+                    println!("  {}", p.display());
+                }
+            }
+            Ok(())
+        }
         Some("setup" | "setup-null") => {
             let undo = args.iter().any(|a| a == "--undo");
             let report = args.iter().position(|a| a == "--report").and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -63,6 +86,31 @@ fn main() {
         eprintln!("athena-connect: {e}");
         std::process::exit(1);
     }
+}
+
+/// `athena-connect allow <path>`, in the project folder: let its commands read that path, read only (allow.rs).
+fn allow_here(path: &str) -> Result<(), String> {
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    let real = athena_connect::allow::check(&here, std::path::Path::new(path), dirs::home_dir().as_deref())?;
+    let fence = sandbox::Fence::for_folder(&here, &std::env::temp_dir());
+    sandbox::open_allowed(&fence, &real)?;
+    athena_connect::allow::add(&here, &real)?;
+    println!("Commands in {} may now read {} (read only). `athena-connect disallow \"{}\"` takes it back.", here.display(), real.display(), real.display());
+    Ok(())
+}
+
+/// `athena-connect disallow <path>`, in the project folder: take one back.
+fn disallow_here(path: &str) -> Result<(), String> {
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    let fence = sandbox::Fence::for_folder(&here, &std::env::temp_dir());
+    match athena_connect::allow::remove(&here, std::path::Path::new(path))? {
+        Some(real) => {
+            sandbox::close_allowed(&fence, &real)?;
+            println!("Commands in {} may no longer read {}.", here.display(), real.display());
+        }
+        None => println!("{path} wasn't allowed for {}.", here.display()),
+    }
+    Ok(())
 }
 
 /// `athena-connect __run <fence json> <command>`: run the command inside the sandbox.
