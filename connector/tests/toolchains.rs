@@ -1,0 +1,214 @@
+// Real work in the sandbox, for every toolchain this machine has.
+//
+// The other tests prove commands can't get out of the folder; these find what ordinary work can't do in it.
+// Windows' sandbox quietly refuses things developer tools rely on (the null device, drive-letter lookups, Visual
+// Studio's records, MSYS start-up), and so far each was found only when someone's real task hit it. Here a small
+// real project per toolchain is built, tested and installed into, inside the sandbox, the way Athena's model would.
+//
+// Run by the toolchains workflow: `cargo test --test toolchains -- --ignored --nocapture`. It reports, it doesn't
+// judge: one line per step, which the workflow turns into a summary and annotations.
+//   toolchain-result: <toolchain> | <step> | pass|fail|skip | <why: the end of what it printed>
+// A toolchain this machine doesn't have is skipped, and says so.
+
+use athena_connect::ops::Folder;
+use athena_connect::sandbox::Support;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+/// One toolchain: what it needs on this machine, a small project, and the steps (Windows' command, then Unix's).
+struct Case {
+    name: &'static str,
+    needs: &'static [&'static str],
+    files: &'static [(&'static str, &'static str)],
+    steps: &'static [(&'static str, &'static str, &'static str)],
+    only: Option<&'static str>,
+}
+
+const CASES: &[Case] = &[
+    Case {
+        name: "rust",
+        needs: &["cargo"],
+        files: &[
+            ("Cargo.toml", "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nitoa = \"1\"\n"),
+            ("build.rs", "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n"),
+            ("src/main.rs", "fn main() { println!(\"{}\", itoa::Buffer::new().format(42)); }\n\n#[test]\nfn works() { assert_eq!(itoa::Buffer::new().format(1), \"1\"); }\n"),
+        ],
+        steps: &[("build (links, with a build script)", "cargo build", "cargo build"), ("test", "cargo test", "cargo test"), ("run", "cargo run -q", "cargo run -q")],
+        only: None,
+    },
+    Case {
+        name: "rust-c",
+        needs: &["cargo"],
+        files: &[
+            ("Cargo.toml", "[package]\nname = \"probe_c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[build-dependencies]\ncc = \"1\"\n"),
+            ("build.rs", "fn main() { cc::Build::new().file(\"add.c\").compile(\"add\"); }\n"),
+            ("add.c", "int add(int a, int b) { return a + b; }\n"),
+            ("src/main.rs", "extern \"C\" { fn add(a: i32, b: i32) -> i32; }\nfn main() { println!(\"{}\", unsafe { add(2, 3) }); }\n"),
+        ],
+        steps: &[("build (compiles C through cc)", "cargo build", "cargo build"), ("run", "cargo run -q", "cargo run -q")],
+        only: None,
+    },
+    Case {
+        name: "git",
+        needs: &["git"],
+        files: &[("readme.txt", "hello\n")],
+        steps: &[
+            ("init", "git init -q", "git init -q"),
+            ("commit", "git add readme.txt; git -c user.name=t -c user.email=t@example.com commit -q -m first", "git add readme.txt && git -c user.name=t -c user.email=t@example.com commit -q -m first"),
+            ("status and log", "git status --short; git log --oneline", "git status --short && git log --oneline"),
+            ("diff", "Add-Content readme.txt more; git diff --stat", "echo more >> readme.txt && git diff --stat"),
+        ],
+        only: None,
+    },
+    Case {
+        name: "git-hook",
+        needs: &["git"],
+        files: &[("hooks/pre-commit", "#!/bin/sh\necho hook-ran\n"), ("a.txt", "a\n")],
+        steps: &[
+            ("init", "git init -q", "git init -q"),
+            ("commit runs a shell hook", "git add a.txt; git -c core.hooksPath=hooks -c user.name=t -c user.email=t@example.com commit -q -m first", "git add a.txt && git -c core.hooksPath=hooks -c user.name=t -c user.email=t@example.com commit -q -m first"),
+        ],
+        only: None,
+    },
+    Case {
+        name: "python",
+        needs: &["python"],
+        files: &[("probe.py", "import subprocess, sys, os, tempfile\nsubprocess.run([sys.executable, '-c', 'print(1)'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)\nwith tempfile.TemporaryDirectory() as d:\n    open(os.path.join(d, 'x'), 'w').write('x')\nprint('python-ok', os.path.realpath('.'))\n")],
+        steps: &[
+            ("script with subprocess, DEVNULL, tempfile, realpath", "python probe.py", "python3 probe.py"),
+            ("make a venv", "python -m venv .venv", "python3 -m venv .venv"),
+            ("pip install into it", ".venv\\Scripts\\python -m pip install -q six", ".venv/bin/python -m pip install -q six"),
+            ("use it", ".venv\\Scripts\\python -c \"import six; print('six', six.__version__)\"", ".venv/bin/python -c \"import six; print('six', six.__version__)\""),
+        ],
+        only: None,
+    },
+    Case {
+        name: "node",
+        needs: &["node", "npm"],
+        files: &[
+            ("package.json", "{\"name\":\"probe\",\"version\":\"1.0.0\",\"private\":true,\"scripts\":{\"test\":\"node index.js\"},\"dependencies\":{\"is-number\":\"7.0.0\"}}\n"),
+            ("index.js", "const isNumber = require('is-number');\nconst { execFileSync } = require('child_process');\nexecFileSync(process.execPath, ['-e', '1'], { stdio: 'ignore' });\nconsole.log('node-ok', isNumber(5), require('fs').realpathSync('.'));\n"),
+        ],
+        steps: &[("npm install", "npm install --no-audit --no-fund", "npm install --no-audit --no-fund"), ("npm test (spawns node)", "npm test", "npm test")],
+        only: None,
+    },
+    Case {
+        name: "dotnet",
+        needs: &["dotnet"],
+        files: &[],
+        steps: &[("new console app", "dotnet new console -o app --force", "dotnet new console -o app --force"), ("build", "dotnet build app", "dotnet build app"), ("run", "dotnet run --project app", "dotnet run --project app")],
+        only: None,
+    },
+    Case {
+        name: "go",
+        needs: &["go"],
+        files: &[("go.mod", "module probe\n\ngo 1.21\n"), ("main.go", "package main\n\nimport (\n\t\"fmt\"\n\t\"os/exec\"\n)\n\nfunc main() {\n\t_ = exec.Command(\"go\", \"version\").Run()\n\tfmt.Println(\"go-ok\")\n}\n"), ("main_test.go", "package main\n\nimport \"testing\"\n\nfunc TestOk(t *testing.T) {}\n")],
+        steps: &[("build", "go build -o probe.exe .", "go build -o probe ."), ("test", "go test ./...", "go test ./...")],
+        only: None,
+    },
+    Case {
+        name: "cmake-c",
+        needs: &["cmake"],
+        files: &[("CMakeLists.txt", "cmake_minimum_required(VERSION 3.10)\nproject(probe C)\nadd_executable(probe main.c)\n"), ("main.c", "#include <stdio.h>\nint main(void) { printf(\"c-ok\\n\"); return 0; }\n")],
+        steps: &[("configure (finds a C compiler)", "cmake -S . -B build", "cmake -S . -B build"), ("build", "cmake --build build", "cmake --build build")],
+        only: None,
+    },
+    Case {
+        name: "msys",
+        needs: &["git"],
+        files: &[],
+        steps: &[("Git for Windows' sh (MSYS)", "& (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'usr\\bin\\sh.exe') -c 'echo msys-ok'", "")],
+        only: Some("windows"),
+    },
+];
+
+#[test]
+#[ignore = "real toolchains, long: run by the toolchains workflow"]
+fn real_work_in_the_sandbox() {
+    let exe = env!("CARGO_BIN_EXE_athena-connect");
+    // Windows: as a person would have it after `athena-connect setup` (this machine runs as administrator).
+    if cfg!(windows) {
+        let setup = std::process::Command::new(exe).arg("setup").output().unwrap();
+        println!("setup: {}", String::from_utf8_lossy(&setup.stdout).trim());
+    }
+    let base = tempfile::tempdir().unwrap();
+    let os = if cfg!(windows) { "windows" } else { "unix" };
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    for case in CASES {
+        if case.only.is_some_and(|o| o != os) {
+            continue;
+        }
+        if let Some(missing) = case.needs.iter().find(|p| !on_path(p)) {
+            report(case.name, "-", "skip", &format!("this machine has no {missing}"));
+            skipped += 1;
+            continue;
+        }
+        let folder = base.path().join(case.name);
+        for (path, text) in case.files {
+            let p = folder.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+            executable(&p);
+        }
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut f = Folder::new(&folder).unwrap();
+        f.helper = PathBuf::from(exe);
+        f.enable_commands();
+        if f.commands != Support::Available {
+            report(case.name, "-", "fail", &format!("commands are off: {:?}", f.commands));
+            failed += 1;
+            continue;
+        }
+        let mut broken = false;
+        for (step, windows, unix) in case.steps {
+            if broken {
+                report(case.name, step, "skip", "an earlier step failed");
+                skipped += 1;
+                continue;
+            }
+            let command = if cfg!(windows) { windows } else { unix };
+            let out = f.handle("exec", &json!({ "command": command, "timeoutMs": 900_000 })).unwrap_or_else(|e| json!({ "code": -1, "output": e, "timedOut": false }));
+            let said = out["output"].as_str().unwrap_or("").to_string();
+            if out["code"] == 0 && out["timedOut"] != true {
+                report(case.name, step, "pass", &tail(&said, 3));
+                passed += 1;
+            } else {
+                let why = if out["timedOut"] == true { format!("timed out. {}", tail(&said, 12)) } else { format!("exit {}. {}", out["code"], tail(&said, 12)) };
+                report(case.name, step, "fail", &why);
+                failed += 1;
+                broken = true;
+            }
+        }
+    }
+    println!("toolchain-summary: {passed} passed, {failed} failed, {skipped} skipped");
+}
+
+/// One result line for the workflow (one line: line breaks become " ⏎ ").
+fn report(case: &str, step: &str, result: &str, why: &str) {
+    let why: String = why.replace(['\r'], "").replace('\n', " ⏎ ").chars().take(1500).collect();
+    println!("toolchain-result: {case} | {step} | {result} | {why}");
+}
+
+/// The last `n` non-empty lines of what a command printed.
+fn tail(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// Whether this machine has a program on PATH (outside the sandbox).
+fn on_path(program: &str) -> bool {
+    let exts: Vec<String> = if cfg!(windows) { std::env::var("PATHEXT").unwrap_or(".EXE;.CMD;.BAT".into()).split(';').map(|e| e.to_lowercase()).collect() } else { vec![String::new()] };
+    let names: Vec<String> = if program == "python" && !cfg!(windows) { vec!["python3".into()] } else { vec![program.into()] };
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| names.iter().any(|n| exts.iter().any(|e| dir.join(format!("{n}{e}")).is_file())))
+}
+
+#[cfg(unix)]
+fn executable(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if p.to_string_lossy().contains("hooks") {
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[cfg(not(unix))]
+fn executable(_: &Path) {}

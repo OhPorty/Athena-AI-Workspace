@@ -1,0 +1,53 @@
+# Real work in the sandbox: a small project per toolchain (Rust, C through cc, Git, Python, Node, .NET, Go, CMake,
+# MSYS), built, tested and installed into inside the sandbox on Windows and Linux (tests/toolchains.rs).
+# It reports and doesn't block releases: what fails is what the sandbox still refuses ordinary work, found here
+# instead of in someone's session. Results: the run's summary page, and annotations (readable without owner access).
+name: toolchains
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  toolchains:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: real work in the sandbox
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --test toolchains -- --ignored --nocapture 2>&1 | tee toolchains.txt
+      - name: report
+        if: always()
+        shell: bash
+        run: |
+          [ -f toolchains.txt ] || exit 0
+          os="${{ matrix.os }}"
+          {
+            echo "## Real work in the sandbox: $os"
+            grep -a "^toolchain-summary:" toolchains.txt | sed 's/^toolchain-summary: //' || true
+            echo
+            echo "| Toolchain | Step | Result | What it printed (end) |"
+            echo "|---|---|---|---|"
+            grep -a "^toolchain-result:" toolchains.txt | sed 's/^toolchain-result: //' | while IFS= read -r line; do
+              line=$(printf '%s' "$line" | tr -d '\r' | sed 's/|/\\|/4g')
+              echo "| $line |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          # One annotation per failed step (annotations are readable through the API without owner access).
+          grep -a "^toolchain-result: .* | fail | " toolchains.txt | head -40 | while IFS= read -r line; do
+            line=$(printf '%s' "$line" | tr -d '\r' | sed 's/^toolchain-result: //; s/%/%25/g' | cut -c1-3000)
+            echo "::warning title=Sandbox refused ordinary work ($os)::$line"
+          done
+          summary=$(grep -a "^toolchain-summary:" toolchains.txt | sed 's/^toolchain-summary: //' || true)
+          echo "::notice title=Toolchains in the sandbox ($os)::${summary:-no summary (the suite didn't finish)}"
