@@ -17,6 +17,8 @@ def esc(text: str) -> str:
 
 
 def main() -> None:
+    # Windows' console isn't UTF-8 (cp1252), and what tools print isn't all in it: annotations are written as UTF-8.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     out_path, machine = sys.argv[1], sys.argv[2]
     refused_path = sys.argv[3] if len(sys.argv) > 3 else None
     try:
