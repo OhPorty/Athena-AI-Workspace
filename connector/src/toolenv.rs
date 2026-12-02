@@ -57,9 +57,6 @@ pub fn for_commands(temp: &Path, path: Vec<PathBuf>) -> (Vec<(String, std::ffi::
             let _ = std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700));
         }
         put("XDG_RUNTIME_DIR", run.into());
-        // .NET's write-xor-execute memory mapping can't be set up in the sandbox ("Failed to create CoreCLR,
-        // HRESULT: 0x8007000E" when the compiler starts); without it .NET runs as it did before .NET 7.
-        put("DOTNET_EnableWriteXorExecute", "0".into());
     }
     if std::env::var_os("GOROOT").is_none() {
         if let Some(root) = goroot() {

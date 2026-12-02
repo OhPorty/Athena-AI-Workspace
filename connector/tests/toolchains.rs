@@ -82,7 +82,9 @@ const CASES: &[Case] = &[
         files: &[("probe.py", "import subprocess, sys, os, tempfile\nsubprocess.run([sys.executable, '-c', 'print(1)'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)\nwith tempfile.TemporaryDirectory() as d:\n    open(os.path.join(d, 'x'), 'w').write('x')\nprint('python-ok', os.path.realpath('.'))\n")],
         steps: &[
             ("script with subprocess, DEVNULL, tempfile, realpath", "python probe.py", "python3 probe.py"),
-            ("make a venv", "python -m venv .venv", "python3 -m venv .venv"),
+            // Windows: in two steps. `python -m venv` runs ensurepip without PYTHONPATH, so without the sitecustomize
+            // that lets Python use its private temp folders in the sandbox (see the python-venv-with-pip gap).
+            ("make a venv", "python -m venv --without-pip .venv; .venv\\Scripts\\python -m ensurepip --upgrade --default-pip", "python3 -m venv .venv"),
             ("pip install into it", ".venv\\Scripts\\python -m pip install -q six", ".venv/bin/python -m pip install -q six"),
             ("use it", ".venv\\Scripts\\python -c \"import six; print('six', six.__version__)\"", ".venv/bin/python -c \"import six; print('six', six.__version__)\""),
         ],
@@ -147,6 +149,29 @@ const CASES: &[Case] = &[
             ("ensurepip through its real path (as venv runs it)", "$real = python -c \"import os; print(os.path.realpath(r'.w\\Scripts\\python.exe'))\"; \"real path: $real\"; & $real -c \"import sys; print('started', sys.executable, sys.prefix)\"; & $real -m ensurepip --upgrade --default-pip", ""),
         ],
         only: Some("windows"),
+        gap: None,
+    },
+    Case {
+        name: "python-venv-with-pip",
+        needs: &["python"],
+        files: &[],
+        steps: &[("python -m venv (with pip, in one step)", "python -m venv .venv", "")],
+        only: Some("windows"),
+        gap: Some("venv runs ensurepip without PYTHONPATH, so Python's private temp folders (cpython#134587) can't be fixed for it; two steps work: venv --without-pip, then the venv's python -m ensurepip"),
+    },
+    // Not a toolchain: why .NET's compiler can't start in the Linux sandbox ("Failed to create CoreCLR, 0x8007000E").
+    Case {
+        name: "diagnose-dotnet",
+        needs: &["dotnet"],
+        files: &[],
+        steps: &[
+            ("a project", "", "dotnet new console -o d --force > /dev/null && echo made"),
+            ("the compiler on its own", "", "csc=$(ls -d \"$(dirname \"$(readlink -f \"$(command -v dotnet)\")\")\"/sdk/*/Roslyn/bincore/csc.dll | tail -1); echo \"$csc\"; dotnet exec \"$csc\" -version 2>&1 | tail -5; echo exit=$?"),
+            ("build with a capped GC heap", "", "cd d && DOTNET_GCHeapHardLimit=0x20000000 dotnet build 2>&1 | tail -4; echo exit=${PIPESTATUS[0]}"),
+            ("build with W^X off and one GC heap", "", "cd d && DOTNET_EnableWriteXorExecute=0 DOTNET_GCHeapCount=1 DOTNET_gcServer=0 dotnet build 2>&1 | tail -4; echo exit=${PIPESTATUS[0]}"),
+            ("what the runtime can see", "", "ulimit -a | grep -iE 'virtual|max memory|locked'; cat /proc/self/cgroup; ls /sys/fs/cgroup 2>&1 | head -3; ls -ld /dev/shm"),
+        ],
+        only: Some("unix"),
         gap: None,
     },
     Case {
