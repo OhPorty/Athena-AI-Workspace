@@ -21,8 +21,9 @@ pub fn quiets_errors(command: &str) -> bool {
 /// - `a && b` runs b only if a succeeded, `a || b` only if it failed (Windows PowerShell has neither);
 /// - `2>&1` is dropped: the connector collects a command's error output with its output already, and under it
 ///   Windows PowerShell turns every line a program writes there (like cargo's "Compiling …") into an error;
-/// - `where x` at the start of a command becomes `where.exe x`: in PowerShell `where` is Where-Object (a filter),
-///   so it would find nothing and say nothing; `| where { ... }` stays the filter;
+/// - `where x y` at the start of a command finds programs, as PowerShell's Get-Command (every match on PATH, like
+///   where.exe; nothing found is an error): in PowerShell `where` is Where-Object (a filter), so it found nothing and
+///   said nothing, and where.exe itself can't search PATH from inside the sandbox; `| where { ... }` stays the filter;
 /// - `| head -n 5` and `| tail -n 5` become `Select-Object -First 5` / `-Last 5` (Windows has no head or tail);
 /// - before `Select-Object -First`, what feeds it runs to the end first (`(cargo search x) | Select-Object -First 5`):
 ///   otherwise PowerShell stops the program once it has enough lines, and its exit code becomes -1, a failure,
@@ -120,16 +121,20 @@ pub fn for_powershell(command: &str) -> String {
     out
 }
 
-/// `where x` (the Unix-style program finder) as `where.exe x`, when it starts a statement.
+/// `where x y` (the program finder) as Get-Command, when it starts a statement; whatever is piped on stays.
 fn program_finder(statement: &str) -> Option<String> {
-    let t = statement.trim_start();
+    let stages = split_top(statement, '|');
+    let t = stages[0].trim();
     let lower = t.to_lowercase();
     let rest = lower.strip_prefix("where ")?;
     let first = rest.trim_start().chars().next()?;
-    if first == '{' || first == '-' || first == '(' || first == '$' {
+    // A filter (`where { ... }`, `where Name -eq x`), or where.exe's own switches (/r, /q): left alone.
+    if matches!(first, '{' | '-' | '(' | '$' | '/') || rest.split_whitespace().any(|w| w.starts_with('-') || w.starts_with('/')) {
         return None;
     }
-    Some(format!("where.exe {}", t[6..].trim_start()))
+    let names: Vec<&str> = t[6..].split_whitespace().collect();
+    let found = format!("Get-Command -CommandType Application -All {} | ForEach-Object Source", names.join(", "));
+    Some(std::iter::once(found).chain(stages[1..].iter().map(|s| s.trim().to_string())).collect::<Vec<_>>().join(" | "))
 }
 
 /// A pipeline with head/tail translated and whatever feeds `Select-Object -First` run to the end first, or None
@@ -236,8 +241,11 @@ mod tests {
 
     #[test]
     fn where_finds_programs_unless_it_filters() {
-        assert_eq!(for_powershell("where gcc 2>&1; where g++ 2>&1; where clang 2>&1"), "where.exe gcc; where.exe g++; where.exe clang");
-        assert_eq!(for_powershell("where link.exe"), "where.exe link.exe");
+        let find = |names: &str| format!("Get-Command -CommandType Application -All {names} | ForEach-Object Source");
+        assert_eq!(for_powershell("where gcc 2>&1; where g++ 2>&1"), format!("{}; {}", find("gcc"), find("g++")));
+        assert_eq!(for_powershell("where link.exe cl.exe"), find("link.exe, cl.exe"));
+        assert_eq!(for_powershell("where cargo | head -1"), format!("({}) | Select-Object -First 1", find("cargo")));
+        assert_eq!(for_powershell("where /r C:\\x link.exe"), "where /r C:\\x link.exe");
         assert_eq!(for_powershell("Get-Process | where { $_.CPU -gt 10 }"), "Get-Process | where { $_.CPU -gt 10 }");
         assert_eq!(for_powershell("Get-ChildItem | where Name -like 'a*'"), "Get-ChildItem | where Name -like 'a*'");
         assert_eq!(for_powershell("echo 'where x'; ls"), "echo 'where x'; ls");
