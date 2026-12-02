@@ -52,7 +52,9 @@ export class OpenAICompatProvider implements Provider {
       model: req.model,
       stream: true,
       stream_options: { include_usage: true },
-      messages: req.messages.map((m) => toOpenAIMessage(m, req.thinking === "off" ? null : this.thinkingField.get(req.model))),
+      // Until the server shows its own field, thinking goes back as reasoning_content (llama.cpp, vLLM); a server that
+      // refuses it gets the request again without, below.
+      messages: req.messages.map((m) => toOpenAIMessage(m, req.thinking === "off" ? null : this.thinkingField.has(req.model) ? this.thinkingField.get(req.model) : "reasoning_content")),
       tools: req.tools?.length
         ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
         : undefined,
@@ -66,7 +68,7 @@ export class OpenAICompatProvider implements Provider {
       stream = await postStream(`${this.baseUrl}/chat/completions`, body, this.headers, req.signal);
     } catch (err) {
       // A server that won't take its model's thinking back gets the request again without it (and never again).
-      if (sentThinking && err instanceof ProviderError && (err.status === 400 || err.status === 422) && /reasoning/i.test(err.message)) {
+      if (sentThinking && err instanceof ProviderError && (err.status === 400 || err.status === 422) && /reasoning|unrecognized|unknown|additional propert|not permitted|extra/i.test(err.message)) {
         this.thinkingField.set(req.model, null);
         yield* this.chat(req);
         return;

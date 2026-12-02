@@ -97,7 +97,7 @@ describe("thinking goes back to the model during its turn", () => {
     expect(bodies[1].messages[1]).not.toHaveProperty("thinking");
   });
 
-  it("OpenAI-compatible: in the field the server itself uses, and never again once refused", async () => {
+  it("OpenAI-compatible: as reasoning_content from the start, then in the field the server uses, and never again once refused", async () => {
     const bodies: any[] = [];
     let refuse = false;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
@@ -108,7 +108,7 @@ describe("thinking goes back to the model during its turn", () => {
     }));
     const p = new OpenAICompatProvider({ baseUrl: "http://x/v1" });
     expect((await drain(p)).at(-1)).toMatchObject({ usage: { inputTokens: 50, outputTokens: 6, cachedTokens: 40, promptMs: 3, outputMs: 4 } });
-    expect(bodies[0].messages[1]).not.toHaveProperty("reasoning_content"); // not known yet
+    expect(bodies[0].messages[1].reasoning_content).toBe("I should read it."); // before the server has shown its field
     await drain(p);
     expect(bodies[1].messages[1].reasoning_content).toBe("I should read it.");
     refuse = true;
@@ -118,7 +118,7 @@ describe("thinking goes back to the model during its turn", () => {
     expect(bodies[4].messages[1]).not.toHaveProperty("reasoning_content");
   });
 
-  it("only for the current turn, and not for calls whose results were cleared", () => {
+  it("for the current turn and the answer of the last finished one, and not for calls whose results were cleared", () => {
     const mem = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.small, contextWindow: 8192 });
     const round = (i: number, size = 10) => {
       mem.add({ role: "assistant", content: "", thinking: `thought ${i}`, toolCalls: [{ id: `c${i}`, name: "read", args: {} }] });
@@ -134,7 +134,15 @@ describe("thinking goes back to the model during its turn", () => {
     expect(thoughts()).not.toContain("thought 3"); // its result was cleared
     mem.add({ role: "assistant", content: "done", thinking: "bye" });
     mem.beginTurn("two");
-    expect(thoughts()).toEqual([]);
+    expect(thoughts()).toEqual(["bye"]); // the thinking behind the last answer
+    mem.add({ role: "assistant", content: "two done", thinking: "second" });
+    mem.beginTurn("three");
+    expect(thoughts()).toEqual(["second"]); // only the last finished turn's
+    const tight = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.small, contextWindow: 8192 });
+    tight.beginTurn("one");
+    tight.add({ role: "assistant", content: "done", thinking: "t".repeat(40_000) });
+    tight.beginTurn("two");
+    expect(tight.context().some((m) => m.role === "assistant" && m.thinking)).toBe(false); // too big for the window: it goes first
   });
 });
 
