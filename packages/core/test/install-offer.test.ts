@@ -1,6 +1,6 @@
 // A command that needs a toolchain the other computer doesn't have: Athena asks to install it.
 import { describe, expect, it } from "vitest";
-import { missingProgram, pastTheFolder, refusedSomething, sandboxSetupNeeded, sandboxTip, remoteTools } from "../src/remote/tools.ts";
+import { apiMismatchHint, missingProgram, pastTheFolder, refusedSomething, sandboxSetupNeeded, sandboxTip, remoteTools } from "../src/remote/tools.ts";
 import type { RemoteHost } from "../src/remote/host.ts";
 import type { PermissionRequest, ToolContext } from "../src/tools/types.ts";
 
@@ -177,6 +177,22 @@ describe("installing what a command needs", () => {
     expect(yes.content).toContain("may now read");
     // An older connector, which can't: no such tool.
     expect(remoteTools(pc(undefined).host).some((t) => t.name === "request_access")).toBe(false);
+  });
+
+  it("points a build that failed on a dependency's API at that version's downloaded source", async () => {
+    const build = "error[E0599]: no method named `DuplicateOutput` found for reference `&IDXGIOutput` in the current scope\nerror[E0107]: type alias takes 1 generic argument but 2 generic arguments were supplied\nerror: could not compile `obs-rust-engine`";
+    expect(apiMismatchHint(build, true)).toContain("$env:CARGO_HOME\\registry\\src");
+    expect(apiMismatchHint(build, false)).toContain("$CARGO_HOME/registry/src");
+    expect(apiMismatchHint("error[E0382]: borrow of moved value: `x`", true)).toBeUndefined();
+    const host = pc(["rust"]).host;
+    const fake = { ...host, async request<T>(op: string): Promise<T> {
+      if (op === "exec") return { code: 101, timedOut: false, output: build } as T;
+      throw new Error(op);
+    } };
+    const bash = remoteTools(fake).find((t) => t.name === "bash")!;
+    expect(bash.description).toContain("$env:CARGO_HOME");
+    const r = await bash.run({ command: "cargo check" }, ctxAnswering(true, []));
+    expect(r.content).toContain("search its source there");
   });
 });
 

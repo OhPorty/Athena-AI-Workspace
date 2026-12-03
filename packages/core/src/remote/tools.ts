@@ -104,6 +104,30 @@ export function sandboxTip(command: string, output: string): string | undefined 
   return SANDBOX_TIPS.find((t) => t.when(command, output))?.tip;
 }
 
+/** Where each toolchain's downloaded dependencies are, inside the sandbox (the connector points the caches there). */
+function dependencySources(windows: boolean): string {
+  const v = (name: string) => (windows ? `$env:${name}` : `$${name}`);
+  const sep = windows ? "\\" : "/";
+  return [
+    `Rust crates in ${v("CARGO_HOME")}${sep}registry${sep}src${sep}*${sep}<crate>-<version>`,
+    `npm packages in node_modules`,
+    `Python packages in the venv's ${windows ? "Lib\\site-packages" : "lib/python*/site-packages"}`,
+    `Go modules in ${v("GOMODCACHE")}`,
+  ].join("; ");
+}
+
+/**
+ * A Rust build that failed on a dependency's API (a method, field, function or argument count that isn't there):
+ * a pointer to that version's source, which the web's docs (the newest version) can't replace.
+ */
+export function apiMismatchHint(output: string, windows: boolean): string | undefined {
+  if (!/error\[E0(599|609|061|107|425|412|432|433|560|277)\]/.test(output)) return undefined;
+  if (!/no method named|no field|no function or associated item|no associated function|takes \d+ (generic )?arguments? but|cannot find .{0,80} in (crate|module)|unresolved import/.test(output)) return undefined;
+  const sep = windows ? "\\" : "/";
+  const cargo = windows ? "$env:CARGO_HOME\\registry\\src" : "$CARGO_HOME/registry/src";
+  return `Some of these errors are about a dependency's API. The exact version this project uses is downloaded at ${cargo}${sep}*${sep}<crate>-<version> (its version is in Cargo.lock): search its source there for the real names and signatures, rather than web docs, which usually describe the newest version.`;
+}
+
 /** Output that says something was refused (an access check, or a program the sandbox kept from starting). */
 export function refusedSomething(output: string): boolean {
   return /access is denied|access to the path .{0,300} is denied|permission denied|\bEACCES\b|\bEPERM\b|operation not permitted|unauthorizedaccess|0xc0000022|0xc0000142|-1073741502|requested registry access is not allowed/i.test(output);
@@ -364,6 +388,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
     description:
       `Run a ${shell} command in ${where} and return its output and exit code. Use it to run programs, tests, builds, git and package managers. ` +
       "Commands can only reach this folder (everything else on that computer is hidden from them). Commands that delete files or discard work ask the person first. " +
+      `The exact version of each dependency the project uses is downloaded where commands can read it, so its real API can be searched there: ${dependencySources(host.info.os === "windows")}. ` +
       "Timeout is 2 minutes by default (up to 10). For something long-running (a dev server, a watcher), set background: true and check on it with bash_output.",
     readOnly: false,
     parameters: {
@@ -428,7 +453,9 @@ export function remoteTools(host: RemoteHost): Tool[] {
           return fail(`${clip(r.output.trimEnd())}\n[Exit code ${r.code ?? "signal"}]\n[Something was refused here. Commands on ${host.info.machine} run in a sandbox that lets them change only the project folder (${host.info.folder}) and read the toolchains on its PATH, so a refusal can be the sandbox holding back something the program needs, not a fault in the project. If what was refused is in the project folder, look into it there; if it's outside it or it isn't clear, tell the person what failed and what was refused${host.info.canAllow ? " (or, if a program needs to read a folder outside, ask for it with request_access)" : ""}, rather than work around it.]`);
         }
       }
-      return shown(r);
+      const shownResult = shown(r);
+      const hint = r.code !== 0 && !r.timedOut ? apiMismatchHint(r.output, host.info.os === "windows") : undefined;
+      return hint ? { ...shownResult, content: `${shownResult.content}\n[${hint}]` } : shownResult;
     },
   };
 
