@@ -148,6 +148,7 @@ export function readHello(raw: unknown): MachineInfo | undefined {
     ownProc: typeof i.ownProc === "boolean" ? i.ownProc : undefined,
     unreachable: installedFrom(i.unreachable, /^[a-z0-9][a-z0-9.+-]{0,29}$/),
     canAllow: i.canAllow === true,
+    cache: typeof i.cache === "string" && i.cache.trim() ? i.cache.trim().replace(/[\r\n\][]/g, " ").slice(0, 500) : undefined,
     version: text(i.version, "", 20),
   };
 }

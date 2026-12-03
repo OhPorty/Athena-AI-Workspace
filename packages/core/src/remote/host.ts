@@ -27,6 +27,8 @@ export interface MachineInfo {
   unreachable?: Record<string, string>;
   /** Whether the connector can open a path outside the folder to commands, read only, when the person allows it. */
   canAllow?: boolean;
+  /** This folder's dependency cache there (CARGO_HOME, npm's, pip's, Go's and NuGet's caches live in it), as a path. */
+  cache?: string;
   /** Toolchains already installed there (found outside the sandbox), and the folder each one's programs are in. */
   installed?: Record<string, string>;
   /** Why commands are off, when they are. */

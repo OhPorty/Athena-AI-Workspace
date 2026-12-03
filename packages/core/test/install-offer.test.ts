@@ -194,5 +194,17 @@ describe("installing what a command needs", () => {
     const r = await bash.run({ command: "cargo check" }, ctxAnswering(true, []));
     expect(r.content).toContain("search its source there");
   });
+
+  it("names the project's dependency cache by its real path when the connector says it, with the facts to use it", () => {
+    const build = "error[E0599]: no method named `DuplicateOutput` found for reference `&IDXGIOutput` in the current scope";
+    const cache = "C:\\Users\\spong\\AppData\\Local\\athena-connect\\cache\\1a2b3c";
+    const hint = apiMismatchHint(build, true, cache)!;
+    expect(hint).toContain(`${cache}\\cargo\\registry\\src`);
+    expect(hint).toContain("already set to it for every command");
+    const host = pc(["rust"]).host;
+    host.info.cache = cache;
+    const bash = remoteTools(host).find((t) => t.name === "bash")!;
+    expect(bash.description).toContain(`${cache}\\cargo\\registry\\src`);
+  });
 });
 

@@ -105,27 +105,35 @@ export function sandboxTip(command: string, output: string): string | undefined 
 }
 
 /** Where each toolchain's downloaded dependencies are, inside the sandbox (the connector points the caches there). */
-function dependencySources(windows: boolean): string {
+function dependencySources(windows: boolean, cache?: string): string {
   const v = (name: string) => (windows ? `$env:${name}` : `$${name}`);
   const sep = windows ? "\\" : "/";
+  const cargo = cache ? `${cache}${sep}cargo` : v("CARGO_HOME");
+  const go = cache ? `${cache}${sep}go${sep}pkg${sep}mod` : v("GOMODCACHE");
   return [
-    `Rust crates in ${v("CARGO_HOME")}${sep}registry${sep}src${sep}*${sep}<crate>-<version>`,
+    `Rust crates in ${cargo}${sep}registry${sep}src${sep}*${sep}<crate>-<version>`,
     `npm packages in node_modules`,
     `Python packages in the venv's ${windows ? "Lib\\site-packages" : "lib/python*/site-packages"}`,
-    `Go modules in ${v("GOMODCACHE")}`,
+    `Go modules in ${go}`,
   ].join("; ");
+}
+
+/** What the model needs to know about the project's dependency cache to use it, as plain facts. */
+function cacheFacts(cache?: string): string {
+  if (!cache) return "";
+  return ` That's the project's own dependency cache, kept between sessions; CARGO_HOME, GOMODCACHE and npm's and pip's caches are already set to it for every command, so setting one to another folder points the tool somewhere the sandbox can't read.`;
 }
 
 /**
  * A Rust build that failed on a dependency's API (a method, field, function or argument count that isn't there):
  * a pointer to that version's source, which the web's docs (the newest version) can't replace.
  */
-export function apiMismatchHint(output: string, windows: boolean): string | undefined {
+export function apiMismatchHint(output: string, windows: boolean, cache?: string): string | undefined {
   if (!/error\[E0(599|609|061|107|425|412|432|433|560|277)\]/.test(output)) return undefined;
   if (!/no method named|no field|no function or associated item|no associated function|takes \d+ (generic )?arguments? but|cannot find .{0,80} in (crate|module)|unresolved import/.test(output)) return undefined;
   const sep = windows ? "\\" : "/";
-  const cargo = windows ? "$env:CARGO_HOME\\registry\\src" : "$CARGO_HOME/registry/src";
-  return `Some of these errors are about a dependency's API. The exact version this project uses is downloaded at ${cargo}${sep}*${sep}<crate>-<version> (its version is in Cargo.lock): search its source there for the real names and signatures, rather than web docs, which usually describe the newest version. If it isn't there yet, \`cargo fetch\` downloads the locked versions into it.`;
+  const cargo = cache ? `${cache}${sep}cargo${sep}registry${sep}src` : windows ? "$env:CARGO_HOME\\registry\\src" : "$CARGO_HOME/registry/src";
+  return `Some of these errors are about a dependency's API. The exact version this project uses is downloaded at ${cargo}${sep}*${sep}<crate>-<version> (its version is in Cargo.lock): search its source there for the real names and signatures, rather than web docs, which usually describe the newest version. If it isn't there yet, \`cargo fetch\` downloads the locked versions into it.${cacheFacts(cache)}`;
 }
 
 /** Output that says something was refused (an access check, or a program the sandbox kept from starting). */
@@ -388,7 +396,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
     description:
       `Run a ${shell} command in ${where} and return its output and exit code. Use it to run programs, tests, builds, git and package managers. ` +
       "Commands can only reach this folder (everything else on that computer is hidden from them). Commands that delete files or discard work ask the person first. " +
-      `The exact version of each dependency the project uses is downloaded where commands can read it, so its real API can be searched there: ${dependencySources(host.info.os === "windows")} (if one isn't there yet, cargo fetch, npm install or pip install downloads the locked versions; folders outside the project, like the person's own .cargo, can't be read from here). ` +
+      `The exact version of each dependency the project uses is downloaded where commands can read it, so its real API can be searched there: ${dependencySources(host.info.os === "windows", host.info.cache)} (if one isn't there yet, cargo fetch, npm install or pip install downloads the locked versions; folders outside the project, like the person's own .cargo, can't be read from here).${cacheFacts(host.info.cache)} ` +
       "Timeout is 2 minutes by default (up to 10). For something long-running (a dev server, a watcher), set background: true and check on it with bash_output.",
     readOnly: false,
     parameters: {
@@ -454,7 +462,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
         }
       }
       const shownResult = shown(r);
-      const hint = r.code !== 0 && !r.timedOut ? apiMismatchHint(r.output, host.info.os === "windows") : undefined;
+      const hint = r.code !== 0 && !r.timedOut ? apiMismatchHint(r.output, host.info.os === "windows", host.info.cache) : undefined;
       return hint ? { ...shownResult, content: `${shownResult.content}\n[${hint}]` } : shownResult;
     },
   };
