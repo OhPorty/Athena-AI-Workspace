@@ -125,7 +125,7 @@ export function apiMismatchHint(output: string, windows: boolean): string | unde
   if (!/no method named|no field|no function or associated item|no associated function|takes \d+ (generic )?arguments? but|cannot find .{0,80} in (crate|module)|unresolved import/.test(output)) return undefined;
   const sep = windows ? "\\" : "/";
   const cargo = windows ? "$env:CARGO_HOME\\registry\\src" : "$CARGO_HOME/registry/src";
-  return `Some of these errors are about a dependency's API. The exact version this project uses is downloaded at ${cargo}${sep}*${sep}<crate>-<version> (its version is in Cargo.lock): search its source there for the real names and signatures, rather than web docs, which usually describe the newest version.`;
+  return `Some of these errors are about a dependency's API. The exact version this project uses is downloaded at ${cargo}${sep}*${sep}<crate>-<version> (its version is in Cargo.lock): search its source there for the real names and signatures, rather than web docs, which usually describe the newest version. If it isn't there yet, \`cargo fetch\` downloads the locked versions into it.`;
 }
 
 /** Output that says something was refused (an access check, or a program the sandbox kept from starting). */
@@ -388,7 +388,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
     description:
       `Run a ${shell} command in ${where} and return its output and exit code. Use it to run programs, tests, builds, git and package managers. ` +
       "Commands can only reach this folder (everything else on that computer is hidden from them). Commands that delete files or discard work ask the person first. " +
-      `The exact version of each dependency the project uses is downloaded where commands can read it, so its real API can be searched there: ${dependencySources(host.info.os === "windows")}. ` +
+      `The exact version of each dependency the project uses is downloaded where commands can read it, so its real API can be searched there: ${dependencySources(host.info.os === "windows")} (if one isn't there yet, cargo fetch, npm install or pip install downloads the locked versions; folders outside the project, like the person's own .cargo, can't be read from here). ` +
       "Timeout is 2 minutes by default (up to 10). For something long-running (a dev server, a watcher), set background: true and check on it with bash_output.",
     readOnly: false,
     parameters: {

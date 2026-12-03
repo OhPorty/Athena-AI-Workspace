@@ -19,8 +19,11 @@ const MAX_OUTPUT: usize = 200_000;
 
 pub struct Folder {
     pub jail: Jail,
-    /// A private, empty temporary folder for this session (commands' TMPDIR and download caches).
+    /// A private, empty temporary folder for this session (commands' TMPDIR and settings).
     pub temp: PathBuf,
+    /// This folder's dependency cache, kept between sessions (downloaded crates, npm, pip, Go and NuGet packages):
+    /// its own, writable only by this folder's sandbox, so one project can't change what another builds with.
+    pub cache: PathBuf,
     /// Off until `enable_commands` has proven the sandbox on this computer.
     pub commands: Support,
     /// What commands may reach, and the shell they run in.
@@ -54,10 +57,14 @@ impl Folder {
         let stamp = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let temp = std::env::temp_dir().join(format!("athena-connect-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&temp)?;
-        let fence = Fence::for_folder(jail.root(), &temp);
+        let cache = dependency_cache(jail.root());
+        std::fs::create_dir_all(&cache)?;
+        let mut fence = Fence::for_folder(jail.root(), &temp);
+        fence.read_write.push(cache.clone());
         Ok(Folder {
             jail,
             temp,
+            cache,
             commands: Support::Unavailable("they haven't been checked yet".into()),
             fence: std::sync::RwLock::new(fence),
             prepared: false,
@@ -175,7 +182,7 @@ impl Folder {
             return Vec::new();
         }
         let path: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-        let (_, path) = crate::toolenv::for_commands(&self.temp, path);
+        let (_, path) = crate::toolenv::for_commands(&self.temp, &self.cache, path);
         let exts: Vec<String> = if cfg!(windows) { vec![".exe".into(), ".cmd".into(), ".bat".into()] } else { vec![String::new()] };
         let outside: Vec<(&str, PathBuf)> = PROGRAMS
             .iter()
@@ -394,8 +401,8 @@ impl Folder {
         cmd.arg("__run").arg(fence).arg(command);
         cmd.current_dir(self.jail.root()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.env("TMPDIR", &self.temp).env("TMP", &self.temp).env("TEMP", &self.temp).env("PAGER", "cat").env("GIT_PAGER", "cat").env("TERM", "dumb");
-        // Toolchain folders are read only: downloads (cargo, npm, pip) go to the private temp folder.
-        cmd.env("CARGO_HOME", self.temp.join("cargo")).env("npm_config_cache", self.temp.join("npm")).env("PIP_CACHE_DIR", self.temp.join("pip"));
+        // Toolchain folders are read only: downloads (cargo, npm, pip) go to this folder's dependency cache.
+        cmd.env("CARGO_HOME", self.cache.join("cargo")).env("npm_config_cache", self.cache.join("npm")).env("PIP_CACHE_DIR", self.cache.join("pip"));
         // Windows PowerShell gets only its built-in modules: inherited from PowerShell 7 it would look in 7's (and fail),
         // and with every installed module it re-indexes them all for each session (it can't reach its usual index).
         #[cfg(windows)]
@@ -421,7 +428,7 @@ impl Folder {
         }
         // What toolchains need and can't find from inside the sandbox (caches, Go's home, Git's identity, Visual
         // Studio's developer environment): see toolenv.rs.
-        let (vars, path) = crate::toolenv::for_commands(&self.temp, path);
+        let (vars, path) = crate::toolenv::for_commands(&self.temp, &self.cache, path);
         cmd.envs(vars);
         if let Ok(p) = std::env::join_paths(path) {
             cmd.env("PATH", p);
@@ -584,3 +591,10 @@ extern "C" {
     #[link_name = "kill"]
     fn libc_kill(pid: i32, sig: i32) -> i32;
 }
+
+/// Where a project folder's dependency cache is kept: athena-connect's own data folder, one per project folder
+/// (%LOCALAPPDATA%\athena-connect\cache\<folder> on Windows, ~/.local/share/athena-connect/cache/<folder> on Linux).
+pub fn dependency_cache(folder: &Path) -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("athena-connect").join("cache").join(crate::allow::folder_key(folder))
+}
+

@@ -3,8 +3,8 @@
 //! The sandbox can't see the places toolchains keep their caches and settings (your home folder, your registry), and
 //! some can't find themselves or what they depend on from inside it. So the connector, which can, tells them:
 //!
-//! - caches and homes in the session's private folder (Go, .NET and NuGet, like Cargo's, npm's and pip's; on Linux
-//!   and macOS also the XDG settings, cache and data folders);
+//! - downloads and build caches in the folder's own dependency cache, kept between sessions (Cargo, npm, pip, Go,
+//!   NuGet), and homes and settings in the session's private folder (.NET's; on Linux and macOS the XDG folders);
 //! - Go: where it's installed (GOROOT), which go can't work out from inside the sandbox on Windows;
 //! - Git: your name and e-mail for commits, in a settings file of its own (your ~/.gitconfig can't be read, and can
 //!   hold credentials, so nothing else of it is copied);
@@ -20,15 +20,16 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 /// Variables for every sandboxed command in a session whose private folder is `temp`, and the PATH to give it.
-pub fn for_commands(temp: &Path, path: Vec<PathBuf>) -> (Vec<(String, std::ffi::OsString)>, Vec<PathBuf>) {
+pub fn for_commands(temp: &Path, cache: &Path, path: Vec<PathBuf>) -> (Vec<(String, std::ffi::OsString)>, Vec<PathBuf>) {
     let mut vars: Vec<(String, std::ffi::OsString)> = Vec::new();
     let mut put = |k: &str, v: std::ffi::OsString| vars.push((k.to_string(), v));
     // Caches and homes: the private folder (read only everywhere else).
-    put("GOPATH", temp.join("go").into());
-    put("GOCACHE", temp.join("go-build").into());
-    put("GOMODCACHE", temp.join("go").join("pkg").join("mod").into());
+    // Downloads and build caches: this folder's dependency cache, kept between sessions.
+    put("GOPATH", cache.join("go").into());
+    put("GOCACHE", cache.join("go-build").into());
+    put("GOMODCACHE", cache.join("go").join("pkg").join("mod").into());
+    put("NUGET_PACKAGES", cache.join("nuget").into());
     put("DOTNET_CLI_HOME", temp.join("dotnet").into());
-    put("NUGET_PACKAGES", temp.join("nuget").into());
     // Linux and macOS: settings, caches and data that tools keep in your home folder (~/.config, ~/.cache,
     // ~/.local/share), which the sandbox can't read or write, go to private ones, like APPDATA on Windows. Git, for
     // one, stops at an unreadable ~/.config/git/ignore.

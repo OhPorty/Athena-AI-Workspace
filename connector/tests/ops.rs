@@ -148,3 +148,36 @@ fn a_path_the_person_allows_is_readable_and_can_be_taken_back() {
     assert!(athena_connect::allow::remove(&folder, &tool).unwrap().is_some());
     assert!(athena_connect::allow::load(&folder).is_empty());
 }
+
+/// A folder's dependency cache lasts between sessions, and only that folder's commands can reach it: another
+/// project's can't read or change what this one builds with.
+#[test]
+fn the_dependency_cache_lasts_between_sessions_and_is_the_folders_own() {
+    let data = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_DATA_HOME", data.path()); // keep this test's caches out of the real data folder
+    let base = tempfile::tempdir().unwrap();
+    let (a, b) = (base.path().join("a"), base.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let session = |folder: &std::path::Path| {
+        let mut f = Folder::new(folder).unwrap();
+        f.helper = PathBuf::from(env!("CARGO_BIN_EXE_athena-connect"));
+        f.enable_commands();
+        f
+    };
+    let first = session(&a);
+    let out = first.handle("exec", &json!({ "command": "mkdir -p \"$CARGO_HOME/registry\" && echo cached > \"$CARGO_HOME/registry/mark\" && echo ok" })).unwrap();
+    assert_eq!(out["code"], 0, "{out}");
+    let cache = first.cache.clone();
+    drop(first);
+    let second = session(&a);
+    assert_eq!(second.cache, cache);
+    let out = second.handle("exec", &json!({ "command": "cat \"$CARGO_HOME/registry/mark\"" })).unwrap();
+    assert!(out["output"].as_str().unwrap().contains("cached"), "the next session has it: {out}");
+    let other = session(&b);
+    assert_ne!(other.cache, cache);
+    let mark = cache.join("cargo").join("registry").join("mark");
+    let out = other.handle("exec", &json!({ "command": format!("cat '{}'; echo tampered > '{}'", mark.display(), mark.display()) })).unwrap();
+    assert!(!out["output"].as_str().unwrap().contains("cached"), "another folder's commands can't read it: {out}");
+    assert_eq!(std::fs::read_to_string(&mark).unwrap().trim(), "cached", "or change it");
+}

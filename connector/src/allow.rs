@@ -89,13 +89,19 @@ fn save(folder: &Path, all: &[PathBuf]) -> Result<(), String> {
 
 /// Where a folder's list is kept: athena-connect's config folder, one file per project folder.
 fn store(folder: &Path) -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("athena-connect").join("allowed").join(format!("{}.json", folder_key(folder))))
+}
+
+/// A project folder's own name for what athena-connect keeps for it (allowed paths, the dependency cache): the same
+/// for every spelling of the folder.
+pub fn folder_key(folder: &Path) -> String {
     let folder = plain(std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()));
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in folder.to_string_lossy().to_lowercase().bytes() {
         h ^= b as u64;
         h = h.wrapping_mul(0x100_0000_01b3);
     }
-    Some(dirs::config_dir()?.join("athena-connect").join("allowed").join(format!("{h:016x}.json")))
+    format!("{h:016x}")
 }
 
 /// Windows' long form (\\?\C:\...) as the ordinary one.
