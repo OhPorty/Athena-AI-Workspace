@@ -278,3 +278,62 @@ fn executable(p: &Path) {
 
 #[cfg(not(unix))]
 fn executable(_: &Path) {}
+
+/// Can a person's browser reach a dev server started inside the sandbox? (Windows' loopback isolation keeps
+/// AppContainers off localhost; whether that holds for connections INTO the container, and what lifts it, isn't
+/// documented.) A server starts inside; this process, outside, connects to it: as is, with a loopback exemption for
+/// the folder's container, and through the computer's own network address. Reports each as a toolchain-result line.
+#[test]
+#[ignore = "diagnostic: run by the toolchains workflow"]
+fn diagnose_loopback_into_the_sandbox() {
+    if !cfg!(windows) || !on_path("node") {
+        return;
+    }
+    let exe = env!("CARGO_BIN_EXE_athena-connect");
+    let base = tempfile::tempdir().unwrap();
+    let folder = base.path().join("server");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("serve.js"), "const http = require('http');\nfor (const [host, port] of [['127.0.0.1', 3591], ['0.0.0.0', 3592]]) http.createServer((q, s) => s.end('inside-ok')).listen(port, host);\nconsole.log('listening');\n").unwrap();
+    let mut f = Folder::new(&folder).unwrap();
+    f.helper = athena_connect::setup::helper_for(PathBuf::from(exe));
+    f.enable_commands();
+    let started = f.handle("exec_start", &json!({ "command": "node serve.js" })).unwrap();
+    report("diagnose-loopback", "server started inside", "pass", started["output"].as_str().unwrap_or(""));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let inside = f.handle("exec", &json!({ "command": "(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3591 -TimeoutSec 5).Content", "timeoutMs": 30000 })).unwrap();
+    report("diagnose-loopback", "reached from inside", if inside["output"].as_str().unwrap_or("").contains("inside-ok") { "pass" } else { "fail" }, inside["output"].as_str().unwrap_or(""));
+    let get = |addr: &str| -> String {
+        use std::io::{Read, Write};
+        let sock: std::net::SocketAddr = addr.parse().unwrap();
+        match std::net::TcpStream::connect_timeout(&sock, std::time::Duration::from_secs(4)) {
+            Err(e) => format!("connect failed: {e}"),
+            Ok(mut s) => {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(4)));
+                let _ = s.write_all(b"GET / HTTP/1.0\r\n\r\n");
+                let mut buf = String::new();
+                match s.read_to_string(&mut buf) {
+                    Ok(_) if buf.contains("inside-ok") => "inside-ok".into(),
+                    Ok(_) => format!("connected, but no answer: {buf}"),
+                    Err(e) => format!("connected, then: {e}"),
+                }
+            }
+        }
+    };
+    let lan = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|u| u.connect("8.8.8.8:80").map(|_| u)).and_then(|u| u.local_addr()).map(|a| a.ip().to_string()).unwrap_or_else(|_| "127.0.0.1".into());
+    let try_all = |when: &str| {
+        for (what, addr) in [("127.0.0.1", "127.0.0.1:3591".to_string()), ("own network address", format!("{lan}:3592"))] {
+            let r = get(&addr);
+            report("diagnose-loopback", &format!("from outside via {what}, {when}"), if r == "inside-ok" { "pass" } else { "fail" }, &r);
+        }
+    };
+    try_all("as is");
+    let container = athena_connect::sandbox::Fence::for_folder(f.jail.root(), &std::env::temp_dir()).container.unwrap_or_default();
+    let ex = std::process::Command::new("CheckNetIsolation").args(["LoopbackExempt", "-a", &format!("-n={container}")]).output().unwrap();
+    report("diagnose-loopback", "loopback exemption added", if ex.status.success() { "pass" } else { "fail" }, &format!("{}{}", String::from_utf8_lossy(&ex.stdout), String::from_utf8_lossy(&ex.stderr)));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    try_all("with the exemption");
+    let _ = std::process::Command::new("CheckNetIsolation").args(["LoopbackExempt", "-d", &format!("-n={container}")]).output();
+    if let Some(job) = started["job"].as_str() {
+        let _ = f.handle("exec_kill", &json!({ "job": job }));
+    }
+}
