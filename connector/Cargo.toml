@@ -1,6 +1,6 @@
 [package]
 name = "athena-connect"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 description = "Gives an Athena server access to one folder on this computer, and nothing else."
 license = "MIT"

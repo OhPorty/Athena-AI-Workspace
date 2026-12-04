@@ -7,6 +7,7 @@ use crate::sandbox::{self, Fence, Support};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Read;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -36,6 +37,8 @@ pub struct Folder {
     jobs: Arc<Mutex<HashMap<String, Arc<Job>>>>,
     /// Ports in the sandbox opened to this computer's browser, and where (inside → outside; see relay.rs).
     opened: Arc<Mutex<HashMap<u16, u16>>>,
+    /// Athena's connections to the folder's own servers, for its browser (see tunnel.rs).
+    tunnels: crate::tunnel::Tunnels,
     /// Windows: opens servers the folder's commands start to this computer's browser (see relay.rs); from the first
     /// background command on.
     #[cfg(windows)]
@@ -78,6 +81,7 @@ impl Folder {
             helper: crate::setup::helper_for(std::env::current_exe()?),
             jobs: Arc::new(Mutex::new(HashMap::new())),
             opened: Arc::new(Mutex::new(HashMap::new())),
+            tunnels: Default::default(),
             #[cfg(windows)]
             relays: Mutex::new(None),
             next_job: Mutex::new(1),
@@ -256,6 +260,10 @@ impl Folder {
             "exec_kill" => self.exec_kill(args),
             "install" => self.install(args),
             "allow" => self.allow(args),
+            "tcp_open" => self.tcp_open(args),
+            "tcp_write" => self.tunnels.write(args),
+            "tcp_read" => self.tunnels.read(args),
+            "tcp_close" => self.tunnels.close(args),
             _ => err(format!("this connector doesn't know how to {op}")),
         }
     }
@@ -553,6 +561,35 @@ impl Folder {
         mark_addresses(&text, &self.opened.lock().unwrap())
     }
 
+    /// A connection to a server one of the folder's commands runs (`port`, as it listens inside the sandbox), for
+    /// Athena's browser. Nothing else on this computer can be reached this way (see tunnel.rs).
+    fn tcp_open(&self, args: &Value) -> Result<Value, String> {
+        let port = args.get("port").and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)).ok_or("tcp_open needs a port")? as u16;
+        let not_ours = || format!("Nothing this folder's commands run is listening on port {port}, so it can't be opened: start the server first (in the background), and wait until it says it's listening.");
+        #[cfg(windows)]
+        {
+            let outside = self.opened.lock().unwrap().get(&port).copied();
+            match outside {
+                Some(o) => self.tunnels.open(SocketAddr::from(([127, 0, 0, 1], o))),
+                // The relay opens a server a second or two after it starts listening.
+                None => err(format!("{} (If it just started, the connector opens it to this computer a few seconds later.)", not_ours())),
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let roots: Vec<u32> = self.jobs.lock().unwrap().values().map(|j| j.child.lock().unwrap().id()).collect();
+            if !crate::tunnel::owned_by(port, &roots) {
+                return err(not_ours());
+            }
+            self.tunnels.open(SocketAddr::from(([127, 0, 0, 1], port))).or_else(|_| self.tunnels.open(SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))))
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = not_ours;
+            err("Opening the folder's servers to Athena's browser isn't supported on this system yet.")
+        }
+    }
+
     fn job_id(&self, prefix: &str) -> String {
         let mut n = self.next_job.lock().unwrap();
         *n += 1;
@@ -561,6 +598,7 @@ impl Folder {
 
     /// Stop every command still running and remove the temp folder (when the session ends).
     pub fn cleanup(&self) {
+        self.tunnels.close_all();
         #[cfg(windows)]
         if let Some(w) = self.relays.lock().unwrap().take() {
             w.stop();

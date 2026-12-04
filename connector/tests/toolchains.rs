@@ -352,6 +352,29 @@ fn dev_server_inside_opens_in_the_browser() {
         let body = big.split("\r\n\r\n").nth(1).unwrap_or("").len();
         check(&format!("port {inside}: a 1 MB answer"), body == 1 << 20, &format!("{body} bytes; {}", big.chars().take(200).collect::<String>()));
     }
+    // Athena's browser reaches it through the connector's connections (tcp_open ...), and nothing else.
+    {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let through = (|| -> Result<String, String> {
+            let s = f.handle("tcp_open", &json!({ "port": 3591 }))?["stream"].as_str().unwrap_or("").to_string();
+            f.handle("tcp_write", &json!({ "stream": s, "data": b64.encode("GET / HTTP/1.0\r\nHost: localhost\r\n\r\n") }))?;
+            let mut got = Vec::new();
+            for _ in 0..20 {
+                let r = f.handle("tcp_read", &json!({ "stream": s, "waitMs": 2000 }))?;
+                got.extend(b64.decode(r["data"].as_str().unwrap_or("")).unwrap_or_default());
+                if r["closed"].as_bool().unwrap_or(true) {
+                    break;
+                }
+            }
+            f.handle("tcp_close", &json!({ "stream": s }))?;
+            Ok(String::from_utf8_lossy(&got).into_owned())
+        })();
+        check("Athena's browser through the connector", through.as_ref().is_ok_and(|t| t.ends_with("inside-ok")), &format!("{through:?}"));
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = f.handle("tcp_open", &json!({ "port": other.local_addr().unwrap().port() }));
+        check("a port that isn't the folder's is refused", refused.is_err(), &format!("{refused:?}"));
+    }
     let o = f.handle("exec_output", &json!({ "job": job })).unwrap_or_default();
     report("dev-server", "what the server and connector said", "pass", &format!("{said}{}", o["output"].as_str().unwrap_or("")));
     let _ = f.handle("exec_kill", &json!({ "job": job }));

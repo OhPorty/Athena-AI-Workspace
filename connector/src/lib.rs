@@ -11,4 +11,5 @@ pub mod relay;
 pub mod sandbox;
 pub mod shell;
 pub mod toolenv;
+pub mod tunnel;
 pub mod update;

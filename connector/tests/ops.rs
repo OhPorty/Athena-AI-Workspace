@@ -194,3 +194,54 @@ fn an_address_opened_to_the_browser_is_marked_where_a_program_prints_it() {
     assert!(out.contains("localhost:35001") && !out.contains("35001 (in"), "{out}");
     assert_eq!(mark_addresses("http://localhost:3500", &std::collections::HashMap::new()), "http://localhost:3500");
 }
+
+/// Athena's browser reaches a server the folder's commands run, through the connector, and nothing else on this
+/// computer: a port held by another program is refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_the_folders_commands_run_can_be_opened_for_athenas_browser_and_nothing_else() {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (_base, folder, f) = setup();
+    if which("python3").is_none() {
+        return;
+    }
+    // Not the folder's: a listener this test itself holds.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    let e = f.handle("tcp_open", &json!({ "port": other_port })).unwrap_err();
+    assert!(e.contains("Nothing this folder's commands run is listening"), "{e}");
+
+    std::fs::write(folder.join("index.html"), "<h1>inside-ok</h1>").unwrap();
+    let port = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };
+    let job = f.handle("exec_start", &json!({ "command": format!("python3 -m http.server {port} --bind 127.0.0.1") })).unwrap();
+    let mut opened = None;
+    for _ in 0..50 {
+        if let Ok(v) = f.handle("tcp_open", &json!({ "port": port })) {
+            opened = Some(v);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let stream = opened.expect("the folder's own server opens")["stream"].as_str().unwrap().to_string();
+    f.handle("tcp_write", &json!({ "stream": stream, "data": b64.encode("GET /index.html HTTP/1.0\r\n\r\n") })).unwrap();
+    let mut got = Vec::new();
+    for _ in 0..20 {
+        let r = f.handle("tcp_read", &json!({ "stream": stream, "waitMs": 2000 })).unwrap();
+        got.extend(b64.decode(r["data"].as_str().unwrap()).unwrap());
+        if r["closed"].as_bool().unwrap() {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.contains("200") && text.contains("inside-ok"), "{text}");
+    f.handle("tcp_close", &json!({ "stream": stream })).unwrap();
+    let _ = f.handle("exec_kill", &json!({ "job": job["job"] }));
+    drop(other);
+    f.cleanup();
+}
+
+#[cfg(target_os = "linux")]
+fn which(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(program)).find(|p| p.is_file())
+}
