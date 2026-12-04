@@ -12,12 +12,15 @@ export interface AnthropicOptions {
 type Block = { type: "text"; text: string } | { type: "image"; source: { type: "base64"; media_type: string; data: string } } | { type: "tool_use"; id: string; name: string; input: unknown } | {
   type: "tool_result";
   tool_use_id: string;
-  content: string;
+  /** Text, or text and pictures (what a page looks like, an image read). */
+  content: string | ({ type: "text"; text: string } | { type: "image"; source: { type: "base64"; media_type: string; data: string } })[];
   is_error?: boolean;
 };
 
 export class AnthropicProvider implements Provider {
   readonly id = "anthropic";
+  /** A tool result holds image blocks as well as text. */
+  readonly seesToolImages = true;
   private baseUrl: string;
   private headers: Record<string, string>;
 
@@ -109,7 +112,13 @@ function toAnthropicMessages(messages: Message[]): { role: "user" | "assistant";
       for (const im of m.images ?? []) if (im.data) push("user", { type: "image", source: { type: "base64", media_type: im.mediaType, data: im.data } });
       push("user", { type: "text", text: m.content });
     }
-    else if (m.role === "tool") push("user", { type: "tool_result", tool_use_id: m.toolCallId, content: m.content, is_error: m.isError });
+    else if (m.role === "tool") {
+      const images = (m.images ?? []).flatMap((im) => (im.data ? [{ mediaType: im.mediaType, data: im.data }] : []));
+      const content: Extract<Block, { type: "tool_result" }>["content"] = images.length
+        ? [{ type: "text", text: m.content }, ...images.map((im) => ({ type: "image" as const, source: { type: "base64" as const, media_type: im.mediaType, data: im.data } }))]
+        : m.content;
+      push("user", { type: "tool_result", tool_use_id: m.toolCallId, content, is_error: m.isError });
+    }
     else {
       if (m.content) push("assistant", { type: "text", text: m.content });
       for (const c of m.toolCalls ?? []) push("assistant", { type: "tool_use", id: c.id, name: c.name, input: c.args });

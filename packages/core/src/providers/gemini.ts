@@ -20,6 +20,8 @@ interface Part {
 
 export class GeminiProvider implements Provider {
   readonly id = "gemini";
+  /** A tool's pictures go with its response, as image parts of the same turn. */
+  readonly seesToolImages = true;
   private baseUrl: string;
   private apiKey: string;
 
@@ -105,7 +107,10 @@ function toGeminiContents(messages: Message[]): { role: "user" | "model"; parts:
       for (const im of m.images ?? []) if (im.data) push("user", { inlineData: { mimeType: im.mediaType, data: im.data } });
       push("user", { text: m.content });
     }
-    else if (m.role === "tool") push("user", { functionResponse: { name: m.toolName, response: { content: m.content, isError: !!m.isError } } });
+    else if (m.role === "tool") {
+      push("user", { functionResponse: { name: m.toolName, response: { content: m.content, isError: !!m.isError } } });
+      for (const im of m.images ?? []) if (im.data) push("user", { inlineData: { mimeType: im.mediaType, data: im.data } });
+    }
     else {
       if (m.content) push("model", { text: m.content });
       // Gemini 3+ rejects a call sent back without its thought signature. Calls made by another

@@ -152,6 +152,50 @@ describe("thinking levels a model's template doesn't take", () => {
   });
 });
 
+describe("pictures in tool results reach the model on every provider", () => {
+  const pic = { mediaType: "image/jpeg", data: "QUJD", name: "what the page looks like" };
+  const turn: Message[] = [
+    { role: "user", content: "fix the page" },
+    { role: "assistant", content: "", toolCalls: [{ id: "a", name: "run_page", args: {} }, { id: "b", name: "read", args: { path: "x" } }] },
+    { role: "tool", toolCallId: "a", toolName: "run_page", content: "it runs", images: [pic] },
+    { role: "tool", toolCallId: "b", toolName: "read", content: "file" },
+    { role: "assistant", content: "done" },
+  ];
+  const sentBody = async (p: Provider, sse: string) => {
+    mockFetch(sse);
+    for await (const _ of p.chat({ model: "m", messages: turn }));
+    return bodies[0] as Record<string, unknown>;
+  };
+
+  it("OpenAI-compatible: in a user message after the group's last result, never between results", async () => {
+    const p = new OpenAICompatProvider({ baseUrl: "http://x/v1" });
+    expect(p.seesToolImages).toBe(true);
+    const body = await sentBody(p, "data: [DONE]\n\n");
+    const roles = (body.messages as { role: string }[]).map((m) => m.role);
+    expect(roles).toEqual(["user", "assistant", "tool", "tool", "user", "assistant"]);
+    const after = (body.messages as { content: { type: string; text?: string; image_url?: { url: string } }[] }[])[4]!.content;
+    expect(after[0]!.text).toContain("run_page");
+    expect(after[1]!.image_url!.url).toBe("data:image/jpeg;base64,QUJD");
+  });
+
+  it("Anthropic: image blocks inside the tool result", async () => {
+    const p = new AnthropicProvider({ apiKey: "k" });
+    expect(p.seesToolImages).toBe(true);
+    const body = await sentBody(p, "");
+    const results = (body.messages as { role: string; content: { type: string; content?: unknown }[] }[]).flatMap((m) => m.content).filter((b) => b.type === "tool_result");
+    expect(results[0]!.content).toEqual([{ type: "text", text: "it runs" }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "QUJD" } }]);
+    expect(results[1]!.content).toBe("file");
+  });
+
+  it("Gemini: an image part with the function response", async () => {
+    const p = new GeminiProvider({ apiKey: "k" });
+    expect(p.seesToolImages).toBe(true);
+    const body = await sentBody(p, "");
+    const parts = (body.contents as { role: string; parts: Record<string, unknown>[] }[]).find((c) => c.parts.some((x) => "functionResponse" in x))!.parts;
+    expect(parts.map((x) => Object.keys(x)[0])).toEqual(["functionResponse", "inlineData", "functionResponse"]);
+  });
+});
+
 describe("Ollama", () => {
   it("parses NDJSON with thinking and tool calls, and sets num_ctx", async () => {
     const nd = [

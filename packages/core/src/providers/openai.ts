@@ -37,6 +37,8 @@ interface Chunk {
 export class OpenAICompatProvider implements Provider {
   readonly id: string;
   readonly returnsThinking = true;
+  /** Tool results are text only here, so their pictures follow them in a message of their own (see withToolImages). */
+  readonly seesToolImages = true;
   private baseUrl: string;
   private headers: Record<string, string>;
   private noThinkingFields = new Set<string>();
@@ -85,7 +87,7 @@ export class OpenAICompatProvider implements Provider {
       stream_options: { include_usage: true },
       // Until the server shows its own field, thinking goes back as reasoning_content (llama.cpp, vLLM); a server that
       // refuses it gets the request again without, below.
-      messages: req.messages.map((m) => toOpenAIMessage(m, req.thinking === "off" ? null : this.thinkingField.has(req.model) ? this.thinkingField.get(req.model) : "reasoning_content")),
+      messages: withToolImages(req.messages, (m) => toOpenAIMessage(m, req.thinking === "off" ? null : this.thinkingField.has(req.model) ? this.thinkingField.get(req.model) : "reasoning_content")),
       tools: req.tools?.length
         ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
         : undefined,
@@ -290,6 +292,32 @@ function mapFinish(finish: string | null | undefined, hadCalls: boolean): StopRe
   if (finish === "length") return "max_tokens";
   if (finish === "stop" || finish == null) return "end";
   return "other";
+}
+
+/**
+ * Messages in the OpenAI form, with the pictures tool results carry (what a page looks like, an image read) after them:
+ * a tool message holds text only, and nothing may come between an assistant's calls and their results, so they go in
+ * one user message after the last result of the group, saying which tool each came from.
+ */
+export function withToolImages(messages: Message[], convert: (m: Message) => Record<string, unknown>): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  let pending: { type: string; text?: string; image_url?: { url: string } }[] = [];
+  const flush = () => {
+    if (pending.length) out.push({ role: "user", content: pending });
+    pending = [];
+  };
+  for (const m of messages) {
+    if (m.role !== "tool") flush();
+    out.push(convert(m));
+    if (m.role !== "tool") continue;
+    const images = m.images?.filter((im) => im.data) ?? [];
+    if (images.length) {
+      pending.push({ type: "text", text: `[The picture${images.length > 1 ? "s" : ""} from ${m.toolName}${images[0]?.name ? `: ${images.map((im) => im.name).filter(Boolean).join(", ")}` : ""}]` });
+      for (const im of images) pending.push({ type: "image_url", image_url: { url: `data:${im.mediaType};base64,${im.data}` } });
+    }
+  }
+  flush();
+  return out;
 }
 
 function toOpenAIMessage(m: Message, thinkingField?: "reasoning_content" | "reasoning" | null): Record<string, unknown> {
