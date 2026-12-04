@@ -104,6 +104,54 @@ describe("a server that takes the window at load (Apollo)", () => {
   });
 });
 
+describe("thinking levels a model's template doesn't take", () => {
+  it("learns the levels from the refusal and asks again with the closest, keeping thinking control", async () => {
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        sent.push(body);
+        const effort = body.reasoning_effort as string | undefined;
+        if (effort && !["low", "high", "xhigh"].includes(effort)) {
+          return new Response(JSON.stringify({ error: { code: 400, message: `reasoning_effort "${effort}" is not supported by the chat template, supported levels: low, high, xhigh` } }), { status: 400 });
+        }
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
+      }),
+    );
+    const p = new OpenAICompatProvider({ baseUrl: "http://x/v1" });
+    // Thinking from earlier in the turn goes back with the request: the refusal mustn't be taken for a refusal of that.
+    const turn: Message[] = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "", thinking: "plan", toolCalls: [{ id: "t1", name: "read", args: { path: "a" } }] },
+      { role: "tool", toolCallId: "t1", toolName: "read", content: "data" },
+    ];
+    const say = async (thinking: "off" | "low" | "medium" | "high") => {
+      for await (const _ of p.chat({ model: "q4", messages: turn, thinking }));
+      return sent[sent.length - 1]!;
+    };
+    const medium = await say("medium");
+    expect(sent).toHaveLength(2);
+    expect(medium).toMatchObject({ reasoning_effort: "high", chat_template_kwargs: { enable_thinking: true } });
+    expect((medium.messages as Record<string, unknown>[])[1]).toHaveProperty("reasoning_content", "plan");
+    const off = await say("off");
+    expect(off.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(off).not.toHaveProperty("reasoning_effort");
+    expect(await say("low")).toMatchObject({ reasoning_effort: "low" });
+    expect(sent).toHaveLength(4); // refused once, learned for good
+  });
+
+  it("picks the closest level", async () => {
+    const { thinkingFields, supportedEffortLevels } = await import("../src/providers/openai.ts");
+    expect(supportedEffortLevels('reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh')).toEqual(["low", "high", "xhigh"]);
+    expect(supportedEffortLevels("unknown field: foo")).toBeUndefined();
+    expect(thinkingFields("medium", ["low", "high", "xhigh"]).reasoning_effort).toBe("high");
+    expect(thinkingFields("high", ["minimal", "low", "medium"]).reasoning_effort).toBe("medium");
+    expect(thinkingFields("off", ["none", "low", "high"]).reasoning_effort).toBe("none");
+    expect(thinkingFields("medium").reasoning_effort).toBe("medium");
+  });
+});
+
 describe("Ollama", () => {
   it("parses NDJSON with thinking and tool calls, and sets num_ctx", async () => {
     const nd = [

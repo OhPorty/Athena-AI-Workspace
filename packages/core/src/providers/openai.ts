@@ -47,6 +47,8 @@ export class OpenAICompatProvider implements Provider {
   private thinkingField = new Map<string, "reasoning_content" | "reasoning" | null>();
   /** Athena sets each model's window here (see OpenAICompatOptions.loadUrl). */
   readonly loadUrl?: string;
+  /** The reasoning_effort levels a model's template takes, once the server has said (Qwen4: low, high, xhigh). */
+  private effortLevels = new Map<string, string[]>();
   /** The window each model was last set to, so it's asked for only when it changes. */
   private windowSet = new Map<string, number>();
 
@@ -89,13 +91,21 @@ export class OpenAICompatProvider implements Provider {
         : undefined,
       ...samplingFields(req),
       ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
-      ...(this.noThinkingFields.has(req.model) ? {} : thinkingFields(req.thinking)),
+      ...(this.noThinkingFields.has(req.model) ? {} : thinkingFields(req.thinking, this.effortLevels.get(req.model))),
     };
     let stream: ReadableStream<Uint8Array>;
     const sentThinking = body.messages.some((m) => "reasoning_content" in m || "reasoning" in m);
     try {
       stream = await postStream(`${this.baseUrl}/chat/completions`, body, this.headers, req.signal);
     } catch (err) {
+      // A template that takes other thinking levels than asked says which: the request goes again with the closest
+      // one (before the checks below, which would take this for a refusal of thinking itself).
+      const levels = err instanceof ProviderError && (err.status === 400 || err.status === 422) ? supportedEffortLevels(err.message) : undefined;
+      if (levels && !this.effortLevels.has(req.model)) {
+        this.effortLevels.set(req.model, levels);
+        yield* this.chat(req);
+        return;
+      }
       // A server that won't take its model's thinking back gets the request again without it (and never again).
       if (sentThinking && err instanceof ProviderError && (err.status === 400 || err.status === 422) && /reasoning|unrecognized|unknown|additional propert|not permitted|extra/i.test(err.message)) {
         this.thinkingField.set(req.model, null);
@@ -239,10 +249,33 @@ export class OpenAICompatProvider implements Provider {
  * OpenRouter) and, for llama.cpp/Strata chat templates, enable_thinking.
  * Servers ignore the fields they don't know.
  */
-function thinkingFields(level: ChatRequest["thinking"]): Record<string, unknown> {
+/** reasoning_effort levels from least thinking to most, as servers and templates name them. */
+const EFFORT_ORDER = ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * The thinking fields for a level. With the levels the model's template takes known (`levels`), the closest it takes:
+ * the next one up (a level asks for at least that much thinking), else the highest below; thinking off is
+ * enable_thinking alone when the template has no level for it.
+ */
+export function thinkingFields(level: ChatRequest["thinking"], levels?: string[]): Record<string, unknown> {
   if (!level) return {};
-  if (level === "off") return { chat_template_kwargs: { enable_thinking: false }, reasoning_effort: "minimal" };
-  return { chat_template_kwargs: { enable_thinking: true }, reasoning_effort: level };
+  if (level === "off") {
+    const effort = !levels ? "minimal" : ["minimal", "none", "off"].find((l) => levels.includes(l));
+    return { chat_template_kwargs: { enable_thinking: false }, ...(effort ? { reasoning_effort: effort } : {}) };
+  }
+  let effort: string | undefined = level;
+  if (levels && !levels.includes(level)) {
+    const rank = (l: string) => EFFORT_ORDER.indexOf(l);
+    const known = levels.filter((l) => rank(l) >= 0).sort((a, b) => rank(a) - rank(b));
+    effort = known.find((l) => rank(l) >= rank(level)) ?? known[known.length - 1];
+  }
+  return { chat_template_kwargs: { enable_thinking: true }, ...(effort ? { reasoning_effort: effort } : {}) };
+}
+
+/** The levels a server says a model's template takes, from its refusal of another (llama.cpp: "supported levels: low, high, xhigh"). */
+export function supportedEffortLevels(message: string): string[] | undefined {
+  const m = /reasoning_effort[\s\S]{0,200}?supported levels?:\s*([a-z_]+(?:\s*,\s*[a-z_]+)*)/i.exec(message);
+  return m ? m[1]!.split(",").map((l) => l.trim().toLowerCase()).filter(Boolean) : undefined;
 }
 
 /** Only the fields every server of this kind knows: hosted ones refuse the rest (top_k, min_p, repeat_penalty). */
