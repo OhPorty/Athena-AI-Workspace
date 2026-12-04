@@ -206,5 +206,31 @@ describe("installing what a command needs", () => {
     const bash = remoteTools(host).find((t) => t.name === "bash")!;
     expect(bash.description).toContain(`${cache}\\cargo\\registry\\src`);
   });
+
+  it("when a port is taken, names the background servers started earlier that are still running", async () => {
+    const host = pc(["node"]).host;
+    let n = 0;
+    const fake = { ...host, async request<T>(op: string): Promise<T> {
+      if (op === "exec_start") return { job: `job${n++}`, output: n === 1 ? "listening on 5173" : "Error: listen EADDRINUSE: address already in use :::5173" } as T;
+      if (op === "exec") return { code: 1, timedOut: false, output: "Error: listen EADDRINUSE: address already in use :::5173" } as T;
+      if (op === "exec_output") return { output: "", running: true, code: null } as T;
+      if (op === "exec_kill") return { stopped: true } as T;
+      throw new Error(op);
+    } };
+    const tools = remoteTools(fake);
+    const bash = tools.find((t) => t.name === "bash")!;
+    const first = await bash.run({ command: "npm run dev", background: true }, ctxAnswering(true, []));
+    expect(first.content).not.toContain("port is taken");
+    const second = await bash.run({ command: "npm run dev", background: true }, ctxAnswering(true, []));
+    expect(second.content).toContain("job0 (npm run dev)");
+    const fg = await bash.run({ command: "node server.js" }, ctxAnswering(true, []));
+    expect(fg.content).toContain("Background commands started earlier are still running: job0 (npm run dev)");
+    const list = await tools.find((t) => t.name === "bash_output")!.run({}, ctxAnswering(true, []));
+    expect(list.content).toContain("job0 (npm run dev)");
+    await tools.find((t) => t.name === "kill_shell")!.run({ id: "job0" }, ctxAnswering(true, []));
+    await tools.find((t) => t.name === "kill_shell")!.run({ id: "job1" }, ctxAnswering(true, []));
+    const after = await bash.run({ command: "node server.js" }, ctxAnswering(true, []));
+    expect(after.content).not.toContain("port is taken");
+  });
 });
 

@@ -23,6 +23,20 @@ interface Job {
 export const endedItself = (command: string, exit: number | string | null | undefined) =>
   (exit === "SIGTERM" || exit === 143) && /\bpkill\b[^;|&]*\s-\w*f/.test(command) ? " (its own pkill -f also matched the shell this command runs in, and stopped it: nothing after the pkill was run)" : "";
 
+/** Output that says a server couldn't listen because its port is taken (Node, Python, Rust, .NET, Go, Vite, Windows). */
+export function portTaken(output: string): boolean {
+  return /EADDRINUSE|address already in use|Only one usage of each socket address|port \d+ is (already )?in use|address in use|os error 10048|WSAEADDRINUSE/i.test(output);
+}
+
+/**
+ * What to say when a port is taken and background commands started earlier are still running: one of them most
+ * likely holds it (a server started in an earlier turn is easy to forget).
+ */
+export function portTakenNote(running: string[]): string | undefined {
+  if (!running.length) return undefined;
+  return `[The port is taken. Background commands started earlier are still running: ${running.join("; ")}. One of them is most likely holding it: use that server as it is, or stop it with kill_shell and start again.]`;
+}
+
 export class BackgroundJobs {
   private jobs = new Map<string, Job>();
   private next = 1;
@@ -91,6 +105,11 @@ export class BackgroundJobs {
     return true;
   }
 
+  /** The commands still running, as "id (command)". */
+  running(): string[] {
+    return [...this.jobs.values()].filter((j) => j.exit === undefined).map((j) => `${j.id} (${j.command})`);
+  }
+
   list(): string {
     if (!this.jobs.size) return "No background commands.";
     return [...this.jobs.values()].map((j) => `${j.id}: ${j.exit === undefined ? "running" : `exited ${j.exit}`} · ${j.command}`).join("\n");
@@ -109,7 +128,11 @@ export const bashOutputTool: Tool = {
   async run(args, ctx) {
     if (!ctx.background) return fail("Background commands aren't available in this session.");
     if (!args.id) return ok(ctx.background.list());
-    return ((out) => (out === undefined ? fail(`No background command ${String(args.id)}. ${ctx.background!.list()}`) : ok(out)))(ctx.background.read(String(args.id)));
+    const id = String(args.id);
+    const out = ctx.background.read(id);
+    if (out === undefined) return fail(`No background command ${id}. ${ctx.background.list()}`);
+    const port = portTaken(out) ? portTakenNote(ctx.background.running().filter((r) => !r.startsWith(`${id} `))) : undefined;
+    return ok(port ? `${out}\n${port}` : out);
   },
 };
 

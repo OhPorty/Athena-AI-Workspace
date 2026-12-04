@@ -9,6 +9,16 @@ import { classifyCommand } from "../permissions/commands.ts";
 import { closestHint } from "../tools/files.ts";
 import { fail, ok, type Tool, type ToolContext } from "../tools/types.ts";
 import type { ExecResult, ReadResult, RemoteHost, StatResult } from "./host.ts";
+import { portTaken, portTakenNote } from "../tools/background.ts";
+
+/** Background commands started on each connected folder and not yet seen to stop (the connector stops them all when it disconnects). */
+const startedOn = new WeakMap<RemoteHost, Map<string, string>>();
+function backgroundOf(host: RemoteHost): Map<string, string> {
+  let jobs = startedOn.get(host);
+  if (!jobs) startedOn.set(host, (jobs = new Map()));
+  return jobs;
+}
+const runningOn = (host: RemoteHost, except?: string) => [...backgroundOf(host)].filter(([id]) => id !== except).map(([id, command]) => `${id} (${command})`);
 
 const DEFAULT_LINES = 2000;
 const MAX_LINE_CHARS = 2000;
@@ -415,9 +425,12 @@ export function remoteTools(host: RemoteHost): Tool[] {
       const no = await allowed(command, ctx);
       if (no) return fail(no);
       if (args.background) {
+        const earlier = runningOn(host);
         const r = await call<{ job: string; output: string }>(host, "exec_start", { command });
         if (isErr(r)) return fail(r);
-        return ok(`Started in the background as ${r.job}. Check it with bash_output (id ${r.job}); stop it with kill_shell.\n${r.output}`);
+        backgroundOf(host).set(r.job, command);
+        const port = portTaken(r.output) ? portTakenNote(earlier) : undefined;
+        return ok(`Started in the background as ${r.job}. Check it with bash_output (id ${r.job}); stop it with kill_shell.\n${r.output}${port ? `\n${port}` : ""}`);
       }
       const timeout = Math.min(Math.max(1000, Number(args.timeout_ms ?? DEFAULT_TIMEOUT)), MAX_TIMEOUT);
       const run = () => call<ExecResult>(host, "exec", { command, timeoutMs: timeout }, timeout + 15_000);
@@ -462,6 +475,8 @@ export function remoteTools(host: RemoteHost): Tool[] {
         }
       }
       const shownResult = shown(r);
+      const port = r.code !== 0 && portTaken(r.output) ? portTakenNote(runningOn(host)) : undefined;
+      if (port) return { ...shownResult, content: `${shownResult.content}\n${port}` };
       const hint = r.code !== 0 && !r.timedOut ? apiMismatchHint(r.output, host.info.os === "windows", host.info.cache) : undefined;
       return hint ? { ...shownResult, content: `${shownResult.content}\n[${hint}]` } : shownResult;
     },
@@ -469,13 +484,20 @@ export function remoteTools(host: RemoteHost): Tool[] {
 
   const bashOutput: Tool = {
     name: "bash_output",
-    description: "Read new output from a background command started with bash (background: true), and whether it's still running.",
+    description: "Read new output from a background command started with bash (background: true), and whether it's still running. Without an id, lists the background commands still running.",
     readOnly: true,
-    parameters: { type: "object", properties: { id: { type: "string", description: "The background command's id" } }, required: ["id"] },
+    parameters: { type: "object", properties: { id: { type: "string", description: "The background command's id" } } },
     async run(args) {
-      const r = await call<{ output: string; running: boolean; code: number | null }>(host, "exec_output", { job: String(args.id ?? "") });
-      if (isErr(r)) return fail(r);
-      return ok(`${clip(r.output.trimEnd()) || "(no new output)"}\n[${r.running ? "Still running" : `Finished, exit code ${r.code ?? "signal"}`}]`);
+      const id = String(args.id ?? "").trim();
+      if (!id) return ok(runningOn(host).join("\n") || "No background commands are running.");
+      const r = await call<{ output: string; running: boolean; code: number | null }>(host, "exec_output", { job: id });
+      if (isErr(r)) {
+        backgroundOf(host).delete(id);
+        return fail(r);
+      }
+      if (!r.running) backgroundOf(host).delete(id);
+      const port = portTaken(r.output) ? portTakenNote(runningOn(host, id)) : undefined;
+      return ok(`${clip(r.output.trimEnd()) || "(no new output)"}\n[${r.running ? "Still running" : `Finished, exit code ${r.code ?? "signal"}`}]${port ? `\n${port}` : ""}`);
     },
   };
 
@@ -486,6 +508,7 @@ export function remoteTools(host: RemoteHost): Tool[] {
     parameters: { type: "object", properties: { id: { type: "string", description: "The background command's id" } }, required: ["id"] },
     async run(args) {
       const r = await call<{ stopped: boolean }>(host, "exec_kill", { job: String(args.id ?? "") });
+      backgroundOf(host).delete(String(args.id ?? ""));
       if (isErr(r)) return fail(r);
       return ok(r.stopped ? `Stopped ${String(args.id)}.` : `${String(args.id)} had already finished.`);
     },

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createRequire } from "node:module";
-import { endedItself } from "./background.ts";
+import { endedItself, portTaken, portTakenNote } from "./background.ts";
 import path from "node:path";
 import { classifyCommand } from "../permissions/commands.ts";
 import { writableRoots } from "./access.ts";
@@ -94,9 +94,12 @@ export const bashTool: Tool = {
     }
     if (args.background) {
       if (!ctx.background) return fail("Background commands aren't available in this session.");
+      const earlier = ctx.background.running();
       const job = ctx.background.start(command, ctx.cwd, ctx.wrapShell);
       await new Promise((r) => setTimeout(r, 300)); // catch an immediate failure or first lines
-      return ok(`Started in the background as ${job.id}. Check it with bash_output (id ${job.id}); stop it with kill_shell.\n${ctx.background.read(job.id)}`);
+      const first = ctx.background.read(job.id) ?? "";
+      const port = portTaken(first) ? portTakenNote(earlier) : undefined;
+      return ok(`Started in the background as ${job.id}. Check it with bash_output (id ${job.id}); stop it with kill_shell.\n${first}${port ? `\n${port}` : ""}`);
     }
     const timeout = Math.min(Math.max(1000, Number(args.timeout_ms ?? DEFAULT_TIMEOUT)), MAX_TIMEOUT);
     return new Promise((resolve) => {
@@ -168,7 +171,10 @@ export const bashTool: Tool = {
         if (timedOut) resolve(fail(`${body}\n[Timed out after ${timeout / 1000}s and was stopped.]`));
         else if (ctx.signal?.aborted) resolve(fail(`${body}\n[Stopped by the person.]`));
         else if (code === 0) resolve(ok(body));
-        else resolve(fail(`${body}\n[Exit code ${code ?? sig}${endedItself(String(args.command ?? ""), code ?? sig)}]`));
+        else {
+          const port = portTaken(out) && ctx.background ? portTakenNote(ctx.background.running()) : undefined;
+          resolve(fail(`${body}\n[Exit code ${code ?? sig}${endedItself(String(args.command ?? ""), code ?? sig)}]${port ? `\n${port}` : ""}`));
+        }
       });
       child.on("error", (err) => {
         clearInterval(looking);

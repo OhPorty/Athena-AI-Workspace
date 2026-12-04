@@ -24,6 +24,8 @@ pub fn quiets_errors(command: &str) -> bool {
 /// - `where x y` at the start of a command finds programs, as PowerShell's Get-Command (every match on PATH, like
 ///   where.exe; nothing found is an error): in PowerShell `where` is Where-Object (a filter), so it found nothing and
 ///   said nothing, and where.exe itself can't search PATH from inside the sandbox; `| where { ... }` stays the filter;
+/// - `curl` at the start of a command (or of a pipeline stage) is curl.exe, the real one Windows ships: in Windows
+///   PowerShell `curl` is Invoke-WebRequest, which takes none of curl's options;
 /// - `| head -n 5` and `| tail -n 5` become `Select-Object -First 5` / `-Last 5` (Windows has no head or tail);
 /// - before `Select-Object -First`, what feeds it runs to the end first (`(cargo search x) | Select-Object -First 5`):
 ///   otherwise PowerShell stops the program once it has enough lines, and its exit code becomes -1, a failure,
@@ -94,7 +96,8 @@ pub fn for_powershell(command: &str) -> String {
         let fixed: Vec<String> = statements
             .iter()
             .map(|s| {
-                let s2 = program_finder(s).unwrap_or_else(|| s.clone());
+                let s1 = real_curl(s).unwrap_or_else(|| s.clone());
+                let s2 = program_finder(&s1).unwrap_or(s1);
                 let s3 = pipeline(&s2).unwrap_or_else(|| s2.clone());
                 any |= &s3 != s;
                 s3
@@ -119,6 +122,27 @@ pub fn for_powershell(command: &str) -> String {
     }
     out.push_str(&"\n}".repeat(parts.len() - 1));
     out
+}
+
+/// `curl ...` as `curl.exe ...` in every pipeline stage that starts with it, or None if none does.
+fn real_curl(statement: &str) -> Option<String> {
+    let stages = split_top(statement, '|');
+    let mut any = false;
+    let fixed: Vec<String> = stages
+        .iter()
+        .map(|s| {
+            let t = s.trim_start();
+            let lead = &s[..s.len() - t.len()];
+            match t.get(..4) {
+                Some(w) if w.eq_ignore_ascii_case("curl") && t[4..].chars().next().map_or(true, char::is_whitespace) => {
+                    any = true;
+                    format!("{lead}curl.exe{}", &t[4..])
+                }
+                _ => s.clone(),
+            }
+        })
+        .collect();
+    any.then(|| fixed.join("|"))
 }
 
 /// `where x y` (the program finder) as Get-Command, when it starts a statement; whatever is piped on stays.
@@ -263,6 +287,12 @@ mod tests {
 
     #[test]
     fn head_and_tail_become_select_object_and_first_lets_the_program_finish() {
+        assert_eq!(for_powershell("curl -s http://localhost:5173/"), "curl.exe -s http://localhost:5173/");
+        assert_eq!(for_powershell("npm run build && curl -I http://127.0.0.1:8080"), for_powershell("npm run build && curl.exe -I http://127.0.0.1:8080"));
+        assert_eq!(for_powershell("curl.exe -s x"), "curl.exe -s x");
+        assert_eq!(for_powershell("echo 'curl x'"), "echo 'curl x'");
+        assert_eq!(for_powershell("Get-Content a | curlify"), "Get-Content a | curlify");
+        assert_eq!(for_powershell("curl -s x | head -3"), "(curl.exe -s x) | Select-Object -First 3");
         assert_eq!(for_powershell("cargo search winit | head -5"), "(cargo search winit) | Select-Object -First 5");
         assert_eq!(for_powershell("cargo search winit 2>&1 | head -n 5"), "(cargo search winit) | Select-Object -First 5");
         assert_eq!(for_powershell("cargo search egui 2>&1 | Select-Object -First 5"), "(cargo search egui) | Select-Object -First 5");
