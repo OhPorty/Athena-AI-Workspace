@@ -6,6 +6,8 @@ pub mod install;
 pub mod jail;
 pub mod setup;
 pub mod ops;
+#[cfg(windows)]
+pub mod relay;
 pub mod sandbox;
 pub mod shell;
 pub mod toolenv;

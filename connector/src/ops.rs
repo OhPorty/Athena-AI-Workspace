@@ -33,7 +33,11 @@ pub struct Folder {
     pub probe_log: Vec<String>,
     /// The program that locks a command down before running it: this one (`athena-connect __run`).
     pub helper: PathBuf,
-    jobs: Mutex<HashMap<String, Arc<Job>>>,
+    jobs: Arc<Mutex<HashMap<String, Arc<Job>>>>,
+    /// Windows: opens servers the folder's commands start to this computer's browser (see relay.rs); from the first
+    /// background command on.
+    #[cfg(windows)]
+    relays: Mutex<Option<crate::relay::Watch>>,
     next_job: Mutex<u32>,
 }
 
@@ -70,7 +74,9 @@ impl Folder {
             prepared: false,
             probe_log: Vec::new(),
             helper: crate::setup::helper_for(std::env::current_exe()?),
-            jobs: Mutex::new(HashMap::new()),
+            jobs: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(windows)]
+            relays: Mutex::new(None),
             next_job: Mutex::new(1),
         })
     }
@@ -485,6 +491,8 @@ impl Folder {
         let id = self.job_id("job");
         let job = Arc::new(Job { child: Mutex::new(child), output, read_upto: Mutex::new(0) });
         self.jobs.lock().unwrap().insert(id.clone(), job.clone());
+        #[cfg(windows)]
+        self.watch_servers();
         std::thread::sleep(Duration::from_millis(300));
         let first = take_new(&job);
         Ok(json!({ "job": id, "output": first }))
@@ -509,6 +517,29 @@ impl Folder {
         Ok(json!({ "stopped": running }))
     }
 
+    /// Start opening the servers this folder's commands listen on to this computer's browser, once (Windows).
+    /// What it says goes to the person here and into the output of the commands running then, for the model.
+    #[cfg(windows)]
+    fn watch_servers(&self) {
+        let mut relays = self.relays.lock().unwrap();
+        if relays.is_some() {
+            return;
+        }
+        let Some(container) = self.fence.read().unwrap().container.clone() else { return };
+        let Ok(command) = self.build_command(crate::relay::RELAY_SCRIPT) else { return };
+        let jobs = self.jobs.clone();
+        let announce: crate::relay::Announce = Arc::new(move |text: &str| {
+            println!("{text}");
+            let note = format!("\n[athena-connect: {text}]\n");
+            for job in jobs.lock().unwrap().values() {
+                if job.child.lock().unwrap().try_wait().map(|s| s.is_none()).unwrap_or(false) {
+                    job.output.lock().unwrap().extend_from_slice(note.as_bytes());
+                }
+            }
+        });
+        *relays = Some(crate::relay::watch(container, crate::relay::Template::of(&command), announce));
+    }
+
     fn job_id(&self, prefix: &str) -> String {
         let mut n = self.next_job.lock().unwrap();
         *n += 1;
@@ -517,6 +548,10 @@ impl Folder {
 
     /// Stop every command still running and remove the temp folder (when the session ends).
     pub fn cleanup(&self) {
+        #[cfg(windows)]
+        if let Some(w) = self.relays.lock().unwrap().take() {
+            w.stop();
+        }
         for job in self.jobs.lock().unwrap().values() {
             let mut c = job.child.lock().unwrap();
             if c.try_wait().map(|s| s.is_none()).unwrap_or(false) {

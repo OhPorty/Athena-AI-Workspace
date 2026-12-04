@@ -279,77 +279,82 @@ fn executable(p: &Path) {
 #[cfg(not(unix))]
 fn executable(_: &Path) {}
 
-/// Can a person's browser reach a dev server started inside the sandbox? (Windows' loopback isolation keeps
-/// AppContainers off localhost; whether that holds for connections INTO the container, and what lifts it, isn't
-/// documented.) A server starts inside; this process, outside, connects to it: as is, with a loopback exemption for
-/// the folder's container, and through the computer's own network address. Reports each as a toolchain-result line.
+/// A dev server started inside the sandbox opens in this computer's browser. Windows keeps connections from the
+/// rest of the computer out of the sandbox, so the connector relays them (relay.rs) and says where: the server's
+/// ports are reached through that address, from outside, one request after another, several at once, and a large
+/// answer. On Linux the server's own port is reached directly.
 #[test]
-#[ignore = "diagnostic: run by the toolchains workflow"]
-fn diagnose_loopback_into_the_sandbox() {
-    if !cfg!(windows) || !on_path("node") {
+#[ignore = "real toolchains: run by the toolchains workflow"]
+fn dev_server_inside_opens_in_the_browser() {
+    if !on_path("node") {
         return;
     }
     let exe = env!("CARGO_BIN_EXE_athena-connect");
     let base = tempfile::tempdir().unwrap();
     let folder = base.path().join("server");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("serve.js"), "const http = require('http');\nprocess.on('uncaughtException', (e) => { console.log('server error: ' + e.stack); });\nfor (const [host, port] of [['127.0.0.1', 3591], ['0.0.0.0', 3592]]) http.createServer((q, s) => s.end('inside-ok')).on('error', (e) => console.log('listen ' + host + ':' + port + ' failed: ' + e.message)).listen(port, host, () => console.log('listening on ' + host + ':' + port));\nsetInterval(() => {}, 1000);\n").unwrap();
-    std::fs::write(folder.join("ask.js"), "require('http').get('http://127.0.0.1:3591', (r) => { let b = ''; r.on('data', (c) => b += c); r.on('end', () => console.log('answer: ' + b)); }).on('error', (e) => console.log('ask failed: ' + e.message));\n").unwrap();
+    std::fs::write(folder.join("serve.js"), "const http = require('http');\nfor (const [host, port] of [['127.0.0.1', 3591], ['0.0.0.0', 3592]]) http.createServer((q, s) => s.end(q.url === '/big' ? 'x'.repeat(1 << 20) : 'inside-ok')).on('error', (e) => console.log('listen ' + port + ' failed: ' + e.message)).listen(port, host, () => console.log('listening on ' + port));\nsetInterval(() => {}, 1000);\n").unwrap();
     let mut f = Folder::new(&folder).unwrap();
     f.helper = athena_connect::setup::helper_for(PathBuf::from(exe));
     f.enable_commands();
     let started = f.handle("exec_start", &json!({ "command": "node serve.js" })).unwrap();
-    // Wait (up to 30 s) until both listeners say they're up, or the server stops.
     let job = started["job"].as_str().unwrap_or("").to_string();
     let mut said = started["output"].as_str().unwrap_or("").to_string();
-    let mut running = true;
-    for _ in 0..60 {
-        if said.matches("listening on").count() >= 2 || !running {
+    // Where each port is reached from outside: the relay's address on Windows (once it says so), the port itself elsewhere.
+    let address = |said: &str, port: u16| -> Option<u16> {
+        if !cfg!(windows) {
+            return said.contains(&format!("listening on {port}")).then_some(port);
+        }
+        let marker = format!("port {port} in the sandbox opens in this computer's browser at http://localhost:");
+        let at = said.find(&marker)? + marker.len();
+        said[at..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+    };
+    for _ in 0..180 {
+        if (address(&said, 3591).is_some() && address(&said, 3592).is_some()) || said.contains("couldn't be opened") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
         let o = f.handle("exec_output", &json!({ "job": job })).unwrap();
         said.push_str(o["output"].as_str().unwrap_or(""));
-        running = o["running"].as_bool().unwrap_or(false);
     }
-    let up = said.matches("listening on").count() >= 2;
-    report("diagnose-loopback", "server listening inside", if up { "pass" } else { "fail" }, &format!("running: {running}; said: {said}"));
-    let netstat = std::process::Command::new("netstat").args(["-ano", "-p", "TCP"]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.contains(":3591") || l.contains(":3592")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-    report("diagnose-loopback", "listeners seen from outside (netstat)", if netstat.contains("LISTENING") { "pass" } else { "fail" }, &netstat);
-    let inside = f.handle("exec", &json!({ "command": "node ask.js", "timeoutMs": 30000 })).unwrap();
-    report("diagnose-loopback", "reached from inside (node, same container)", if inside["output"].as_str().unwrap_or("").contains("inside-ok") { "pass" } else { "fail" }, inside["output"].as_str().unwrap_or(""));
-    let get = |addr: &str| -> String {
+    let get = |port: u16, path: &str| -> String {
         use std::io::{Read, Write};
-        let sock: std::net::SocketAddr = addr.parse().unwrap();
-        match std::net::TcpStream::connect_timeout(&sock, std::time::Duration::from_secs(4)) {
+        let sock: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        match std::net::TcpStream::connect_timeout(&sock, std::time::Duration::from_secs(5)) {
             Err(e) => format!("connect failed: {e}"),
             Ok(mut s) => {
-                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(4)));
-                let _ = s.write_all(b"GET / HTTP/1.0\r\n\r\n");
-                let mut buf = String::new();
-                match s.read_to_string(&mut buf) {
-                    Ok(_) if buf.contains("inside-ok") => "inside-ok".into(),
-                    Ok(_) => format!("connected, but no answer: {buf}"),
-                    Err(e) => format!("connected, then: {e}"),
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(20)));
+                let _ = s.write_all(format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes());
+                let mut buf = Vec::new();
+                match s.read_to_end(&mut buf) {
+                    Ok(_) => String::from_utf8_lossy(&buf).into_owned(),
+                    Err(e) => format!("connected, then: {e} (after {} bytes)", buf.len()),
                 }
             }
         }
     };
-    let lan = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|u| u.connect("8.8.8.8:80").map(|_| u)).and_then(|u| u.local_addr()).map(|a| a.ip().to_string()).unwrap_or_else(|_| "127.0.0.1".into());
-    let try_all = |when: &str| {
-        for (what, addr) in [("127.0.0.1", "127.0.0.1:3591".to_string()), ("own network address", format!("{lan}:3592"))] {
-            let r = get(&addr);
-            report("diagnose-loopback", &format!("from outside via {what}, {when}"), if r == "inside-ok" { "pass" } else { "fail" }, &r);
-        }
+    let mut all = true;
+    let mut check = |step: &str, ok: bool, why: &str| {
+        all &= ok;
+        report("dev-server", step, if ok { "pass" } else { "fail" }, why);
     };
-    try_all("as is");
-    let container = athena_connect::sandbox::Fence::for_folder(f.jail.root(), &std::env::temp_dir()).container.unwrap_or_default();
-    let ex = std::process::Command::new("CheckNetIsolation").args(["LoopbackExempt", "-a", &format!("-n={container}")]).output().unwrap();
-    report("diagnose-loopback", "loopback exemption added", if ex.status.success() { "pass" } else { "fail" }, &format!("{}{}", String::from_utf8_lossy(&ex.stdout), String::from_utf8_lossy(&ex.stderr)));
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    try_all("with the exemption");
-    let _ = std::process::Command::new("CheckNetIsolation").args(["LoopbackExempt", "-d", &format!("-n={container}")]).output();
+    for inside in [3591u16, 3592] {
+        let Some(outside) = address(&said, inside) else {
+            check(&format!("port {inside} given an address"), false, &said);
+            continue;
+        };
+        check(&format!("port {inside} given an address"), true, &format!("localhost:{outside}"));
+        let one = (0..3).map(|_| get(outside, "/")).collect::<Vec<_>>();
+        check(&format!("port {inside}: three requests in a row"), one.iter().all(|r| r.ends_with("inside-ok")), &one.join(" / "));
+        let many: Vec<String> = std::thread::scope(|sc| (0..4).map(|_| sc.spawn(|| get(outside, "/"))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+        check(&format!("port {inside}: four at once"), many.iter().all(|r| r.ends_with("inside-ok")), &many.join(" / "));
+        let big = get(outside, "/big");
+        let body = big.split("\r\n\r\n").nth(1).unwrap_or("").len();
+        check(&format!("port {inside}: a 1 MB answer"), body == 1 << 20, &format!("{body} bytes; {}", big.chars().take(200).collect::<String>()));
+    }
     let o = f.handle("exec_output", &json!({ "job": job })).unwrap_or_default();
-    report("diagnose-loopback", "server's later output", "pass", o["output"].as_str().unwrap_or(""));
+    report("dev-server", "what the server and connector said", "pass", &format!("{said}{}", o["output"].as_str().unwrap_or("")));
     let _ = f.handle("exec_kill", &json!({ "job": job }));
+    f.cleanup();
+    assert!(all, "a dev server inside the sandbox wasn't reachable from outside: see the dev-server lines");
 }
