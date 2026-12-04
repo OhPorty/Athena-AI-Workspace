@@ -465,6 +465,9 @@ function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: 
       <Row label="Summarizer" hint="Writes conversation summaries">
         <ModelPick id="s-sum" value={c.summarizer} models={models} emptyLabel="The model in use" onChange={(v) => save({ summarizer: v })} />
       </Row>
+      <Row label="Research decisions" hint="Research's quick judgments (is a page on topic, does a quote back a claim); a small model is enough, on any engine">
+        <ModelPick id="s-s1" value={c.research?.system1Model} models={models} emptyLabel="TEV on Ollama, if it's there; else the research model" onChange={(v) => save({ research: { system1Model: v ?? null } })} />
+      </Row>
       <Row label="Default context window" hint="Tokens, for engines that need it set (Ollama)">
         <form className="inline-form" onSubmit={(e) => (e.preventDefault(), save({ contextWindow: ctx ? Number(ctx) : null }))}>
           <input className="text-input" inputMode="numeric" value={ctx} onChange={(e) => setCtx(e.target.value)} placeholder="each model's own" />

@@ -1,12 +1,13 @@
 // What research needs from the outside world: the research model, web search,
 // page reading, an embedding model for relevance when one is available (on any
-// engine that serves embeddings), and System 1, a small decision model on
-// Ollama, for the yes/no checks when it's there.
+// engine that serves embeddings), and System 1, a small decision model for the
+// quick judgments, on any engine (see decide.ts).
 
 import type { AthenaConfig } from "../config.ts";
 import { createProvider, resolveModel } from "../providers/index.ts";
 import type { Provider } from "../providers/types.ts";
 import { fetchPage } from "../tools/web.ts";
+import { decideWithChat, type Question } from "./decide.ts";
 import type { Decision, ResearchDeps, ResearchRun } from "./pipeline.ts";
 
 export interface ResearchSettings {
@@ -16,7 +17,10 @@ export interface ResearchSettings {
    * Without one, word overlap is used.
    */
   embedModel?: string;
-  /** The decision model on the local Ollama (default tev1:0.8b). Without it, the research model judges. */
+  /**
+   * The decision model, named like any model ("Apollo:prism-ml/Ternary-Bonsai-2-4B-gguf:Q2_0", "ollama:tev1:0.8b"),
+   * on any engine. Default: Ollama's tev1:0.8b when an Ollama has it. Without one, the research model judges.
+   */
   system1Model?: string;
   /** Run research from conversations in the background instead of as part of the reply. Default false. */
   inBackground?: boolean;
@@ -65,7 +69,7 @@ export async function researchDeps(opts: {
   const searchUrl = config.search?.url?.replace(/\/$/, "");
   const base = ollamaBase(config);
   const embedSpec = settings.embedModel ?? (base ? "ollama:embeddinggemma" : undefined);
-  const system1Model = settings.system1Model ?? "tev1:0.8b";
+  const system1Spec = settings.system1Model ?? (base ? "ollama:tev1:0.8b" : undefined);
 
   const deps: ResearchDeps = {
     signal,
@@ -110,19 +114,49 @@ export async function researchDeps(opts: {
       });
     };
   }
-  const decide = async (state: Record<string, string>, questions: Record<string, unknown>) => {
-    const res = await fetch(`${base}/v1/systemone`, { method: "POST", body: JSON.stringify({ model: system1Model, state, questions }), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000) });
-    if (!res.ok) throw new Error(`System 1 answered ${res.status}`);
-    return ((await res.json()) as { answers: Record<string, Decision> }).answers;
-  };
+  const decide = system1Spec ? system1(config, system1Spec, signal) : undefined;
   if (
-    base &&
-    (await available(`s1:${base}:${system1Model}`, async () => {
-      await decide({ a: "x" }, { q: { type: "noul", instructions: "Is `a` the letter x?", criteria: { true: "yes", false: "no" } } });
-      return true;
+    decide &&
+    (await available(`s1:${system1Spec}`, async () => {
+      const r = await decide({ a: "x" }, { q: { type: "noul", instructions: "Is `a` the letter x?", criteria: { true: "yes", false: "no" } } });
+      return typeof r.q?.noul === "number";
     }))
   ) {
     deps.decide = decide;
   }
   return deps;
+}
+
+/**
+ * System 1 for a model on any engine: a decision model on Ollama answers through Ollama's own decision endpoint
+ * (/v1/systemone, what models like tev1 are made for), with lettered options asked of the model otherwise.
+ */
+function system1(config: AthenaConfig, spec: string, signal?: AbortSignal): ResearchDeps["decide"] {
+  const { providerName, model } = resolveModel(spec, config.providers);
+  const cfg = config.providers[providerName];
+  if (!cfg) return undefined;
+  let provider: Provider;
+  try {
+    provider = createProvider(providerName, cfg);
+  } catch {
+    return undefined; // e.g. a hosted engine without its API key
+  }
+  const within = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000));
+  const viaChat = (state: Record<string, string>, questions: Record<string, unknown>) => decideWithChat(provider, model, state, questions as Record<string, Question>, within());
+  if (cfg.type !== "ollama") return viaChat;
+  const base = (cfg.baseUrl ?? "http://127.0.0.1:11434").replace(/\/$/, "");
+  let native: boolean | undefined;
+  return async (state, questions) => {
+    if (native !== false) {
+      const res = await fetch(`${base}/v1/systemone`, { method: "POST", body: JSON.stringify({ model, state, questions }), signal: within() }).catch(() => undefined);
+      if (res?.ok) {
+        native = true;
+        return ((await res.json()) as { answers: Record<string, Decision> }).answers;
+      }
+      // Not a decision model (or an Ollama without the endpoint): ask it as a chat model from now on.
+      if (native === undefined) native = false;
+      else throw new Error(`System 1 answered ${res?.status ?? "nothing"}`);
+    }
+    return viaChat(state, questions);
+  };
 }

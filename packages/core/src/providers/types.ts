@@ -120,6 +120,11 @@ export interface Provider {
   /** Images in tool results reach the model. */
   readonly seesToolImages?: boolean;
   chat(req: ChatRequest): AsyncIterable<StreamEvent>;
+  /**
+   * How likely the model is to answer with each of `labels` (single letters) first, from the likelihoods the engine
+   * reports; undefined when it reports none. For quick judgments (research's System 1, see research/decide.ts).
+   */
+  choose?(req: { model: string; messages: Message[]; labels: string[]; signal?: AbortSignal }): Promise<Record<string, number> | undefined>;
   listModels(): Promise<ModelInfo[]>;
   /** Facts about one model, when the engine can report them. */
   describe?(model: string): Promise<ModelInfo>;

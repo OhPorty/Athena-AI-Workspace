@@ -79,6 +79,38 @@ export class OpenAICompatProvider implements Provider {
     this.windowSet.set(model, tokens);
   }
 
+  async choose(req: { model: string; messages: Message[]; labels: string[]; signal?: AbortSignal }): Promise<Record<string, number> | undefined> {
+    const body = {
+      model: req.model,
+      messages: withToolImages(oneSystemFirst(req.messages), (m) => toOpenAIMessage(m, null)),
+      max_tokens: 1,
+      temperature: 0,
+      logprobs: true,
+      top_logprobs: 20,
+      ...(this.noThinkingFields.has(req.model) ? {} : { chat_template_kwargs: { enable_thinking: false } }),
+    };
+    const res = await fetch(`${this.baseUrl}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", ...this.headers }, body: JSON.stringify(body), signal: req.signal ?? AbortSignal.timeout(120_000) });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      // A server that refuses the template switch gets the question again without it (and never again).
+      if (!this.noThinkingFields.has(req.model) && /chat_template|unrecognized|extra|unsupported/i.test(text)) {
+        this.noThinkingFields.add(req.model);
+        return this.choose(req);
+      }
+      return undefined;
+    }
+    type Top = { token: string; logprob: number };
+    const data = (await res.json().catch(() => undefined)) as { choices?: { logprobs?: { content?: (Top & { top_logprobs?: Top[] })[] } }[] } | undefined;
+    const first = data?.choices?.[0]?.logprobs?.content?.[0];
+    if (!first) return undefined;
+    const out: Record<string, number> = {};
+    for (const c of first.top_logprobs?.length ? first.top_logprobs : [first]) {
+      const t = c.token.trim().replace(/[.):]$/, "").toUpperCase();
+      if (req.labels.includes(t)) out[t] = (out[t] ?? 0) + Math.exp(c.logprob);
+    }
+    return out;
+  }
+
   async *chat(req: ChatRequest): AsyncIterable<StreamEvent> {
     if (this.loadUrl && req.contextWindow) await this.setWindow(req.model, req.contextWindow, req.signal);
     const body = {

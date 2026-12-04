@@ -101,6 +101,9 @@ function validate(c: RawConfig) {
   model(c.defaultModel, "defaultModel");
   model(c.subagentModel, "subagentModel");
   model(c.summarizer, "summarizer");
+  if (c.research !== undefined && !isObj(c.research)) throw new Error("research should be an object.");
+  model(c.research?.system1Model, "research.system1Model");
+  model(c.research?.embedModel, "research.embedModel");
   if (c.defaultMode !== undefined && !PERMISSION_MODES.includes(c.defaultMode)) throw new Error(`defaultMode must be one of ${PERMISSION_MODES.join(", ")}.`);
   if (c.contextWindow !== undefined && !(Number.isInteger(c.contextWindow) && c.contextWindow >= 2048)) throw new Error("contextWindow must be a whole number, at least 2048.");
   if (c.search !== undefined && !(isObj(c.search) && /^https?:\/\//.test(String(c.search.url ?? "")))) throw new Error("search.url must start with http:// or https://.");
