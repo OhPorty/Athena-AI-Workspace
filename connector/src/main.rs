@@ -10,6 +10,7 @@ const HELP: &str = "athena-connect: give your Athena access to one folder on thi
                                    continues your latest conversation in that folder
   athena-connect --new [folder]    the same, in a new conversation
   athena-connect logout            forget this computer's key
+  athena-connect update            install the latest release in place of this one
   athena-connect allow <path>      let commands in this folder also read <path> (read only; you decide)
   athena-connect disallow <path>   take it back; `athena-connect allowed` lists them
   athena-connect setup             let ordinary tools work in the sandbox, once per computer (--undo removes it):
@@ -23,11 +24,13 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("__run") {
         std::process::exit(run_helper(&args[2..]));
     }
+    athena_connect::update::tidy();
     let result = match args.get(1).map(String::as_str) {
         Some("-h" | "--help" | "help") => {
             print!("{HELP}");
             Ok(())
         }
+        Some("update") => athena_connect::update::update(),
         Some("-V" | "--version") => {
             println!("athena-connect {}", env!("CARGO_PKG_VERSION"));
             Ok(())

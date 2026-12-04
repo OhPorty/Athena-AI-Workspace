@@ -28,7 +28,13 @@ try {
     }
 
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-    Copy-Item -Force (Join-Path $Tmp $Asset) (Join-Path $Dir "athena-connect.exe")
+    $Target = Join-Path $Dir "athena-connect.exe"
+    # A running athena-connect can't be overwritten, but it can be renamed: move it aside (athena-connect removes
+    # copies moved aside once nothing runs them), so an update works while a terminal still has it open.
+    if (Test-Path $Target) {
+        Move-Item -Force $Target (Join-Path $Dir ("athena-connect.exe.old-" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()))
+    }
+    Copy-Item -Force (Join-Path $Tmp $Asset) $Target
 } finally {
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 }
@@ -45,3 +51,4 @@ Write-Host ""
 Write-Host "Next:"
 Write-Host "  athena-connect login https://your-athena     (once: pairs this computer)"
 Write-Host "  cd C:\the\folder; athena-connect             (gives Athena that folder until you close the terminal)"
+Write-Host "  athena-connect update                        (later: installs the newest release)"

@@ -1,6 +1,6 @@
 [package]
 name = "athena-connect"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "Gives an Athena server access to one folder on this computer, and nothing else."
 license = "MIT"
@@ -19,6 +19,7 @@ rpassword = "=7.5.4"
 qrcode = { version = "=0.14.1", default-features = false }
 dirs = "=7.0.0"
 ctrlc = { version = "=3.5.2", features = ["termination"] }
+sha2 = "=0.11.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "=0.4.7"

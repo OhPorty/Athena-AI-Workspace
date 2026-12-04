@@ -142,6 +142,21 @@ fn protected_copy() -> Result<PathBuf, String> {
     Ok(copy)
 }
 
+/// Whether `setup` keeps a copy of athena-connect (Program Files on Windows, /usr/local/lib on Linux) that isn't this
+/// one: after an update, `setup` again brings it up to date.
+pub fn copy_is_stale() -> bool {
+    let copy = if cfg!(windows) { program_files_copy() } else { Some(PathBuf::from(LINUX_HELPER)) };
+    let (Some(copy), Ok(me)) = (copy, std::env::current_exe()) else { return false };
+    match (std::fs::read(&copy), std::fs::read(me)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => false,
+    }
+}
+
+fn program_files_copy() -> Option<PathBuf> {
+    program_files().map(|d| d.join("athena-connect.exe"))
+}
+
 /// Whether the task's copy is this athena-connect (an older one wouldn't do what this version needs).
 fn copy_is_current() -> bool {
     let (Some(dir), Ok(me)) = (program_files(), std::env::current_exe()) else { return false };

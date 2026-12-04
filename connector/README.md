@@ -32,6 +32,7 @@ athena-connect login https://your-athena   # once per computer: your username, p
 athena-connect [folder]                    # give Athena that folder (default: the one you're in), continuing your latest conversation there
 athena-connect --new [folder]              # the same, in a new conversation
 athena-connect logout                      # forget this computer's key
+athena-connect update                      # install the latest release (checked against its SHA256SUMS) in place of this one
 athena-connect setup                       # once per computer, so ordinary tools work in the sandbox (see below)
 athena-connect allow <path>                # let commands in this folder also read <path>, read only (see below)
 athena-connect disallow <path>             # take it back; `athena-connect allowed` lists them
