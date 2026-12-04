@@ -196,6 +196,31 @@ describe("pictures in tool results reach the model on every provider", () => {
   });
 });
 
+describe("one system message, first (chat templates refuse one anywhere else)", () => {
+  it("joins the opening ones and says a later one as a user message", async () => {
+    const { oneSystemFirst } = await import("../src/providers/types.ts");
+    const out = oneSystemFirst([
+      { role: "system", content: "prompt" },
+      { role: "system", content: "[Summary s1]" },
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "yo" },
+      { role: "system", content: "plan note" },
+    ]);
+    expect(out).toEqual([
+      { role: "system", content: "prompt\n\n[Summary s1]" },
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "yo" },
+      { role: "user", content: "plan note" },
+    ]);
+  });
+
+  it("is what an OpenAI-compatible server is sent", async () => {
+    mockFetch("data: [DONE]\n\n");
+    for await (const _ of new OpenAICompatProvider({ baseUrl: "http://x/v1" }).chat({ model: "m", messages: [{ role: "system", content: "a" }, { role: "system", content: "b" }, { role: "user", content: "hi" }, { role: "system", content: "note" }] }));
+    expect((bodies[0] as { messages: { role: string }[] }).messages.map((m) => m.role)).toEqual(["system", "user", "user"]);
+  });
+});
+
 describe("Ollama", () => {
   it("parses NDJSON with thinking and tool calls, and sets num_ctx", async () => {
     const nd = [

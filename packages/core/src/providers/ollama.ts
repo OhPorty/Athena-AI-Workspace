@@ -5,7 +5,7 @@
 import { getJson, lines, postJson, postStream } from "./http.ts";
 import type { ChatRequest, ImagePart, Message, ModelInfo, Provider, StreamEvent, ToolCall } from "./types.ts";
 import { ProviderError } from "./types.ts";
-import { newCallId } from "./types.ts";
+import { newCallId, oneSystemFirst } from "./types.ts";
 
 export interface OllamaOptions {
   baseUrl?: string;
@@ -54,7 +54,7 @@ export class OllamaProvider implements Provider {
     const body = {
       model: req.model,
       stream: true,
-      messages: req.messages.map((m) => toOllamaMessage(m, req.thinking !== "off")),
+      messages: oneSystemFirst(req.messages).map((m) => toOllamaMessage(m, req.thinking !== "off")),
       tools: req.tools?.length
         ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
         : undefined,

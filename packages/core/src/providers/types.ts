@@ -156,3 +156,17 @@ export function parseArgs(raw: string | undefined): { args: Record<string, unkno
     return { args: {}, parseError: `arguments were not valid JSON: ${(err as Error).message}` };
   }
 }
+
+/**
+ * Messages with one system message, first: what chat templates take (Qwen's, among others, refuse a system message
+ * anywhere else). The system messages at the start (the prompt, summaries of earlier conversation) become one, in
+ * order; one later on (a note for this point of the conversation) is said there as a user message.
+ */
+export function oneSystemFirst(messages: Message[]): Message[] {
+  const lead: string[] = [];
+  let i = 0;
+  for (; i < messages.length && messages[i]!.role === "system"; i++) lead.push(messages[i]!.content);
+  const rest = messages.slice(i).map((m): Message => (m.role === "system" ? { role: "user", content: m.content } : m));
+  return lead.length ? [{ role: "system", content: lead.join("\n\n") }, ...rest] : rest;
+}
+
