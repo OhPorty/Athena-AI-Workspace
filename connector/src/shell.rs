@@ -134,7 +134,7 @@ fn real_curl(statement: &str) -> Option<String> {
             let t = s.trim_start();
             let lead = &s[..s.len() - t.len()];
             match t.get(..4) {
-                Some(w) if w.eq_ignore_ascii_case("curl") && t[4..].chars().next().map_or(true, char::is_whitespace) => {
+                Some(w) if w.eq_ignore_ascii_case("curl") && t[4..].chars().next().is_none_or(char::is_whitespace) => {
                     any = true;
                     format!("{lead}curl.exe{}", &t[4..])
                 }
