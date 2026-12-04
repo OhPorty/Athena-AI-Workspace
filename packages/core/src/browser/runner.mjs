@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { createRequire } from "node:module";
 
@@ -74,6 +75,20 @@ function serveFiles() {
       }
       res.writeHead(200, { "content-type": TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream" });
       createReadStream(file).on("error", () => res.destroy()).pipe(res);
+    });
+    server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${server.address().port}`));
+  });
+}
+
+/** A server on another computer, reached through the one socket into the jail: served here on localhost. */
+function serveTunnel(socket) {
+  return new Promise((resolve) => {
+    const server = net.createServer((browserSide) => {
+      const far = net.connect(socket);
+      browserSide.pipe(far).pipe(browserSide);
+      const end = () => (browserSide.destroy(), far.destroy());
+      browserSide.on("error", end).on("close", end);
+      far.on("error", end).on("close", end);
     });
     server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${server.address().port}`));
   });
@@ -427,10 +442,10 @@ function changed(a, b) {
 // ---- the check ----
 
 try {
-  const base = job.command ? ((await startCommand(job.command)) ?? (await serveFiles())) : await serveFiles();
-  if (job.command && !out.server?.ok) note("The rest was checked with the files served as they are.");
+  const base = job.tunnel ? await serveTunnel(job.tunnel) : job.command ? ((await startCommand(job.command)) ?? (await serveFiles())) : await serveFiles();
+  if (job.command && !job.tunnel && !out.server?.ok) note("The rest was checked with the files served as they are.");
   const page_ = job.page ?? "index.html";
-  const url = job.command && out.server?.ok && page_ === "index.html" ? `${base}/` : `${base}/${page_.split("/").map(encodeURIComponent).join("/")}`;
+  const url = job.tunnel ? `${base}${job.path?.startsWith("/") ? job.path : `/${job.path ?? ""}`}` : job.command && out.server?.ok && page_ === "index.html" ? `${base}/` : `${base}/${page_.split("/").map(encodeURIComponent).join("/")}`;
   out.url = url.replace(base, "");
   const strip = (s) => String(s ?? "").split(base).join("").replace(/^\//, "");
 

@@ -1,4 +1,8 @@
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import type { RemoteHost } from "../remote/host.ts";
+import { openTunnel } from "../remote/tunnel.ts";
 import type { CheckBook } from "../checks/book.ts";
 import { together } from "../checks/run.ts";
 import { isInside, resolvePath } from "../tools/paths.ts";
@@ -66,3 +70,69 @@ export function makeRunPageTool(setup: BrowserSetup, runs = new PageRuns(), book
     },
   };
 }
+
+/**
+ * Run a page whose server runs on another computer, in a folder given through athena-connect: Athena's browser opens
+ * it there through the connector (see remote/tunnel.ts), and the run is checked and reported as for a page here.
+ */
+export function makeRemoteRunPageTool(setup: BrowserSetup, host: RemoteHost, runs = new PageRuns()): Tool {
+  // The jail's workspace: nothing, the page comes from the other computer.
+  const empty = mkdtempSync(path.join(os.tmpdir(), "athena-remote-page-"));
+  return {
+    name: "run_page",
+    description:
+      `Open the page a server in ${host.info.machine}'s folder serves, in a hidden browser here, and find out what happens: errors with file and line, shader and WebGL problems, missing files, console output, what is drawn, what changed since the last run. Start the server first (bash, background: true) and give the port it listens on there, as it said. Give steps to use it as a person would; without steps a game is clicked and walked in.`,
+    readOnly: true,
+    parameters: {
+      type: "object",
+      properties: {
+        port: { type: "integer", description: "The port the page's server listens on there, e.g. 3500" },
+        path: { type: "string", description: 'The page\'s path on that server (default "/")' },
+        steps: {
+          type: "array",
+          description: 'What to do, e.g. [{"do":"click"},{"do":"key","key":"w","seconds":2},{"do":"read","expression":"document.title"}]',
+          items: {
+            type: "object",
+            properties: {
+              do: { type: "string", enum: ACTIONS },
+              target: { type: "string", description: "For click and type: a label, text or CSS selector (click without one clicks the middle)" },
+              key: { type: "string", description: "For key: held for the seconds given" },
+              seconds: { type: "number" },
+              text: { type: "string", description: "For type" },
+              dx: { type: "number", description: "For move: how far the mouse moves" },
+              dy: { type: "number" },
+              expression: { type: "string", description: "For read: JavaScript whose value to report" },
+            },
+            required: ["do"],
+          },
+        },
+      },
+      required: ["port"],
+    },
+    async run(args, ctx) {
+      const port = Number(args.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return fail("Give the port the page's server listens on there.");
+      const where = String(args.path ?? "/") || "/";
+      let tunnel;
+      try {
+        tunnel = await openTunnel(host, port);
+      } catch (e) {
+        return fail((e as Error).message);
+      }
+      const job: Job = { page: `:${port}${where}`, tunnel: tunnel.socket, path: where };
+      if (Array.isArray(args.steps) && args.steps.length) {
+        const steps = args.steps as Record<string, unknown>[];
+        job.steps = steps;
+        job.seconds = Math.min(90, 20 + steps.reduce((n, s) => n + (Number(s.seconds) || 0.3) + 0.8, 0));
+      }
+      ctx.progress?.(`Running the page on port ${port} of ${host.info.machine}`);
+      try {
+        const c = await runs.run(setup, empty, job, ctx.signal);
+        return { ...(c.verdict === "no" ? fail(c.report) : ok(c.report)), pageCheck: c };
+      } finally {
+        tunnel.close();
+      }
+    },
+  };
+}
+

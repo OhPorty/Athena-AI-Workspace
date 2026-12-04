@@ -68,7 +68,7 @@ export function browserSetup(config: { path?: string; enabled?: boolean } = {}):
 }
 
 /** The jail's walls. Everything in it is listed here. */
-export function jailArgs(setup: BrowserSetup, workspace: string): string[] {
+export function jailArgs(setup: BrowserSetup, workspace: string, tunnel?: string): string[] {
   const program = realpathSync(setup.program);
   const runner = fileURLToPath(new URL("./runner.mjs", import.meta.url));
   return [
@@ -85,12 +85,17 @@ export function jailArgs(setup: BrowserSetup, workspace: string): string[] {
     // Also where it really is: commands name the workspace by its own path. (Not over the jail's own folders.)
     ...(path.resolve(workspace).split("/").length > 2 ? ["--ro-bind", workspace, path.resolve(workspace)] : []),
     "--ro-bind", workspace, "/ws", "--chdir", "/ws",
+    // A page served on another computer (see remote/tunnel.ts): one socket, its only way out.
+    ...(tunnel ? ["--bind", tunnel, "/tunnel.sock"] : []),
   ];
 }
 
 export interface Job {
   page?: string;
   command?: string;
+  /** A page served on another computer: the socket here that reaches its server (see remote/tunnel.ts), and the path to open. */
+  tunnel?: string;
+  path?: string;
   steps?: Record<string, unknown>[];
   seconds?: number;
 }
@@ -98,9 +103,9 @@ export interface Job {
 /** Run a job in the jail. The result is the runner's JSON; undefined when it gave none (with what it said instead). */
 export function runInJail(setup: BrowserSetup, workspace: string, job: Job, signal?: AbortSignal): Promise<{ result?: unknown; said: string }> {
   const seconds = Math.min(90, job.seconds ?? 35);
-  const full = { ...job, seconds, browser: `/browser/${path.basename(realpathSync(setup.program))}` };
+  const full = { ...job, seconds, browser: `/browser/${path.basename(realpathSync(setup.program))}`, ...(job.tunnel ? { tunnel: "/tunnel.sock" } : {}) };
   return new Promise((resolve) => {
-    const child = spawn(setup.bwrap, [...jailArgs(setup, workspace), "/node", "/runner.mjs", JSON.stringify(full)], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(setup.bwrap, [...jailArgs(setup, workspace, job.tunnel), "/node", "/runner.mjs", JSON.stringify(full)], { stdio: ["ignore", "pipe", "pipe"], detached: true });
     let out = "";
     let err = "";
     child.stdout.on("data", (d: Buffer) => (out.length < 2_000_000 ? (out += d.toString()) : undefined));

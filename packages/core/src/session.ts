@@ -10,7 +10,7 @@ import { browserSetup } from "./browser/jail.ts";
 import { CheckBook, makeChecksTool, type BookState } from "./checks/book.ts";
 import { together } from "./checks/run.ts";
 import { samplingFor } from "./adapt/sampling.ts";
-import { makeRunPageTool } from "./browser/tool.ts";
+import { makeRemoteRunPageTool, makeRunPageTool } from "./browser/tool.ts";
 import { buildProfile, type ModelOverride, type ModelProfile } from "./adapt/profile.ts";
 import { CONFIG_DIR, loadConfig, type AthenaConfig } from "./config.ts";
 import { Agent, CircleWatch, RepeatWatch, type AgentEvent } from "./loop/agent.ts";
@@ -305,25 +305,29 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     },
   });
 
+  // Pages are run where they can be locked in; elsewhere Athena does without. A folder on another computer's pages
+  // are opened here, through the connector.
+  const browser = browserSetup(config.browser);
+  const runIn = browser && "program" in browser ? browser : undefined;
+  // What runs a page from this computer's disk: only for a folder here.
+  const localRunIn = remote ? undefined : runIn;
+
   // A folder on another computer: its own file and command tools, and only tools that don't touch this computer's disk.
   const remoteToolset = remote
-    ? [...remoteTools(remote), recallTool, todoTool, ...webTools, githubRepoTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])]
+    ? [...remoteTools(remote), ...(runIn ? [makeRemoteRunPageTool(runIn, remote)] : []), recallTool, todoTool, ...webTools, githubRepoTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])]
     : undefined;
   const snaps = remote || opts.snapshots === false ? undefined : new Snapshots(path.join(CONFIG_DIR, "snapshots", `${workspaceHash(opts.cwd)}.git`), opts.cwd);
 
-  // Pages are run where they can be locked in; elsewhere Athena does without.
-  const browser = remote ? undefined : browserSetup(config.browser);
   const pageRuns = new PageRuns();
-  const runIn = browser && "program" in browser ? browser : undefined;
 
   // Where code can be locked in, what the person asks for becomes checks that are run on the project's files.
   const savedChecks = store.checks(session.id);
-  const book = runIn && config.checks?.enabled !== false ? new CheckBook(runIn, opts.cwd, savedChecks ? (JSON.parse(savedChecks) as BookState) : undefined, (s) => store.setChecks(session!.id, JSON.stringify(s))) : undefined;
+  const book = localRunIn && config.checks?.enabled !== false ? new CheckBook(localRunIn, opts.cwd, savedChecks ? (JSON.parse(savedChecks) as BookState) : undefined, (s) => store.setChecks(session!.id, JSON.stringify(s))) : undefined;
 
   const agent = new Agent({
     provider: current.provider,
     model: current.model,
-    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, showFileTool, ...(runIn ? [makeRunPageTool(runIn, pageRuns, book)] : []), ...(book ? [makeChecksTool(book)] : []), ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
+    tools: opts.tools ?? remoteToolset ?? [...coreTools, ...webTools, githubRepoTool, taskTool, ...(skills.length ? [makeSkillTool(skills)] : []), ...mcp.tools, ...(config.search?.url ? [researchTool] : []), pageTool, showFileTool, ...(localRunIn ? [makeRunPageTool(localRunIn, pageRuns, book)] : []), ...(book ? [makeChecksTool(book)] : []), ...(lsp ? [makeCodeTool(), makeRenameTool()] : []), ...(useMemory ? [memoryTool, notesTool] : []), ...(opts.extraTools ?? [])],
     cwd: opts.cwd,
     profile: current.profile,
     scratchDir,
@@ -381,15 +385,15 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     approvePlan: opts.approvePlan,
     mode,
     codeMode,
-    runPage: runIn
+    runPage: localRunIn
       ? async (written, signal) => {
           const job = defaultTarget(opts.cwd, written);
-          const [page, results] = await Promise.all([job && pageRuns.run(runIn, opts.cwd, job, signal, true), book?.run(signal) ?? []]);
+          const [page, results] = await Promise.all([job && pageRuns.run(localRunIn, opts.cwd, job, signal, true), book?.run(signal) ?? []]);
           return together(page, results, [...(book?.checks ?? [])]);
         }
       : undefined,
     seesResults: () => !!current.info.supportsVision && !!current.provider.seesToolImages,
-    pageTarget: runIn ? () => defaultTarget(opts.cwd) ?? (book?.checks.length ? {} : undefined) : undefined,
+    pageTarget: localRunIn ? () => defaultTarget(opts.cwd) ?? (book?.checks.length ? {} : undefined) : undefined,
     writeChecks: book
       ? async (said, signal) => {
           if (!(await book.wanted(said))) return undefined;

@@ -500,3 +500,54 @@ describe("the page is run when a turn starts and after changes", () => {
     expect(r.end).toMatchObject({ reason: "done" });
   });
 });
+
+real("a page served on another computer (through athena-connect)", () => {
+  it("opens through the connector's connections, is clicked and read, and nothing else reaches the jail", async () => {
+    const net = await import("node:net");
+    const { makeRemoteRunPageTool } = await import("../src/browser/tool.ts");
+    // The other computer's dev server.
+    const page = `<!doctype html><title>rail</title><button id="go">Start trains</button><p id="n">0</p>
+      <script type="module" src="/app.js"></script>`;
+    const app = `document.getElementById("go").onclick = () => { document.getElementById("n").textContent = "3 trains"; };`;
+    const server = createServer((q, s) => (q.url === "/app.js" ? s.writeHead(200, { "content-type": "text/javascript" }).end(app) : s.writeHead(200, { "content-type": "text/html" }).end(page)));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const port = (server.address() as { port: number }).port;
+    // The connector's side of tcp_open/write/read/close, as it carries them (only this port is the folder's).
+    const streams = new Map<string, { sock: import("node:net").Socket; buf: Buffer[]; closed: boolean }>();
+    let n = 0;
+    const host = {
+      connected: true,
+      info: { machine: "PC", os: "windows", shell: "powershell", folder: "C:\\\\rail", commands: true },
+      async request<T>(op: string, args: Record<string, unknown>): Promise<T> {
+        if (op === "tcp_open") {
+          if (args.port !== port) throw new Error(`Nothing this folder's commands run is listening on port ${args.port}`);
+          const id = `tcp${++n}`;
+          const sock = net.connect(port, "127.0.0.1");
+          const st = { sock, buf: [] as Buffer[], closed: false };
+          sock.on("data", (d: Buffer) => st.buf.push(d)).on("close", () => (st.closed = true)).on("error", () => (st.closed = true));
+          await new Promise((r) => sock.once("connect", r));
+          streams.set(id, st);
+          return { stream: id } as T;
+        }
+        const st = streams.get(String(args.stream))!;
+        if (op === "tcp_write") return void st.sock.write(Buffer.from(String(args.data), "base64")) as T;
+        if (op === "tcp_read") {
+          for (let i = 0; i < 50 && !st.buf.length && !st.closed; i++) await new Promise((r) => setTimeout(r, 20));
+          const data = Buffer.concat(st.buf.splice(0)).toString("base64");
+          return { data, closed: !data && st.closed } as T;
+        }
+        if (op === "tcp_close") return void st.sock.destroy() as T;
+        throw new Error(op);
+      },
+    };
+    const tool = makeRemoteRunPageTool(setup!, host as never);
+    const ctx = { cwd: "/nowhere", ask: async () => true } as unknown as ToolContext;
+    const refused = await tool.run({ port: port + 1 }, ctx);
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toContain("Nothing this folder's commands run is listening");
+    const r = await tool.run({ port, steps: [{ do: "click", target: "Start trains" }, { do: "read", expression: "document.getElementById('n').textContent" }] }, ctx);
+    server.close();
+    expect(r.content).toContain("3 trains");
+    expect((r as { pageCheck?: PageCheck }).pageCheck?.screen).toBeTruthy();
+  }, 120_000);
+});
