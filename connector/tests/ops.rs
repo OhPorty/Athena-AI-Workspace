@@ -181,3 +181,16 @@ fn the_dependency_cache_lasts_between_sessions_and_is_the_folders_own() {
     assert!(!out["output"].as_str().unwrap().contains("cached"), "another folder's commands can't read it: {out}");
     assert_eq!(std::fs::read_to_string(&mark).unwrap().trim(), "cached", "or change it");
 }
+
+#[test]
+fn an_address_opened_to_the_browser_is_marked_where_a_program_prints_it() {
+    use athena_connect::ops::mark_addresses;
+    let mut opened = std::collections::HashMap::new();
+    opened.insert(3500u16, 53500u16);
+    let out = mark_addresses("Rail sim running at http://localhost:3500\nalso 127.0.0.1:3500 and http://localhost:8080 and localhost:35001", &opened);
+    assert!(out.contains("http://localhost:3500 (in the person's browser: http://localhost:53500)"), "{out}");
+    assert!(out.contains("127.0.0.1:3500 (in the person's browser: http://localhost:53500)"), "{out}");
+    assert!(out.contains("http://localhost:8080 and"), "a port that wasn't opened stays as it is: {out}");
+    assert!(out.contains("localhost:35001") && !out.contains("35001 (in"), "{out}");
+    assert_eq!(mark_addresses("http://localhost:3500", &std::collections::HashMap::new()), "http://localhost:3500");
+}

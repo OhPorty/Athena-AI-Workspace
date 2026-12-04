@@ -34,6 +34,8 @@ pub struct Folder {
     /// The program that locks a command down before running it: this one (`athena-connect __run`).
     pub helper: PathBuf,
     jobs: Arc<Mutex<HashMap<String, Arc<Job>>>>,
+    /// Ports in the sandbox opened to this computer's browser, and where (inside → outside; see relay.rs).
+    opened: Arc<Mutex<HashMap<u16, u16>>>,
     /// Windows: opens servers the folder's commands start to this computer's browser (see relay.rs); from the first
     /// background command on.
     #[cfg(windows)]
@@ -75,6 +77,7 @@ impl Folder {
             probe_log: Vec::new(),
             helper: crate::setup::helper_for(std::env::current_exe()?),
             jobs: Arc::new(Mutex::new(HashMap::new())),
+            opened: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(windows)]
             relays: Mutex::new(None),
             next_job: Mutex::new(1),
@@ -479,7 +482,7 @@ impl Folder {
         for r in readers {
             let _ = r.join();
         }
-        let out = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+        let out = self.with_addresses(String::from_utf8_lossy(&output.lock().unwrap()).into_owned());
         Ok(json!({ "code": code, "output": out, "timedOut": timed_out }))
     }
 
@@ -494,7 +497,7 @@ impl Folder {
         #[cfg(windows)]
         self.watch_servers();
         std::thread::sleep(Duration::from_millis(300));
-        let first = take_new(&job);
+        let first = self.with_addresses(take_new(&job));
         Ok(json!({ "job": id, "output": first }))
     }
 
@@ -502,7 +505,7 @@ impl Folder {
         let id = args.get("job").and_then(Value::as_str).unwrap_or("");
         let job = self.jobs.lock().unwrap().get(id).cloned().ok_or(format!("There's no background command {id}."))?;
         let status = job.child.lock().unwrap().try_wait().map_err(|e| e.to_string())?;
-        Ok(json!({ "output": take_new(&job), "running": status.is_none(), "code": status.and_then(|s| s.code()) }))
+        Ok(json!({ "output": self.with_addresses(take_new(&job)), "running": status.is_none(), "code": status.and_then(|s| s.code()) }))
     }
 
     fn exec_kill(&self, args: &Value) -> Result<Value, String> {
@@ -528,8 +531,12 @@ impl Folder {
         let Some(container) = self.fence.read().unwrap().container.clone() else { return };
         let Ok(command) = self.build_command(crate::relay::RELAY_SCRIPT) else { return };
         let jobs = self.jobs.clone();
-        let announce: crate::relay::Announce = Arc::new(move |text: &str| {
+        let opened = self.opened.clone();
+        let announce: crate::relay::Announce = Arc::new(move |text: &str, ports: Option<(u16, u16)>| {
             println!("{text}");
+            if let Some((inside, outside)) = ports {
+                opened.lock().unwrap().insert(inside, outside);
+            }
             let note = format!("\n[athena-connect: {text}]\n");
             for job in jobs.lock().unwrap().values() {
                 if job.child.lock().unwrap().try_wait().map(|s| s.is_none()).unwrap_or(false) {
@@ -538,6 +545,12 @@ impl Folder {
             }
         });
         *relays = Some(crate::relay::watch(container, crate::relay::Template::of(&command), announce));
+    }
+
+    /// Output with each local address of a port opened to the browser marked where it's printed, so the address
+    /// given to the person is the one that opens for them.
+    fn with_addresses(&self, text: String) -> String {
+        mark_addresses(&text, &self.opened.lock().unwrap())
     }
 
     fn job_id(&self, prefix: &str) -> String {
@@ -631,5 +644,22 @@ extern "C" {
 /// (%LOCALAPPDATA%\athena-connect\cache\<folder> on Windows, ~/.local/share/athena-connect/cache/<folder> on Linux).
 pub fn dependency_cache(folder: &Path) -> PathBuf {
     dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("athena-connect").join("cache").join(crate::allow::folder_key(folder))
+}
+
+/// `text` with every local address of an opened port (http://localhost:3500, 127.0.0.1:3500, 0.0.0.0:3500, [::1]:3500)
+/// followed by where the person's browser reaches it: " (in the person's browser: http://localhost:53500)".
+pub fn mark_addresses(text: &str, opened: &HashMap<u16, u16>) -> String {
+    if opened.is_empty() {
+        return text.to_string();
+    }
+    let Ok(re) = regex::Regex::new(r"(?i)\b(?:https?://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{1,5})\b/?") else { return text.to_string() };
+    re.replace_all(text, |c: &regex::Captures| {
+        let port: u16 = c[1].parse().unwrap_or(0);
+        match opened.get(&port) {
+            Some(outside) => format!("{} (in the person's browser: http://localhost:{outside})", &c[0]),
+            None => c[0].to_string(),
+        }
+    })
+    .into_owned()
 }
 

@@ -126,8 +126,9 @@ impl Drop for Watch {
     }
 }
 
-/// What a relay says (the outside address, or why it couldn't start), for the model and the person.
-pub type Announce = Arc<dyn Fn(&str) + Send + Sync>;
+/// What a relay says (the outside address, or why it couldn't start), for the model and the person, with the ports
+/// (inside, outside) once one is open.
+pub type Announce = Arc<dyn Fn(&str, Option<(u16, u16)>) + Send + Sync>;
 
 /// Look for servers in `container` (the folder's sandbox) and open each to this computer's browser.
 pub fn watch(container: String, template: Template, announce: Announce) -> Watch {
@@ -198,7 +199,7 @@ impl Relay {
         std::thread::spawn(move || {
             let fail = |why: String| {
                 failed.store(true, Ordering::SeqCst);
-                announce(&format!("Port {port} in the sandbox couldn't be opened to this computer's browser: {why}"));
+                announce(&format!("Port {port} in the sandbox couldn't be opened to this computer's browser: {why}"), None);
             };
             // The outside port: 5173 → 55173, 3000 → 53000 (easy to tell apart), or any free one.
             let preferred = 50000 + port % 10000;
@@ -243,7 +244,10 @@ impl Relay {
                 return;
             }
             *outside_slot.lock().unwrap() = Some(outside);
-            announce(&format!("What's listening on port {port} in the sandbox opens in this computer's browser at http://localhost:{outside} (the sandbox keeps port {port} itself from the rest of the computer)."));
+            announce(
+                &format!("What's listening on port {port} in the sandbox opens in this computer's browser at http://localhost:{outside}; http://localhost:{port} works only inside the sandbox (commands here), not in the person's browser."),
+                Some((port, outside)),
+            );
             let ctl = Arc::new(Mutex::new(ctl));
             let accept = |listener: TcpListener| {
                 let (ctl, stop, name, sddl) = (ctl.clone(), stop.clone(), name.clone(), sddl.clone());
