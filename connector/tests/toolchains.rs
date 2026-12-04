@@ -293,15 +293,31 @@ fn diagnose_loopback_into_the_sandbox() {
     let base = tempfile::tempdir().unwrap();
     let folder = base.path().join("server");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("serve.js"), "const http = require('http');\nfor (const [host, port] of [['127.0.0.1', 3591], ['0.0.0.0', 3592]]) http.createServer((q, s) => s.end('inside-ok')).listen(port, host);\nconsole.log('listening');\n").unwrap();
+    std::fs::write(folder.join("serve.js"), "const http = require('http');\nprocess.on('uncaughtException', (e) => { console.log('server error: ' + e.stack); });\nfor (const [host, port] of [['127.0.0.1', 3591], ['0.0.0.0', 3592]]) http.createServer((q, s) => s.end('inside-ok')).on('error', (e) => console.log('listen ' + host + ':' + port + ' failed: ' + e.message)).listen(port, host, () => console.log('listening on ' + host + ':' + port));\nsetInterval(() => {}, 1000);\n").unwrap();
+    std::fs::write(folder.join("ask.js"), "require('http').get('http://127.0.0.1:3591', (r) => { let b = ''; r.on('data', (c) => b += c); r.on('end', () => console.log('answer: ' + b)); }).on('error', (e) => console.log('ask failed: ' + e.message));\n").unwrap();
     let mut f = Folder::new(&folder).unwrap();
     f.helper = athena_connect::setup::helper_for(PathBuf::from(exe));
     f.enable_commands();
     let started = f.handle("exec_start", &json!({ "command": "node serve.js" })).unwrap();
-    report("diagnose-loopback", "server started inside", "pass", started["output"].as_str().unwrap_or(""));
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    let inside = f.handle("exec", &json!({ "command": "(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3591 -TimeoutSec 5).Content", "timeoutMs": 30000 })).unwrap();
-    report("diagnose-loopback", "reached from inside", if inside["output"].as_str().unwrap_or("").contains("inside-ok") { "pass" } else { "fail" }, inside["output"].as_str().unwrap_or(""));
+    // Wait (up to 30 s) until both listeners say they're up, or the server stops.
+    let job = started["job"].as_str().unwrap_or("").to_string();
+    let mut said = started["output"].as_str().unwrap_or("").to_string();
+    let mut running = true;
+    for _ in 0..60 {
+        if said.matches("listening on").count() >= 2 || !running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let o = f.handle("exec_output", &json!({ "job": job })).unwrap();
+        said.push_str(o["output"].as_str().unwrap_or(""));
+        running = o["running"].as_bool().unwrap_or(false);
+    }
+    let up = said.matches("listening on").count() >= 2;
+    report("diagnose-loopback", "server listening inside", if up { "pass" } else { "fail" }, &format!("running: {running}; said: {said}"));
+    let netstat = std::process::Command::new("netstat").args(["-ano", "-p", "TCP"]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.contains(":3591") || l.contains(":3592")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    report("diagnose-loopback", "listeners seen from outside (netstat)", if netstat.contains("LISTENING") { "pass" } else { "fail" }, &netstat);
+    let inside = f.handle("exec", &json!({ "command": "node ask.js", "timeoutMs": 30000 })).unwrap();
+    report("diagnose-loopback", "reached from inside (node, same container)", if inside["output"].as_str().unwrap_or("").contains("inside-ok") { "pass" } else { "fail" }, inside["output"].as_str().unwrap_or(""));
     let get = |addr: &str| -> String {
         use std::io::{Read, Write};
         let sock: std::net::SocketAddr = addr.parse().unwrap();
@@ -333,7 +349,7 @@ fn diagnose_loopback_into_the_sandbox() {
     std::thread::sleep(std::time::Duration::from_secs(2));
     try_all("with the exemption");
     let _ = std::process::Command::new("CheckNetIsolation").args(["LoopbackExempt", "-d", &format!("-n={container}")]).output();
-    if let Some(job) = started["job"].as_str() {
-        let _ = f.handle("exec_kill", &json!({ "job": job }));
-    }
+    let o = f.handle("exec_output", &json!({ "job": job })).unwrap_or_default();
+    report("diagnose-loopback", "server's later output", "pass", o["output"].as_str().unwrap_or(""));
+    let _ = f.handle("exec_kill", &json!({ "job": job }));
 }
