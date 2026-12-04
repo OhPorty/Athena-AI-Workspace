@@ -9,7 +9,14 @@ export { AnthropicProvider, GeminiProvider, OllamaProvider, OpenAICompatProvider
 
 export type ProviderConfig =
   | { type: "ollama"; baseUrl?: string }
-  | { type: "openai-compat"; baseUrl: string; apiKey?: string; apiKeyEnv?: string }
+  | {
+      type: "openai-compat";
+      baseUrl: string;
+      apiKey?: string;
+      apiKeyEnv?: string;
+      /** Where the server takes the window a model loads with (Apollo: http://127.0.0.1:11436); Athena then sets it. */
+      loadUrl?: string;
+    }
   | { type: "anthropic"; apiKey?: string; apiKeyEnv?: string; baseUrl?: string }
   | { type: "gemini"; apiKey?: string; apiKeyEnv?: string; baseUrl?: string };
 
@@ -36,6 +43,7 @@ export function createProvider(name: string, cfg: ProviderConfig): Provider {
         id: name,
         baseUrl: cfg.baseUrl,
         apiKey: cfg.apiKey ?? (cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : undefined),
+        loadUrl: cfg.loadUrl,
       });
     case "anthropic":
       return new AnthropicProvider({ apiKey: key(cfg, name), baseUrl: cfg.baseUrl });

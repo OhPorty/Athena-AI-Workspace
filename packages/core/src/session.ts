@@ -185,9 +185,11 @@ async function chooseModel(config: AthenaConfig, wanted: string, given?: Provide
   const spec = `${providerName}:${model}`;
   const override = config.models?.[spec] ?? config.models?.[wanted] ?? {};
   const info: ModelInfo = (await provider.describe?.(model).catch(() => undefined)) ?? { id: model };
-  // Ollama reports a model's trained maximum, not what it runs with; Athena sets that itself (32k by default).
+  // Ollama reports a model's trained maximum, not what it runs with; Athena sets that itself (32k by default). So does
+  // a server that takes the window at load (Apollo): there the model's maximum is the limit, not a default.
+  const setsWindow = providerCfg.type === "ollama" || (providerCfg.type === "openai-compat" && !!providerCfg.loadUrl);
   const maxWindow = providerCfg.type === "openai-compat" && info.contextWindow ? info.contextWindow : Infinity;
-  const defaultWindow = override.contextWindow ?? config.contextWindow ?? (providerCfg.type === "ollama" ? undefined : info.contextWindow) ?? 32768;
+  const defaultWindow = override.contextWindow ?? config.contextWindow ?? (setsWindow ? undefined : info.contextWindow) ?? 32768;
   return { providerName, model, spec, provider, info, profile: buildProfile(providerName, info, override), override, defaultWindow: Math.min(defaultWindow, maxWindow), maxWindow };
 }
 

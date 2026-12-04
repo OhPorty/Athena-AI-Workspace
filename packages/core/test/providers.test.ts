@@ -66,6 +66,44 @@ describe("OpenAI-compatible", () => {
   });
 });
 
+describe("a server that takes the window at load (Apollo)", () => {
+  it("is asked for the session's window before the model is used, again only when it changes", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, body: JSON.parse(String(init.body)) });
+        if (url.endsWith("/window")) return new Response(JSON.stringify({ changed: true }), { status: 200 });
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
+      }),
+    );
+    const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1", loadUrl: "http://box:11436/" });
+    const say = async (contextWindow: number) => {
+      for await (const _ of p.chat({ model: "q4", messages: [{ role: "user", content: "hi" }], contextWindow }));
+    };
+    await say(65536);
+    await say(65536);
+    await say(32768);
+    expect(calls.map((c) => c.url)).toEqual([
+      "http://box:11436/window",
+      "http://box:11435/v1/chat/completions",
+      "http://box:11435/v1/chat/completions",
+      "http://box:11436/window",
+      "http://box:11435/v1/chat/completions",
+    ]);
+    expect(calls[0]!.body).toEqual({ model: "q4", ctx: 65536 });
+    expect(calls[3]!.body).toEqual({ model: "q4", ctx: 32768 });
+  });
+
+  it("says why when the window can't be set", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { message: "there's no model q4" } }), { status: 400 })));
+    const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1", loadUrl: "http://box:11436" });
+    await expect((async () => {
+      for await (const _ of p.chat({ model: "q4", messages: [{ role: "user", content: "hi" }], contextWindow: 65536 }));
+    })()).rejects.toThrow("there's no model q4");
+  });
+});
+
 describe("Ollama", () => {
   it("parses NDJSON with thinking and tool calls, and sets num_ctx", async () => {
     const nd = [

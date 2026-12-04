@@ -108,6 +108,7 @@ function validate(c: RawConfig) {
     if (!isObj(p) || !["ollama", "openai-compat", "anthropic", "gemini"].includes(p.type)) throw new Error(`Provider ${name} needs a type: ollama, openai-compat, anthropic or gemini.`);
     if (p.baseUrl !== undefined && !/^https?:\/\//.test(String(p.baseUrl))) throw new Error(`Provider ${name}: the address must start with http:// or https://.`);
     if (p.type === "openai-compat" && !p.baseUrl) throw new Error(`Provider ${name} needs its address (baseUrl).`);
+    if (p.loadUrl !== undefined && !/^https?:\/\//.test(String(p.loadUrl))) throw new Error(`Provider ${name}: loadUrl must start with http:// or https://.`);
   }
   for (const [name, s] of Object.entries((c.mcpServers ?? {}) as Record<string, any>)) {
     if (!isObj(s) || !(typeof s.command === "string" || typeof s.url === "string")) throw new Error(`MCP server ${name} needs a command or a url.`);

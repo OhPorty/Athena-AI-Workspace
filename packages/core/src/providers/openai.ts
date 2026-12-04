@@ -12,6 +12,11 @@ export interface OpenAICompatOptions {
   baseUrl: string;
   apiKey?: string;
   headers?: Record<string, string>;
+  /**
+   * Where the server takes the window a model loads with (Apollo's POST /window). llama-server sets a model's window
+   * when it loads it, so Athena asks for the session's window there before using the model.
+   */
+  loadUrl?: string;
 }
 
 interface Delta {
@@ -40,14 +45,38 @@ export class OpenAICompatProvider implements Provider {
    * so a server only ever gets a field it uses itself (null: it refused even that).
    */
   private thinkingField = new Map<string, "reasoning_content" | "reasoning" | null>();
+  /** Athena sets each model's window here (see OpenAICompatOptions.loadUrl). */
+  readonly loadUrl?: string;
+  /** The window each model was last set to, so it's asked for only when it changes. */
+  private windowSet = new Map<string, number>();
 
   constructor(opts: OpenAICompatOptions) {
     this.id = opts.id ?? "openai-compat";
+    this.loadUrl = opts.loadUrl?.replace(/\/$/, "");
     this.baseUrl = opts.baseUrl.replace(/\/$/, "");
     this.headers = { ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}), ...opts.headers };
   }
 
+  /** Have the server run `model` with a window of `tokens` from its next load (it reloads the model if needed). */
+  async setWindow(model: string, tokens: number, signal?: AbortSignal): Promise<void> {
+    if (!this.loadUrl || this.windowSet.get(model) === tokens) return;
+    const res = await fetch(`${this.loadUrl}/window`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, ctx: tokens }),
+      signal: signal ?? AbortSignal.timeout(120_000),
+    }).catch((e: Error) => {
+      throw new ProviderError(`${this.id}: couldn't set ${model}'s window at ${this.loadUrl} (${e.message})`);
+    });
+    if (!res.ok) {
+      const msg = ((await res.json().catch(() => undefined)) as { error?: { message?: string } } | undefined)?.error?.message ?? res.statusText;
+      throw new ProviderError(`${this.id}: couldn't set ${model}'s window to ${tokens} tokens: ${msg}`, res.status);
+    }
+    this.windowSet.set(model, tokens);
+  }
+
   async *chat(req: ChatRequest): AsyncIterable<StreamEvent> {
+    if (this.loadUrl && req.contextWindow) await this.setWindow(req.model, req.contextWindow, req.signal);
     const body = {
       model: req.model,
       stream: true,
@@ -148,7 +177,7 @@ export class OpenAICompatProvider implements Provider {
       max_model_len?: number;
       supported_parameters?: string[];
       architecture?: { input_modalities?: string[] };
-      meta?: { n_ctx?: number; n_params?: number };
+      meta?: { n_ctx?: number; n_ctx_train?: number; n_params?: number };
     }
     interface Props {
       default_generation_settings?: { n_ctx?: number };
@@ -163,6 +192,8 @@ export class OpenAICompatProvider implements Provider {
     const m = list.find((x) => x.id === model) ?? (list.length === 1 ? list[0] : undefined);
     info.parameterCount = m?.meta?.n_params;
     info.contextWindow = m?.meta?.n_ctx ?? m?.max_model_len ?? m?.context_length;
+    // Where Athena sets the window, the model's own maximum is what counts, not what it happens to be loaded with.
+    if (this.loadUrl) info.contextWindow = m?.context_length ?? m?.meta?.n_ctx_train ?? info.contextWindow;
     const modalities = m?.architecture?.input_modalities;
     if (modalities) info.supportsVision = modalities.includes("image");
     if (m?.supported_parameters?.includes("tools")) info.supportsTools = true;
@@ -172,7 +203,7 @@ export class OpenAICompatProvider implements Provider {
     const root = this.baseUrl.replace(/\/v1$/, "");
     const props = await get<Props>(`${root}/props`);
     if (props?.default_generation_settings || props?.chat_template_caps) {
-      info.contextWindow = props.default_generation_settings?.n_ctx || info.contextWindow;
+      if (!this.loadUrl) info.contextWindow = props.default_generation_settings?.n_ctx || info.contextWindow;
       if (props.modalities?.vision !== undefined) info.supportsVision = props.modalities.vision;
       // Only a yes counts: these servers also handle tools for templates that don't mention them.
       if (props.chat_template_caps?.supports_tool_calls || props.chat_template_caps?.supports_tools) info.supportsTools = true;
