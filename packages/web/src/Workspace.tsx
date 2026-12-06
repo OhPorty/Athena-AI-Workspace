@@ -10,6 +10,7 @@ import { fromHistory, reduce, type LiveState } from "./chat.ts";
 import { MemoryPage } from "./MemoryPage.tsx";
 import { Tasks } from "./Tasks.tsx";
 import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, MoreIcon, NotesIcon, ResearchIcon, SettingsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
+import { RefreshModels, RefreshModelsContext } from "./models.tsx";
 
 type Theme = "system" | "light" | "dark";
 
@@ -67,7 +68,8 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [theme, setTheme] = useState<Theme>(readTheme());
   const [moreOpen, setMoreOpen] = useState(false);
 
-  const loadModels = useCallback(() => void api.models().then(setModels).catch(() => undefined), []);
+  const fetchModels = useCallback(() => api.models().then((m) => (setModels(m), m.models.length)), []);
+  const loadModels = useCallback(() => void fetchModels().catch(() => undefined), [fetchModels]);
   const refresh = useCallback(() => api.sessions().then((r) => setSessions(r.sessions)).catch(() => undefined), []);
   useEffect(() => {
     void refresh();
@@ -105,6 +107,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const workspaces = useMemo(() => new Set(sessions.map((s) => s.workspace)).size, [sessions]);
 
   return (
+    <RefreshModelsContext.Provider value={fetchModels}>
     <div className="app">
       <nav className="rail" aria-label="Main">
         <span className="rail-logo" title="Athena">
@@ -306,6 +309,8 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
       {creating && (
         <NewSession
           recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)}
+          models={models.models ?? []}
+          defaultModel={models.defaultModel}
           onClose={() => setCreating(false)}
           onCreated={(s) => {
             setCreating(false);
@@ -315,6 +320,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
         />
       )}
     </div>
+    </RefreshModelsContext.Provider>
   );
 }
 
@@ -680,23 +686,13 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
   );
 }
 
-function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose: () => void; onCreated: (s: SessionDetail) => void }) {
+function NewSession({ recent, models, defaultModel, onClose, onCreated }: { recent: string[]; models: string[]; defaultModel?: string; onClose: () => void; onCreated: (s: SessionDetail) => void }) {
   const [workspace, setWorkspace] = useState(recent[0] ?? "");
-  const [models, setModels] = useState<string[]>([]);
-  const [model, setModel] = useState("");
+  const [chosen, setModel] = useState("");
+  const model = chosen || defaultModel || models[0] || "";
   const [mode, setMode] = useState<PermissionMode>("ask");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    api
-      .models()
-      .then((m) => {
-        setModels(m.models);
-        setModel(m.defaultModel ?? m.models[0] ?? "");
-      })
-      .catch(() => undefined);
-  }, []);
 
   const create = async () => {
     setBusy(true);
@@ -724,6 +720,7 @@ function NewSession({ recent, onClose, onCreated }: { recent: string[]; onClose:
             onChange={setModel}
             options={models.map((m) => ({ value: m, label: modelName(m), hint: m.split(":")[0] }))}
             trigger={<span className="field-value">{model ? modelName(model) : "Choose a model"}</span>}
+            footer={() => <RefreshModels />}
           />
         </div>
         <div className="field">

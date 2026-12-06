@@ -8,6 +8,7 @@ import { FolderField } from "./FolderField.tsx";
 import { ClockIcon, PlusIcon } from "./icons.tsx";
 import { Menu } from "./Menu.tsx";
 import { ago, base, hueFor, initials, modelName, until } from "./util.ts";
+import { RefreshModels } from "./models.tsx";
 
 const POWERS: { key: keyof TaskPowers; label: string; hint: string }[] = [
   { key: "edit", label: "Edit files", hint: "create and change files in the folder" },
@@ -300,6 +301,7 @@ function TaskForm({ task, recent, models, onClose, onSaved }: { task?: TaskView;
             onChange={setModel}
             options={[{ value: "", label: "Server default" }, ...models.map((m) => ({ value: m, label: modelName(m), hint: m.split(":")[0] }))]}
             trigger={<span className="field-value">{model ? modelName(model) : "Server default"}</span>}
+            footer={() => <RefreshModels />}
           />
         </div>
         <div className="field">

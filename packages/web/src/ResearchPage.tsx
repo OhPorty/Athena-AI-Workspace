@@ -7,6 +7,7 @@ import { api, type ResearchThread } from "./api.ts";
 import { ResearchIcon } from "./icons.tsx";
 import { Menu } from "./Menu.tsx";
 import { ago, modelName } from "./util.ts";
+import { RefreshModels } from "./models.tsx";
 
 const DEPTH: Record<string, { label: string; hint: string }> = {
   quick: { label: "Quick", hint: "3 searches, a few pages" },
@@ -115,6 +116,7 @@ function NewResearch({ models, defaultModel, onStarted }: { models: string[]; de
             onChange={setModel}
             options={models.map((m) => ({ value: m, label: modelName(m), hint: m.split(":")[0] }))}
             trigger={<span className="field-value">{model ? modelName(model) : "Choose a model"}</span>}
+            footer={() => <RefreshModels />}
           />
         </div>
       </div>

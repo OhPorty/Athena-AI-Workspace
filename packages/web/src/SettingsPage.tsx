@@ -7,6 +7,7 @@ import { api, ApiError, type PairedComputer } from "./api.ts";
 import { Menu } from "./Menu.tsx";
 import { MODES, MODE_LABEL } from "./Chat.tsx";
 import { ago, modelName } from "./util.ts";
+import { RefreshModels } from "./models.tsx";
 
 type Settings = any;
 type Section = "you" | "account" | "models" | "behaviour" | "accounts" | "extensions";
@@ -204,6 +205,7 @@ function ModelPick({ id, value, models, onChange, emptyLabel }: { id: string; va
       onChange={(v) => onChange(v || null)}
       options={[{ value: "", label: emptyLabel }, ...list.map((m) => ({ value: m, label: modelName(m), hint: m.split(":")[0] }))]}
       trigger={<span className="field-value">{value ? modelName(value) : emptyLabel}</span>}
+      footer={() => <RefreshModels />}
     />
   );
 }

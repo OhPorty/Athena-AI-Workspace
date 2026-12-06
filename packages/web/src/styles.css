@@ -681,3 +681,4 @@ ul.set-list { list-style: none; margin: 0; padding: 0; }
 .watch-note { max-width: 780px; margin: 0 auto; border: 1px dashed var(--line); border-radius: 16px; padding: 14px 16px; font-size: 14px; color: var(--muted); background: var(--sunken); }
 .watch-note strong { color: var(--fg); }
 .watch-note code { font-size: 0.9em; }
+.menu-note { align-self: center; font-size: 13px; }

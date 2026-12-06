@@ -8,6 +8,7 @@ import type { PendingQuestion } from "@athena/server";
 import type { Block } from "./chat.ts";
 import { describeTool, summarizeActivity } from "./describe.ts";
 import { AthenaMark, AttachIcon, ChevronIcon, CloseIcon, MemoryIcon, PageIcon, SendIcon, StopIcon } from "./icons.tsx";
+import { RefreshModels } from "./models.tsx";
 
 export const MODES: PermissionMode[] = ["ask", "auto-edit", "full-auto", "plan"];
 export const MODE_LABEL: Record<PermissionMode, string> = {
@@ -556,6 +557,7 @@ export function Composer({
                 onChange={(m) => onSettings({ model: m })}
                 options={modelList.map((m) => ({ value: m, label: shortModel(m), hint: m.split(":")[0] }))}
                 trigger={<span className="chip">{shortModel(settings.model)}</span>}
+                footer={() => <RefreshModels />}
               />
               <Menu
                 id="thinking-menu"
