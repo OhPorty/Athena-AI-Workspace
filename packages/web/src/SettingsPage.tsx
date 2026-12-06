@@ -643,7 +643,7 @@ function Behaviour({ s, embedModels, save, guarded }: { s: Settings; embedModels
         <Toggle label="Start at login" on={c.server?.startAtLogin !== false} onChange={(v) => save({ server: { startAtLogin: v } })} />
       </Row>
       <Row label="Checks from requests" hint="In conversations about code Athena can run, it first turns what you asked for into small test programs (one extra model call), then runs them to see what works. Applies to new conversations">
-        <Toggle label="Checks from requests" on={c.checks?.enabled !== false} onChange={(v) => save({ checks: { enabled: v } })} />
+        <Toggle label="Checks from requests" on={c.checks?.enabled === true} onChange={(v) => save({ checks: { enabled: v } })} />
       </Row>
       <Row label="Search engine" hint="A SearXNG-compatible address (SearXNG, degoog)">
         <form className="inline-form" onSubmit={(e) => (e.preventDefault(), save({ search: search ? { url: search } : null }))}>

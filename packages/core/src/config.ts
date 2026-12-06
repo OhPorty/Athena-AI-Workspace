@@ -16,6 +16,7 @@ export interface AthenaConfig {
   /** Running pages to see whether they work: switch it off, or name the Chromium to use. */
   browser?: { enabled?: boolean; path?: string };
   /** Checks made from what the person asks for (on unless switched off). */
+  /** Turn what the person asked for into test programs and run them (off unless enabled). */
   checks?: { enabled?: boolean };
   /** Per-model overrides keyed by "<provider>:<model>": tier, text tool calls, context window, temperature. */
   models?: Record<string, ModelOverride>;

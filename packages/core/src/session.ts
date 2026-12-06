@@ -323,7 +323,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
 
   // Where code can be locked in, what the person asks for becomes checks that are run on the project's files.
   const savedChecks = store.checks(session.id);
-  const book = localRunIn && config.checks?.enabled !== false ? new CheckBook(localRunIn, opts.cwd, savedChecks ? (JSON.parse(savedChecks) as BookState) : undefined, (s) => store.setChecks(session!.id, JSON.stringify(s))) : undefined;
+  const book = localRunIn && config.checks?.enabled === true ? new CheckBook(localRunIn, opts.cwd, savedChecks ? (JSON.parse(savedChecks) as BookState) : undefined, (s) => store.setChecks(session!.id, JSON.stringify(s))) : undefined;
 
   const agent = new Agent({
     provider: current.provider,
