@@ -154,6 +154,8 @@ describe("serving the web app", () => {
     expect(page.headers.get("content-security-policy")).toContain("default-src 'self'");
     expect(await (await fetch(`${server.url}/sessions/abc`)).text()).toContain("<title>Athena</title>");
     expect(await (await fetch(`${server.url}/assets/app.js`)).text()).toBe("console.log(1)");
+    // An earlier build's file is missing, not the app: a page opened before an update can tell and reload.
+    expect((await fetch(`${server.url}/assets/ResearchPage-old.js`)).status).toBe(404);
     const escape = await fetch(`${server.url}/%2e%2e/secret.txt`);
     expect(await escape.text()).not.toBe("nope");
   });

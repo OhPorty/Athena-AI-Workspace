@@ -480,7 +480,12 @@ async function serveStatic(root: string, pathname: string, res: http.ServerRespo
   }
   let st = await fs.stat(file).catch(() => undefined);
   if (!st?.isFile()) {
-    // Unknown paths are app routes: serve the app.
+    // A built file that isn't there (an earlier build's, asked for by a page opened before Athena was updated) is
+    // missing, so the page can tell and reload; any other unknown path is an app route: serve the app.
+    if (rel.startsWith("assets/")) {
+      res.writeHead(404, { "content-type": "text/plain", "cache-control": "no-store" }).end("Not found");
+      return;
+    }
     file = path.join(root, "index.html");
     st = await fs.stat(file).catch(() => undefined);
     if (!st) {

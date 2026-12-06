@@ -46,9 +46,38 @@ const pageFromPath = (): Page | undefined =>
             ? "settings"
             : undefined;
 // The notes editor is big; it loads when the Notes page opens.
-const NotesPage = lazy(() => import("./NotesPage.tsx"));
-const ResearchPage = lazy(() => import("./ResearchPage.tsx"));
-const SettingsPage = lazy(() => import("./SettingsPage.tsx"));
+const NotesPage = lazy(() => fresh(() => import("./NotesPage.tsx")));
+const ResearchPage = lazy(() => fresh(() => import("./ResearchPage.tsx")));
+const SettingsPage = lazy(() => fresh(() => import("./SettingsPage.tsx")));
+
+/**
+ * A page's code is named after its build. After Athena is updated, a tab opened before asks for names that are gone:
+ * reload once to get the new build (a second failure in a row is a real error, shown as one).
+ */
+function fresh<T>(load: () => Promise<T>): Promise<T> {
+  return load().then(
+    (m) => {
+      try {
+        sessionStorage.removeItem("athena-reloaded");
+      } catch {
+        /* storage blocked: nothing to clear */
+      }
+      return m;
+    },
+    (err) => {
+      let reloaded = false;
+      try {
+        reloaded = sessionStorage.getItem("athena-reloaded") === "1";
+        if (!reloaded) sessionStorage.setItem("athena-reloaded", "1");
+      } catch {
+        reloaded = true; // can't remember a reload, so don't risk a loop
+      }
+      if (reloaded) throw err;
+      location.reload();
+      return new Promise<T>(() => undefined); // the page is going away
+    },
+  );
+}
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [models, setModels] = useState<{ defaultModel?: string; models?: string[] }>({});
