@@ -560,6 +560,7 @@ code, pre { font-family: var(--mono); }
 .research-new h2 { margin: 0; text-align: center; font-size: 22px; }
 .research-new > p { margin: 0; text-align: center; font-size: 14px; }
 .research-new .btn.primary { justify-self: end; }
+.research-new .notes-back { justify-self: start; }
 .research-title { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-tabs { display: flex; gap: 6px; padding: 8px 16px 0; overflow-x: auto; }
 .run-tabs button { flex: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--line); background: var(--sunken); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; color: var(--fg); }

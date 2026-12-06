@@ -28,17 +28,20 @@ export default function ResearchPage({ models, defaultModel }: { models: string[
     const t = setInterval(refresh, 5000);
     return () => clearInterval(t);
   }, [refresh]);
+  // On a narrow screen the list and the other side take turns: the new-research form shows once it's asked for.
+  const [asking, setAsking] = useState(false);
   const open = (id: string | undefined) => {
     history.replaceState(null, "", id ? `/research/${id}` : "/research");
     setOpenId(id);
+    setAsking(false);
   };
 
   return (
-    <main className={`card chat notes-page ${openId ? "has-open" : ""}`}>
+    <main className={`card chat notes-page ${openId || asking ? "has-open" : ""}`}>
       <aside className="notes-list">
         <div className="card-head">
           <h2>Research</h2>
-          <button className="btn small primary" onClick={() => open(undefined)}>
+          <button className="btn small primary" onClick={() => (open(undefined), setAsking(true))}>
             + New
           </button>
         </div>
@@ -61,17 +64,18 @@ export default function ResearchPage({ models, defaultModel }: { models: string[
         {openId ? (
           <Thread key={openId} id={openId} onBack={() => open(undefined)} onChanged={refresh} onDeleted={() => (open(undefined), void refresh())} />
         ) : (
-          <NewResearch models={models} defaultModel={defaultModel} onStarted={(id) => (void refresh(), open(id))} />
+          <NewResearch models={models} defaultModel={defaultModel} onBack={() => setAsking(false)} onStarted={(id) => (void refresh(), open(id))} />
         )}
       </section>
     </main>
   );
 }
 
-function NewResearch({ models, defaultModel, onStarted }: { models: string[]; defaultModel?: string; onStarted: (id: string) => void }) {
+function NewResearch({ models, defaultModel, onBack, onStarted }: { models: string[]; defaultModel?: string; onBack: () => void; onStarted: (id: string) => void }) {
   const [question, setQuestion] = useState("");
   const [depth, setDepth] = useState("standard");
-  const [model, setModel] = useState(defaultModel ?? "");
+  const [chosen, setModel] = useState("");
+  const model = chosen || defaultModel || ""; // the default arrives after the page opens
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const start = async () => {
@@ -87,6 +91,9 @@ function NewResearch({ models, defaultModel, onStarted }: { models: string[]; de
   };
   return (
     <div className="research-new">
+      <button className="btn small notes-back" onClick={onBack}>
+        ← Research
+      </button>
       <span className="hero-mark tasks-hero">
         <ResearchIcon />
       </span>
