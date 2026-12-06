@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+  :root { --bg: #f6f7f8; --card: #ffffff; --fg: #1d2327; --muted: #5f6b73; --line: #dfe3e6; --accent: #13877a; --tag: #8a4baf; --slot: #b5651d; --code: #f0f2f4; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14181b; --card: #1c2226; --fg: #e3e8eb; --muted: #97a3ab; --line: #2c353b; --accent: #3cc2b2; --tag: #c99ae6; --slot: #e6a96b; --code: #161b1e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .meta { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .summary { margin: 14px 0 18px; }
+  .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  button { font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 999px; padding: 6px 16px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  #status { color: var(--muted); font-size: 13px; }
+  pre { margin: 0; background: var(--code); border: 1px solid var(--line); border-radius: 12px; padding: 16px; white-space: pre-wrap; word-break: break-word; font: 13.5px/1.6 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
+  .tag { color: var(--tag); font-weight: 600; }
+  .slot { color: var(--slot); font-weight: 600; }
+  .head { font-weight: 700; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{TITLE}}</h1>
+  <div class="meta"><span>For: {{TARGET}}</span><span>{{DATE}}</span><span id="size"></span></div>
+  <p class="summary">{{SUMMARY}}</p>
+  <div class="bar">
+    <button class="primary" id="copy" type="button">Copy prompt</button>
+    <button id="select" type="button">Select all</button>
+    <span id="status" role="status"></span>
+  </div>
+  <pre id="view"></pre>
+</main>
+<!-- The prompt, exactly as written: plain text, nothing in it needs escaping. -->
+<script type="text/plain" id="prompt">
+{{PROMPT}}
+</script>
+<script>
+  const text = document.getElementById("prompt").textContent.replace(/^\n/, "").replace(/\n$/, "").replace(/<\\\/script/gi, "<" + "/script");
+  const view = document.getElementById("view");
+  const status = document.getElementById("status");
+  // Tags (<steps>), placeholders ({{name}}) and Markdown headings stand out; everything else is shown as it is.
+  for (const line of text.split("\n")) {
+    if (/^\s*<\/?[\w-]+>\s*$/.test(line)) {
+      const s = document.createElement("span");
+      s.className = "tag";
+      s.textContent = line;
+      view.append(s);
+    } else if (/^#{1,6}\s/.test(line)) {
+      const s = document.createElement("span");
+      s.className = "head";
+      s.textContent = line;
+      view.append(s);
+    } else {
+      let last = 0;
+      for (const m of line.matchAll(/\{\{[^{}]+\}\}/g)) {
+        view.append(line.slice(last, m.index));
+        const s = document.createElement("span");
+        s.className = "slot";
+        s.textContent = m[0];
+        view.append(s);
+        last = m.index + m[0].length;
+      }
+      view.append(line.slice(last));
+    }
+    view.append("\n");
+  }
+  const words = text.split(/\s+/).filter(Boolean).length;
+  document.getElementById("size").textContent = `${words} words, about ${Math.round(text.length / 4)} tokens`;
+
+  const selectAll = () => {
+    const r = document.createRange();
+    r.selectNodeContents(view);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  };
+  const say = (msg) => {
+    status.textContent = msg;
+    setTimeout(() => (status.textContent = ""), 4000);
+  };
+  // The clipboard may be closed to a page shown inside another (Athena's side panel): then the old copy command,
+  // then selecting the text for Ctrl+C.
+  document.getElementById("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return say("Copied.");
+    } catch {}
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.cssText = "position:fixed;opacity:0";
+    document.body.append(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {}
+    area.remove();
+    if (ok) return say("Copied.");
+    selectAll();
+    say("Selected: press Ctrl+C (⌘C on a Mac) to copy.");
+  });
+  document.getElementById("select").addEventListener("click", selectAll);
+</script>
+</body>
+</html>

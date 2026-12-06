@@ -1,0 +1,6 @@
+{
+  "title": "Add a small feature across several files",
+  "prompt": "Add priorities to this todo app. Each todo gets a priority of \"low\", \"normal\" (the default) or \"high\". `add` takes an optional priority, an invalid priority throws an Error, and `list()` returns todos sorted high first, then normal, then low, keeping insertion order within the same priority. `format` should show high-priority todos with a leading \"! \". Keep the existing behavior working.",
+  "permission": "deny",
+  "check": "node --test hidden/*.test.js"
+}

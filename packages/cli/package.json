@@ -1,0 +1,28 @@
+{
+  "name": "@athena/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "athena": "./bin/athena.js"
+  },
+  "dependencies": {
+    "@athena/core": "*",
+    "@athena/server": "*",
+    "chalk": "^5.6.2",
+    "ink": "^6.8.0",
+    "marked": "^15.0.12",
+    "marked-terminal": "^7.3.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.3.0",
+    "ink-testing-library": "^4.0.0"
+  }
+}

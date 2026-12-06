@@ -1,0 +1,87 @@
+# Real work in the sandbox: a small project per toolchain (Rust, C through cc, Git, Python, Node, .NET, Go, CMake,
+# MSYS), built, tested and installed into inside the sandbox on Windows and Linux (tests/toolchains.rs).
+# It reports and doesn't block releases: what fails is what the sandbox still refuses ordinary work, found here
+# instead of in someone's session. On Windows, Windows' own audit log records every access refused during the suite
+# (which program, which file, registry key or object), so each failure comes with its cause.
+# Results: the run's summary page, and annotations (readable without owner access).
+name: toolchains
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  toolchains:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: python }
+          - { os: ubuntu-24.04, python: python3 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Log every refused access (files, registry, kernel objects), without a SACL per object: global object
+      # access auditing, failures only. These machines run as administrator and are thrown away after the run.
+      - name: record refused accesses (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          auditpol /set /subcategory:"File System" /failure:enable
+          auditpol /set /subcategory:"Registry" /failure:enable
+          auditpol /set /subcategory:"Kernel Object" /failure:enable
+          auditpol /resourceSACL /set /type:File /user:Everyone /failure /access:FA
+          auditpol /resourceSACL /set /type:Key /user:Everyone /failure /access:KA
+          wevtutil sl Security /ms:2147483648
+          wevtutil cl Security
+      # A second record of refusals (the audit log may not see a sandbox's): Process Monitor, Microsoft's tool, logs
+      # every file and registry access with its result; only the refused ones are kept afterwards.
+      - name: start Process Monitor (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -UseBasicParsing https://live.sysinternals.com/Procmon64.exe -OutFile "$env:RUNNER_TEMP\procmon.exe"
+          Start-Process "$env:RUNNER_TEMP\procmon.exe" -ArgumentList '/AcceptEula', '/Quiet', '/Minimized', '/BackingFile', "$env:RUNNER_TEMP\trace.pml"
+          Start-Sleep -Seconds 15
+      - name: a git identity, as on a real machine
+        shell: bash
+        run: git config --global user.name ci && git config --global user.email ci@example.com
+      - name: real work in the sandbox
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --test toolchains -- --ignored --nocapture 2>&1 | tee toolchains.txt
+      - name: collect refused accesses (Windows)
+        if: always() && runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\procmon.exe" /Terminate
+          Start-Sleep -Seconds 10
+          python -m pip install -q procmon-parser==0.4.0
+          python .github/scripts/procmon_denied.py "$env:RUNNER_TEMP\trace.pml" procmon.txt
+          $all = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656 } -ErrorAction SilentlyContinue)
+          "::notice title=Refusal records (windows)::audit log: $($all.Count) handle requests, $(@($all | Where-Object { $_.KeywordsDisplayNames -contains 'Audit Failure' }).Count) refused; Process Monitor: $((Get-Content procmon.txt -ErrorAction SilentlyContinue | Measure-Object).Count) distinct refused accesses, log $([math]::Round((Get-Item "$env:RUNNER_TEMP\trace.pml" -ErrorAction SilentlyContinue).Length / 1MB)) MB"
+          $rows = Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4656 } -ErrorAction SilentlyContinue |
+            Where-Object { $_.KeywordsDisplayNames -contains 'Audit Failure' } |
+            ForEach-Object {
+              $d = @{}
+              foreach ($n in ([xml]$_.ToXml()).Event.EventData.Data) { $d[$n.Name] = $n.'#text' }
+              [pscustomobject]@{ Process = (Split-Path -Leaf $d['ProcessName']); Kind = $d['ObjectType']; Object = $d['ObjectName'] }
+            }
+          $rows | Group-Object Process, Kind, Object | Sort-Object Count -Descending |
+            ForEach-Object { "{0}`t{1}`t{2}`t{3}" -f $_.Count, $_.Group[0].Process, $_.Group[0].Kind, $_.Group[0].Object } |
+            Set-Content -Path refused.txt -Encoding utf8
+          # Process Monitor's list first (it sees what the audit log may not), then the audit log's.
+          Get-Content procmon.txt, refused.txt -ErrorAction SilentlyContinue | Set-Content -Path refused-all.txt -Encoding utf8
+      - name: report
+        if: always()
+        shell: bash
+        run: ${{ matrix.python }} .github/scripts/toolchains_report.py toolchains.txt "${{ matrix.os }}" refused-all.txt
