@@ -130,6 +130,11 @@ export interface Provider {
   describe?(model: string): Promise<ModelInfo>;
   /** Embedding vectors for texts, when the engine serves embedding models. */
   embed?(model: string, texts: string[], signal?: AbortSignal): Promise<number[][]>;
+  /**
+   * Unload every model the engine holds in memory except `keep` (all of them without it); returns their names.
+   * For engines on the user's own computer that report what is loaded (Ollama, llama-server's router, so Apollo).
+   */
+  unloadOthers?(keep?: string): Promise<string[]>;
 }
 
 export class ProviderError extends Error {

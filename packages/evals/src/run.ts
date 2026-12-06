@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { createAgent, loadConfig, OllamaProvider, resolveModel, type PermissionRequest } from "@athena/core";
+import { createAgent, createProvider, loadConfig, resolveModel, type PermissionRequest } from "@athena/core";
 import { evalConfig } from "./config.ts";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -167,21 +167,22 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
 }
 
 /**
- * Test one local model at a time: unload everything else Ollama still holds
- * (it keeps models resident for minutes), so the model under test gets the
- * whole GPU. Pass undefined to unload everything when the run ends.
+ * Test one local model at a time: unload everything else the local engines still hold (Ollama keeps models
+ * resident for minutes, Apollo for its idle minutes), so the model under test gets the whole GPU. Pass undefined
+ * to unload everything when the run ends.
  */
 async function onlyThisModelLoaded(modelSpec: string | undefined) {
   const config = await loadConfig();
-  const ollamaCfg = config.providers.ollama;
-  if (ollamaCfg?.type !== "ollama") return;
   const keep = modelSpec ? resolveModel(modelSpec, config.providers) : undefined;
-  const ollama = new OllamaProvider({ baseUrl: ollamaCfg.baseUrl });
-  try {
-    const gone = await ollama.unloadOthers(keep?.providerName === "ollama" ? keep.model : undefined);
-    if (gone.length) console.log(`(unloaded ${gone.join(", ")})`);
-  } catch {
-    /* Ollama not running: nothing to unload */
+  for (const [name, cfg] of Object.entries(config.providers)) {
+    try {
+      const provider = createProvider(name, cfg); // throws for a hosted provider without its key: nothing to unload there
+      if (!provider.unloadOthers) continue;
+      const gone = await provider.unloadOthers(keep?.providerName === name ? keep.model : undefined);
+      if (gone.length) console.log(`(unloaded ${gone.join(", ")})`);
+    } catch {
+      /* engine not running, or not one that loads models here: nothing to unload */
+    }
   }
 }
 

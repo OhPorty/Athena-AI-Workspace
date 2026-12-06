@@ -1,7 +1,7 @@
 // OpenAI-compatible chat completions: llama.cpp (llama-server), Strata, LM
 // Studio, vLLM, OpenRouter, and anything else that speaks /v1/chat/completions.
 
-import { getJson, sseData, postStream } from "./http.ts";
+import { getJson, postJson, sseData, postStream } from "./http.ts";
 import type { ChatRequest, Message, ModelInfo, Provider, StopReason, StreamEvent, Usage } from "./types.ts";
 import { ProviderError } from "./types.ts";
 import { newCallId, oneSystemFirst, parseArgs } from "./types.ts";
@@ -207,6 +207,18 @@ export class OpenAICompatProvider implements Provider {
       contextWindow: m.meta?.n_ctx ?? m.context_length ?? m.meta?.n_ctx_train,
       parameterCount: m.meta?.n_params,
     }));
+  }
+
+  /**
+   * llama-server in router mode (Apollo's server) lists each model with its status and unloads one on
+   * POST /models/unload. Other servers report no status, so nothing is unloaded there.
+   */
+  async unloadOthers(keep?: string): Promise<string[]> {
+    const root = this.baseUrl.replace(/\/v1$/, "");
+    const res = await getJson<{ data?: { id: string; status?: { value?: string } }[] }>(`${root}/models`, this.headers, 5000);
+    const loaded = (Array.isArray(res.data) ? res.data : []).filter((m) => m.id !== keep && (m.status?.value === "loaded" || m.status?.value === "loading"));
+    for (const m of loaded) await postJson(`${root}/models/unload`, { model: m.id }, this.headers, 30_000);
+    return loaded.map((m) => m.id);
   }
 
   /**
