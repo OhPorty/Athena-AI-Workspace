@@ -128,7 +128,8 @@ describe("files a turn made", () => {
   it("offers Athena's file skills to larger models only", async () => {
     const { loadSkills } = await import("../src/extensions/skills.ts");
     const cwd = mkdtempSync(path.join(os.tmpdir(), "athena-sk-"));
-    expect((await loadSkills(cwd, cwd, { builtin: true })).map((s) => s.name)).toEqual(["docx", "pdf", "pptx", "xlsx"]);
+    expect((await loadSkills(cwd, cwd, { builtin: true })).map((s) => s.name)).toEqual(["docx", "pdf", "pptx", "prompt-builder", "xlsx"]);
+    expect((await loadSkills(cwd, cwd, { builtin: true, smallModel: true })).map((s) => s.name)).toEqual(["prompt-builder"]);
     expect(await loadSkills(cwd, cwd)).toEqual([]);
   });
 });
