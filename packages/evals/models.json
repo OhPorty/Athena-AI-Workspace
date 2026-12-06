@@ -1,0 +1,4 @@
+{
+  "small": "Apollo:XHToken/Spark-X2.6-1.7B-GGUF:Q8_0",
+  "mid": "Apollo:unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M"
+}

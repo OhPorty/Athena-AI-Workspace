@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import { fromHistory, mainArg, reduce, type LiveState } from "../src/chat.ts";
+
+const empty: LiveState = { blocks: [], busy: false, contextUsed: 0, plan: [] };
+
+describe("conversation blocks", () => {
+  it("builds blocks from saved history, pairing tool calls with results and hiding internal notes", () => {
+    const blocks = fromHistory([
+      { role: "system", content: "sys" },
+      { role: "user", content: "fix it" },
+      { role: "assistant", content: "Looking.", thinking: "hmm", toolCalls: [{ id: "c1", name: "read", args: { path: "a.py" } }] },
+      { role: "tool", toolCallId: "c1", toolName: "read", content: "1\tx = 1", isError: false },
+      { role: "user", content: "[Your last reply was empty. Continue the task.]" },
+      { role: "assistant", content: "Fixed." },
+    ]);
+    expect(blocks.map((b) => b.k)).toEqual(["user", "thinking", "assistant", "tool", "note", "assistant"]);
+    expect(blocks[4]).toMatchObject({ text: "Athena's reply came back empty, so it was asked to continue." });
+    expect(blocks[3]).toMatchObject({ k: "tool", name: "read", result: "1\tx = 1", running: false });
+  });
+
+  it("shows a reminder that came as a call's result as the same note", () => {
+    const blocks = fromHistory([
+      { role: "user", content: "go" },
+      { role: "assistant", content: "Done.", toolCalls: [{ id: "reminder-2", name: "reminder", args: {} }] },
+      { role: "tool", toolCallId: "reminder-2", toolName: "reminder", content: "[You changed a.js and nothing has run successfully since.]" },
+      { role: "assistant", content: "Ran it." },
+      { role: "user", content: "[Some files don't fit together yet:\n- pages/[id].js imports x from b.js.]" },
+    ]);
+    expect(blocks.map((b) => b.k)).toEqual(["user", "assistant", "note", "assistant", "note"]);
+    expect(blocks[2]).toMatchObject({ text: "Athena was reminded to run what it changed before finishing." });
+  });
+
+  it("streams text into one live block and closes it when a tool starts", () => {
+    let s = reduce(empty, { type: "turn_start" });
+    s = reduce(s, { type: "event", event: { type: "text", text: "Hel" } });
+    s = reduce(s, { type: "event", event: { type: "text", text: "lo" } });
+    expect(s.blocks).toMatchObject([{ k: "assistant", text: "Hello", live: true }]);
+    s = reduce(s, { type: "event", event: { type: "tool_start", call: { id: "t", name: "bash", args: { command: "ls" } } } });
+    s = reduce(s, { type: "event", event: { type: "tool_end", call: { id: "t", name: "bash", args: { command: "ls" } }, result: { content: "a\nb" }, ms: 5 } });
+    expect(s.blocks).toMatchObject([{ k: "assistant", live: false }, { k: "tool", running: false, result: "a\nb" }]);
+    s = reduce(s, { type: "event", event: { type: "round_end", stopReason: "end", usage: { inputTokens: 900, outputTokens: 100 } } });
+    expect(s.contextUsed).toBe(1000);
+  });
+
+  it("ends a stopped turn cleanly", () => {
+    let s = reduce(empty, { type: "turn_start" });
+    s = reduce(s, { type: "event", event: { type: "tool_start", call: { id: "t", name: "bash", args: { command: "sleep 9" } } } });
+    s = reduce(s, { type: "event", event: { type: "turn_end", reason: "aborted" } });
+    expect(s.busy).toBe(false);
+    expect(s.blocks).toMatchObject([{ k: "tool", running: false }, { k: "note", text: "Stopped." }]);
+  });
+
+  it("shows the useful argument of a call", () => {
+    expect(mainArg({ command: "npm  test" })).toBe("npm test");
+    expect(mainArg({ kind: "explore", description: "find x", prompt: "..." })).toBe("find x");
+  });
+
+  it("keeps one live plan card per turn and rebuilds it, and page cards, from history", () => {
+    let st = reduce(empty, { type: "user", text: "do it" });
+    st = reduce(st, { type: "event", event: { type: "plan", steps: [{ text: "Read", status: "pending" }, { text: "Fix", status: "pending" }] } });
+    st = reduce(st, { type: "event", event: { type: "tool_start", call: { id: "t", name: "read", args: { path: "a" } } } });
+    st = reduce(st, { type: "event", event: { type: "plan", steps: [{ text: "Read", status: "done" }, { text: "Fix", status: "in_progress" }] } });
+    const plans = st.blocks.filter((b) => b.k === "plan");
+    expect(plans).toHaveLength(1);
+    expect((plans[0] as { steps: { status: string }[] }).steps.map((s) => s.status)).toEqual(["done", "in_progress"]);
+
+    const history = fromHistory([
+      { role: "user", content: "review it" },
+      { role: "assistant", content: "", toolCalls: [{ id: "p", name: "propose_plan", args: { summary: "x", steps: ["Look", "Write"] } }] },
+      { role: "tool", toolCallId: "p", toolName: "propose_plan", content: "Approved." },
+      { role: "assistant", content: "", toolCalls: [{ id: "d", name: "todo", args: { steps: [{ text: "Look", status: "done" }, { text: "Write", status: "done" }] } }] },
+      { role: "tool", toolCallId: "d", toolName: "todo", content: "ok" },
+      { role: "assistant", content: "", toolCalls: [{ id: "g", name: "page", args: { title: "Review", kind: "review" } }] },
+      { role: "tool", toolCallId: "g", toolName: "page", content: 'Made the page pages/review.html ("Review"); the person sees it now.' },
+      { role: "assistant", content: "Done." },
+    ]);
+    const plan = history.filter((b) => b.k === "plan");
+    expect(plan).toHaveLength(1);
+    expect((plan[0] as { steps: { status: string }[] }).steps.every((s) => s.status === "done")).toBe(true);
+    expect(history.find((b) => b.k === "page")).toMatchObject({ path: "pages/review.html", title: "Review" });
+  });
+});
+
+describe("messages sent elsewhere", () => {
+  it("a message sent from the terminal shows on the website; one sent here isn't shown twice", () => {
+    let st = reduce(empty, { type: "turn_start", text: "from the terminal" });
+    expect(st.blocks.map((b) => (b.k === "user" ? b.text : b.k))).toEqual(["from the terminal"]);
+    st = reduce(st, { type: "event", event: { type: "turn_end", reason: "done" } });
+    st = reduce(st, { type: "user", text: "from here" });
+    st = reduce(st, { type: "turn_start", text: "from here" });
+    expect(st.blocks.filter((b) => b.k === "user")).toHaveLength(2);
+  });
+});

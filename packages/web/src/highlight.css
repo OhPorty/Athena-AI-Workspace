@@ -1,0 +1,8 @@
+/* Code colors in Athena's palette, for both themes. */
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-type { color: var(--teal); }
+.hljs-string, .hljs-attr, .hljs-template-tag { color: var(--gold); }
+.hljs-number, .hljs-literal { color: var(--danger); }
+.hljs-comment, .hljs-quote { color: var(--muted); font-style: italic; }
+.hljs-title, .hljs-section, .hljs-function .hljs-title { color: var(--fg); font-weight: 600; }
+.hljs-variable, .hljs-params { color: var(--fg); }
+.hljs-meta { color: var(--muted); }

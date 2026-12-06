@@ -1,0 +1,6 @@
+{
+  "title": "Recover from a failing test run",
+  "prompt": "Implement `slugify` in text_utils.py so that all tests in test_text_utils.py pass. Run the tests to check.",
+  "permission": "deny",
+  "check": "python3 -m unittest discover -s hidden -q"
+}

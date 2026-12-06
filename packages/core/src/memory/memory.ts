@@ -1,0 +1,598 @@
+// LCM: keeps the full conversation (losslessly, in the store) and builds the
+// small context the model actually sees.
+//
+// - Current turn: everything, until the prompt passes its share of the window.
+//   Then older tool results shrink to one-line stubs, enough of them at once to
+//   be worth it: until then the prompt only grows, and engines reuse their
+//   cache for it; a change near its start costs reading it all again.
+// - Finished turns: the request, the final answer and a one-line list of the
+//   tools used. Turns older than the last few become summaries, and old
+//   summaries fold into higher-level ones.
+// - Nothing is deleted. The recall tool brings any message or summary back.
+
+import type { Tier } from "../adapt/profile.ts";
+import type { ImagePart, Message, ToolCall } from "../providers/types.ts";
+import type { BlobStore } from "./blobs.ts";
+import type { TrialState } from "../tools/trials.ts";
+import type { MemoryStore, RoundRecord, StoredMessage, SummaryNode, TurnRecord } from "./store.ts";
+import { exactDetails, fallbackSummary, type Summarizer } from "./summarize.ts";
+
+export interface CompactionPolicy {
+  /** Share of the context window the prompt may use before results of the current turn are cleared. */
+  budgetShare: number;
+  /** Share of the window one tool result may take in context (longer ones are clipped, still recallable). */
+  maxResultShare: number;
+  /** Finished turns kept as request + answer before being summarized. */
+  keepTurns: number;
+  /** Fold the oldest summaries together when this many are showing. */
+  foldAt: number;
+}
+
+export const POLICIES: Record<Tier, CompactionPolicy> = {
+  small: { budgetShare: 0.6, maxResultShare: 0.12, keepTurns: 2, foldAt: 5 },
+  standard: { budgetShare: 0.6, maxResultShare: 0.15, keepTurns: 2, foldAt: 5 },
+  large: { budgetShare: 0.65, maxResultShare: 0.2, keepTurns: 3, foldAt: 6 },
+};
+
+/** However large the window, a prompt stays below this: the memory is there so that it needn't grow. */
+const MAX_BUDGET = 80_000;
+/** Clearing goes down to this part of the budget, so that it is worth reading the prompt again and isn't needed soon. */
+const CLEAR_TO = 0.55;
+/** The newest results always stay. */
+const KEEP_RESULTS = 2;
+/** Clearing what is smaller than this saves nothing: the line that stands for it is as long. */
+const WORTH_CLEARING = 80;
+
+const CHARS_PER_TOKEN = 3.5;
+const FILE_TOOLS = new Set(["read", "write", "edit"]);
+export const estimateTokens = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
+
+const MEMORY_NOTE =
+  "Older parts of this conversation are shortened to save space: summaries (ids like s3) and cleared tool output (ids like m12). Nothing is lost. When you need something that isn't shown, use the recall tool to search or to open an id, instead of guessing or asking the person to repeat it.";
+
+/** The call a mid-turn reminder comes as the result of (see remind). No tool has this name. */
+export const REMINDER = "reminder";
+
+export interface RecallSource {
+  recall(args: { query?: string; id?: string }): string;
+}
+
+export interface MemoryOptions {
+  systemPrompt: string;
+  policy: CompactionPolicy;
+  contextWindow: number;
+  store?: MemoryStore;
+  sessionId?: string;
+  /** Where attached images are kept. Without one, images stay inline (tests). */
+  blobs?: BlobStore;
+}
+
+/** Images from this many most recent turns are sent to the model; older ones become a short note. */
+const IMAGE_TURNS = 2;
+/** Roughly what an image takes in the window (engines differ). */
+const IMAGE_TOKENS = 800;
+
+/** How Athena's note on a finished turn begins (it goes with the turn's request). */
+const TURN_NOTE = "[Athena's note: to answer this, you used";
+
+/** A reply with Athena's notes on turns taken out: a model sometimes repeats one as if it were its answer. */
+export function withoutTurnNotes(text: string): string {
+  const notes = /\[(Athena's note: to answer this, you used|Tools used in this turn:)[^\]]*\]/g;
+  return notes.test(text) ? text.replace(notes, "").trim() : text;
+}
+
+export class ConversationMemory implements RecallSource {
+  private entries: StoredMessage[] = [];
+  private nodes: SummaryNode[] = [];
+  private turn = 0;
+  private systemPrompt: string;
+  /** Real tokens per estimated one (see calibrate). */
+  private scale = 1;
+  /** Left out of what the model sees: rounds it made again and again (see foldRound). */
+  private folded = new Set<number>();
+  private outline?: (paths: string[], maxChars: number) => string;
+  /**
+   * What the files of this turn offer, written when results were last cleared. It comes with the last cleared result
+   * and stays as it is until more are cleared, so the prompt up to there stays the same between rounds.
+   */
+  private filesNow?: { seq: number; text: string };
+  /** What the last context() came to: the messages, the tools sent with them, and whether it all fits the window. */
+  lastSize = { tokens: 0, toolTokens: 0, fits: true };
+
+  constructor(private opts: MemoryOptions) {
+    this.systemPrompt = opts.systemPrompt;
+    if (opts.store && opts.sessionId) {
+      const loaded = opts.store.load(opts.sessionId);
+      this.entries = loaded.messages;
+      this.nodes = loaded.nodes;
+      this.turn = this.entries.reduce((max, e) => Math.max(max, e.turn), 0);
+    }
+  }
+
+  get currentTurn(): number {
+    return this.turn;
+  }
+
+  get sessionId(): string | undefined {
+    return this.opts.sessionId;
+  }
+
+  /** The whole conversation, nothing shortened (for transcripts and tests). */
+  get messages(): Message[] {
+    return [{ role: "system", content: this.systemPrompt }, ...this.entries.map((e) => e.message)];
+  }
+
+  setSystemPrompt(prompt: string) {
+    this.systemPrompt = prompt;
+  }
+
+  /** A different model or window changes how much fits; compaction follows from here on. */
+  setLimits(policy: CompactionPolicy, contextWindow: number) {
+    this.opts.policy = policy;
+    this.opts.contextWindow = contextWindow;
+  }
+
+  /** Writes outlines of files as they are now (paths newest first, and how long it may get). */
+  setOutliner(outline: (paths: string[], maxChars: number) => string) {
+    this.outline = outline;
+  }
+
+  beginTurn(userText: string, images?: ImagePart[]) {
+    this.turn++;
+    if (this.turn === 1 && this.opts.store && this.opts.sessionId) this.opts.store.setTitleIfMissing(this.opts.sessionId, (userText || "Image").slice(0, 80));
+    const stored = images?.length ? images.map((im) => this.keep(im)) : undefined;
+    this.add({ role: "user", content: userText, ...(stored ? { images: stored } : {}) });
+  }
+
+  /** Save an image's bytes in the blob store and keep just the reference. */
+  private keep(im: ImagePart): ImagePart {
+    if (!this.opts.blobs || !im.data) return im;
+    const ref = this.opts.blobs.put(Buffer.from(im.data, "base64"), im.mediaType);
+    return { mediaType: im.mediaType, ref, ...(im.name ? { name: im.name } : {}) };
+  }
+
+  /** Images of recent turns get their bytes; older ones turn into a note (they stay recallable). */
+  private withImages(e: StoredMessage): Message {
+    const m = e.message;
+    if ((m.role !== "user" && m.role !== "tool") || !m.images?.length) return m;
+    if (e.turn > this.turn - IMAGE_TURNS) {
+      const images = m.images.map((im) => (im.data ? im : { ...im, data: im.ref ? this.opts.blobs?.base64(im.ref) : undefined })).filter((im) => im.data);
+      return { ...m, images };
+    }
+    const names = m.images.map((im) => im.name ?? "image").join(", ");
+    return { ...m, images: undefined, content: `${m.content}\n\n[${m.images.length === 1 ? "An image was" : `${m.images.length} images were`} attached here (${names}); not shown again to save space.]` };
+  }
+
+  add(given: Message) {
+    const lean = given.role === "tool" ? { ...given, content: this.withoutRepeatedLines(given.content) } : given;
+    const message = lean.role === "tool" && lean.images?.some((i) => i.data) ? { ...lean, images: lean.images.map((i) => this.keep(i)) } : lean;
+    const entry: StoredMessage = { seq: (this.entries.at(-1)?.seq ?? 0) + 1, turn: this.turn, message, compacted: false };
+    this.entries.push(entry);
+    if (this.opts.store && this.opts.sessionId) this.opts.store.addMessage(this.opts.sessionId, entry);
+  }
+
+  /**
+   * A tool result with each long line that an earlier result of this turn already had (a build printing the same
+   * list of 15,000 characters every time) replaced by where to find it: the same text over and over only fills the
+   * context, and seeing it once says what it has to say.
+   */
+  private withoutRepeatedLines(text: string): string {
+    const LONG = 1000;
+    const lines = text.split("\n");
+    if (!lines.some((l) => l.length >= LONG)) return text;
+    const earlier = new Map<string, number>();
+    for (const e of this.entries) {
+      if (e.turn !== this.turn || e.message.role !== "tool") continue;
+      for (const l of e.message.content.split("\n")) if (l.length >= LONG && !earlier.has(l)) earlier.set(l, e.seq);
+    }
+    return lines.map((l) => (l.length >= LONG && earlier.has(l) ? `[The same ${l.length}-character line as in an earlier result of this turn (recall id m${earlier.get(l)}).]` : l)).join("\n");
+  }
+
+  /**
+   * Say something to the model in the middle of its turn. Normally a message like the person's. But for a model that
+   * gets its thinking back, such a message looks like a new request, and its template drops all thinking before it:
+   * there it comes as the result of a call on the model's own last message, which is plain tool use to any template.
+   */
+  remind(text: string, asResult: boolean, images?: ImagePart[]) {
+    const last = this.entries.at(-1);
+    const m = last?.message;
+    const thought = this.entries.some((e) => e.turn === this.turn && e.message.role === "assistant" && e.message.thinking);
+    if (!asResult || !thought || !last || m?.role !== "assistant" || m.toolCalls?.length) return this.add({ role: "user", content: text, ...(images ? { images: images.map((i) => this.keep(i)) } : {}) });
+    const call: ToolCall = { id: `${REMINDER}-${last.seq}`, name: REMINDER, args: {} };
+    last.message = { ...m, toolCalls: [call] };
+    if (this.opts.store && this.opts.sessionId) this.opts.store.setToolCalls(this.opts.sessionId, last.seq, [call]);
+    this.add({ role: "tool", toolCallId: call.id, toolName: REMINDER, content: text, ...(images ? { images } : {}) });
+  }
+
+  /**
+   * The last rounds were the same (calls and results): the model sees only the last of them, with a note on its
+   * result. (The record keeps all.)
+   */
+  foldRound(times: number, note: string) {
+    const turn = this.entries.filter((e) => e.turn === this.turn && !this.folded.has(e.seq));
+    const starts = turn.flatMap((e, i) => (e.message.role === "assistant" && e.message.toolCalls?.length ? [i] : []));
+    const last = starts.at(-1);
+    if (last === undefined) return;
+    const from = starts.at(-Math.min(times, starts.length))!;
+    const same = (i: number) => JSON.stringify((turn[i]!.message as { toolCalls?: ToolCall[] }).toolCalls?.map((c) => [c.name, c.args]));
+    for (let k = 0; k < starts.length - 1; k++) {
+      const i = starts[k]!;
+      if (i < from || same(i) !== same(last)) continue;
+      for (let j = i; j < starts[k + 1]!; j++) this.folded.add(turn[j]!.seq);
+    }
+    const e = turn.at(-1)!;
+    if (e.message.role !== "tool") return;
+    const text = e.message.content.replace(/\n\n\[This exact call has been made [\s\S]*$/, "");
+    e.message = { ...e.message, content: `${text}\n\n${note}` };
+  }
+
+  /** This turn's thoughts that end like this aren't given back to the model any more. (The record keeps them.) */
+  dropThoughts(ending: string) {
+    for (const e of this.entries) {
+      const m = e.message;
+      if (e.turn === this.turn && m.role === "assistant" && m.thinking?.endsWith(ending)) e.message = { ...m, thinking: undefined };
+    }
+  }
+
+  /** Before a turn: summarize finished turns beyond the ones kept, then fold old summaries. */
+  async summarizeOld(summarizer?: Summarizer): Promise<void> {
+    // Runs before the next turn begins, so every turn up to the current number is finished.
+    const finished = [...new Set(this.entries.filter((e) => e.turn <= this.turn && e.coveredBy === undefined).map((e) => e.turn))].sort((a, b) => a - b);
+    const toSummarize = finished.slice(0, Math.max(0, finished.length - this.opts.policy.keepTurns));
+    if (toSummarize.length) {
+      const covered = this.entries.filter((e) => toSummarize.includes(e.turn) && e.coveredBy === undefined);
+      const transcript = toSummarize.map((t) => this.turnTranscript(t)).join("\n\n");
+      const summary = (await this.safeSummary(summarizer, transcript)) + exactDetails(covered.map((e) => textOf(e.message)));
+      this.addNode({ summary, level: 1, coversSeqs: covered.map((e) => e.seq), coversNodes: [] });
+    }
+    const top = this.nodes.filter((n) => n.coveredBy === undefined);
+    if (top.length >= this.opts.policy.foldAt) {
+      const fold = top.slice(0, Math.max(2, Math.floor(top.length / 2)));
+      const transcript = fold.map((n) => `[Summary s${n.id}]: ${n.summary}`).join("\n");
+      const summary = (await this.safeSummary(summarizer, transcript)) + exactDetails(fold.map((n) => n.summary));
+      this.addNode({ summary, level: Math.max(...fold.map((n) => n.level)) + 1, coversSeqs: [], coversNodes: fold.map((n) => n.id) });
+    }
+  }
+
+  /**
+   * What the model is sent this round. Compacts (persistently) when needed. `toolTokens` is what the tools'
+   * descriptions take: they share the window with the messages.
+   */
+  context(toolTokens = 0): Message[] {
+    let out = this.assemble();
+    const window = this.opts.contextWindow;
+    const size = (msgs: Message[]) => Math.round(tokensOf(msgs) * this.scale);
+    // Messages keep to their share; and everything together leaves the reply room.
+    const room = window - replyRoom(window) - toolTokens;
+    const budget = Math.min(window * this.opts.policy.budgetShare, MAX_BUDGET, room);
+    if (size(out) > budget && this.clearResults((size(out) - budget * CLEAR_TO) / this.scale)) out = this.assemble();
+    // Past what fits, engines cut the start of the prompt (or refuse it), so give things up here first, in order:
+    // long results, then old thinking, then long answers of earlier turns. All of it stays recallable.
+    const maxChars = this.maxResultChars();
+    const steps: AssembleLimits[] = [
+      { resultChars: Math.floor(maxChars / 2) },
+      { resultChars: Math.floor(maxChars / 4), dropThinking: true },
+      { resultChars: 1500, dropThinking: true, answerChars: 1500 },
+      { resultChars: 600, dropThinking: true, answerChars: 500 },
+    ];
+    for (const step of steps) {
+      if (size(out) <= room) break;
+      out = this.assemble({ ...step, resultChars: Math.min(maxChars, Math.max(600, step.resultChars ?? maxChars)) });
+    }
+    const tokens = size(out);
+    this.lastSize = { tokens, toolTokens, fits: tokens + toolTokens <= window };
+    return out;
+  }
+
+  /**
+   * A stand-in for cleared text that has been copied, alone on a line, into text a tool would write: the id of the
+   * message that has the real text. (Text that merely mentions one, inside a line, is nobody's mistake.)
+   */
+  copiedStandIn(value: unknown): string | undefined {
+    if (typeof value === "string") {
+      for (const p of STAND_INS) {
+        const seq = value.match(p)?.[1];
+        if (seq && this.entries.some((e) => e.seq === Number(seq))) return `m${seq}`;
+      }
+      return undefined;
+    }
+    if (value && typeof value === "object") {
+      for (const v of Object.values(value)) {
+        const id = this.copiedStandIn(v);
+        if (id) return id;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * What the engine really counted for the prompt last sent. Its count is right and the estimate is low for code, so
+   * estimates are scaled to it from here on (only up: some engines leave out what they had in their cache).
+   */
+  calibrate(inputTokens: number | undefined) {
+    const { tokens, toolTokens } = this.lastSize;
+    if (!inputTokens || tokens < 1000) return;
+    const measured = (inputTokens - toolTokens) / (tokens / this.scale);
+    if (Number.isFinite(measured)) this.scale = Math.min(1.6, Math.max(1, this.scale * 0.5 + measured * 0.5));
+  }
+
+  /** Record how turns go (for finding out later what happened; never shown to the model). */
+  startTurnRecord(t: Omit<TurnRecord, "turn">) {
+    this.record((s, id) => s.startTurn(id, { ...t, turn: this.turn }));
+  }
+
+  endTurnRecord(reason: string, error?: string) {
+    this.record((s, id) => s.endTurn(id, this.turn, reason, error));
+  }
+
+  addRoundRecord(r: Omit<RoundRecord, "turn">) {
+    this.record((s, id) => s.addRound(id, { ...r, turn: this.turn }));
+  }
+
+  get trials(): TrialState | undefined {
+    const saved = this.opts.store && this.opts.sessionId ? this.opts.store.trials(this.opts.sessionId) : undefined;
+    return saved ? (JSON.parse(saved) as TrialState) : undefined;
+  }
+
+  saveTrials(s: TrialState | undefined) {
+    this.record((store, id) => store.setTrials(id, s ? JSON.stringify(s) : null));
+  }
+
+  private record(write: (store: MemoryStore, sessionId: string) => void) {
+    if (!this.opts.store || !this.opts.sessionId) return;
+    try {
+      write(this.opts.store, this.opts.sessionId);
+    } catch {
+      /* a record is never worth failing a turn over (the conversation may just have been deleted) */
+    }
+  }
+
+  recall({ query, id }: { query?: string; id?: string }): string {
+    if (id) return this.open(id.trim());
+    if (!query?.trim()) return "Give a query to search this conversation, or an id (like m12 or s3) to open.";
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits: string[] = [];
+    for (const n of this.nodes) {
+      if (terms.every((t) => n.summary.toLowerCase().includes(t))) hits.push(`s${n.id} (summary): ${snippet(n.summary, terms[0]!)}`);
+    }
+    for (const e of [...this.entries].reverse()) {
+      const text = textOf(e.message);
+      if (terms.every((t) => text.toLowerCase().includes(t))) hits.push(`m${e.seq} (${describe(e.message)}, turn ${e.turn}): ${snippet(text, terms[0]!)}`);
+      if (hits.length >= 10) break;
+    }
+    return hits.length ? `Matches (open one with its id):\n${hits.join("\n")}` : `Nothing in this conversation matches "${query}".`;
+  }
+
+  // ---- internals ----
+
+  private async safeSummary(summarizer: Summarizer | undefined, transcript: string): Promise<string> {
+    if (summarizer) {
+      try {
+        const s = await summarizer(transcript.slice(-60_000));
+        if (s) return s;
+      } catch {
+        /* fall back to a code summary below */
+      }
+    }
+    return fallbackSummary(transcript);
+  }
+
+  private addNode(node: Omit<SummaryNode, "id">) {
+    const id = this.opts.store && this.opts.sessionId ? this.opts.store.addNode(this.opts.sessionId, node) : (this.nodes.at(-1)?.id ?? 0) + 1;
+    this.nodes.push({ ...node, id });
+    for (const e of this.entries) if (node.coversSeqs.includes(e.seq)) e.coveredBy = id;
+    for (const n of this.nodes) if (node.coversNodes.includes(n.id)) n.coveredBy = id;
+  }
+
+  private turnTranscript(turn: number): string {
+    const es = this.entries.filter((e) => e.turn === turn);
+    const ask = es.find((e) => e.message.role === "user");
+    const answer = [...es].reverse().find((e) => e.message.role === "assistant" && e.message.content.trim());
+    const tools = toolsUsed(es);
+    return [
+      `Person: ${ask ? textOf(ask.message) : ""}`,
+      tools ? `(Athena used: ${tools})` : "",
+      `Athena: ${answer ? answer.message.content : "(no answer)"}`,
+    ].filter(Boolean).join("\n");
+  }
+
+  /** Clear older tool results of the current turn, oldest first, until about `tokens` are saved. False when none could be. */
+  private clearResults(tokens: number): boolean {
+    const results = this.entries.filter((e) => e.turn === this.turn && e.message.role === "tool" && e.message.toolName !== REMINDER);
+    const calls = new Map<string, { call: ToolCall; thinking: number }>();
+    for (const e of this.entries) {
+      if (e.turn !== this.turn || e.message.role !== "assistant") continue;
+      for (const call of e.message.toolCalls ?? []) calls.set(call.id, { call, thinking: estimateTokens(e.message.thinking ?? "") });
+    }
+    const maxChars = this.maxResultChars();
+    const victims: StoredMessage[] = [];
+    let saved = 0;
+    for (const e of results.slice(0, -KEEP_RESULTS)) {
+      if (saved >= tokens) break;
+      if (e.compacted || e.message.role !== "tool") continue;
+      const made = calls.get(e.message.toolCallId);
+      const args = made ? Object.values(made.call.args).filter(isLong).reduce((n: number, v) => n + estimateTokens(String(v)), 0) : 0;
+      // (A shown result is clipped to its share; its call's thinking goes with it.)
+      const worth = (e.message.images?.length ?? 0) * IMAGE_TOKENS + Math.min(estimateTokens(e.message.content), Math.ceil(maxChars / CHARS_PER_TOKEN)) + args + (made?.thinking ?? 0) - estimateTokens(stub(e));
+      if (worth < WORTH_CLEARING) continue;
+      victims.push(e);
+      saved += worth;
+    }
+    if (!victims.length) return false;
+    for (const v of victims) v.compacted = true;
+    const text = this.outline?.(this.filesTouched(), Math.min(6000, Math.floor(this.opts.contextWindow * 0.06 * CHARS_PER_TOKEN)));
+    this.filesNow = text ? { seq: victims.at(-1)!.seq, text } : undefined;
+    if (this.opts.store && this.opts.sessionId) this.opts.store.markCompacted(this.opts.sessionId, victims.map((v) => v.seq));
+    return true;
+  }
+
+  /** Files read or changed in this turn, newest first. */
+  private filesTouched(): string[] {
+    const calls = this.entries.filter((e) => e.turn === this.turn).flatMap((e) => (e.message.role === "assistant" ? (e.message.toolCalls ?? []) : []));
+    const paths = calls.filter((c) => FILE_TOOLS.has(c.name) && typeof c.args.path === "string").map((c) => String(c.args.path));
+    return [...new Set(paths.reverse())];
+  }
+
+  private maxResultChars(): number {
+    return Math.floor(this.opts.contextWindow * this.opts.policy.maxResultShare * CHARS_PER_TOKEN);
+  }
+
+  private assemble(limits: AssembleLimits = {}): Message[] {
+    const top = this.nodes.filter((n) => n.coveredBy === undefined);
+    const shortened = top.length > 0 || this.entries.some((e) => e.compacted || (e.turn < this.turn && e.message.role === "tool"));
+    const out: Message[] = [{ role: "system", content: shortened ? `${this.systemPrompt}\n\n${MEMORY_NOTE}` : this.systemPrompt }];
+    for (const n of top) out.push({ role: "system", content: `[Summary s${n.id} of earlier conversation]\n${n.summary}` });
+
+    // Finished turns: request, final answer, tools used.
+    const finishedTurns = [...new Set(this.entries.filter((e) => e.turn < this.turn && e.coveredBy === undefined).map((e) => e.turn))];
+    for (const t of finishedTurns) {
+      const es = this.entries.filter((e) => e.turn === t && e.coveredBy === undefined);
+      const ask = es.find((e) => e.message.role === "user");
+      const answer = [...es].reverse().find((e) => e.message.role === "assistant" && e.message.content.trim());
+      const tools = toolsUsed(es);
+      const first = es[0]!.seq;
+      const last = es.at(-1)!.seq;
+      // Athena's note on the turn goes with the request, never in the model's own words: a model copies what it
+      // appears to have said, and answered with only this note.
+      const note = tools ? `\n\n${TURN_NOTE} ${tools}. Details: recall ids m${first}-m${last}.]` : "";
+      if (ask) {
+        const m = this.withImages(ask);
+        out.push(note ? { ...m, content: m.content + note } : m);
+      }
+      const said = answer?.message.content ?? "(no answer)";
+      out.push({ role: "assistant", content: (answer && limits.answerChars ? clip(said, limits.answerChars, answer.seq) : said) + (ask ? "" : note) });
+    }
+
+    // Current turn, with stubs for compacted tool output.
+    const current = this.entries.filter((e) => e.turn === this.turn && !this.folded.has(e.seq));
+    const compactedCalls = new Set(current.filter((e) => e.compacted && e.message.role === "tool").map((e) => (e.message as { toolCallId: string }).toolCallId));
+    /** Calls whose long arguments are left out: where the whole call is. */
+    const callAt = new Map<string, number>();
+    for (const e of current) {
+      if (e.message.role !== "assistant") continue;
+      for (const c of e.message.toolCalls ?? []) if (compactedCalls.has(c.id) && Object.values(c.args).some(isLong)) callAt.set(c.id, e.seq);
+    }
+    const maxChars = limits.resultChars ?? this.maxResultChars();
+    for (const e of current) {
+      const m = e.message;
+      if (m.role === "tool") {
+        const files = e.compacted && this.filesNow?.seq === e.seq ? `\nThe files of this turn as they are on disk now (read one to see all of it):\n${this.filesNow.text}` : "";
+        const content = e.compacted ? stub(e, callAt.get(m.toolCallId)) + files : clip(m.content, maxChars, e.seq);
+        const { images, ...rest } = this.withImages(e) as typeof m;
+        out.push({ ...rest, content, ...(images?.length && !e.compacted ? { images } : {}) });
+      } else if (m.role === "assistant" && m.toolCalls?.some((c) => compactedCalls.has(c.id))) {
+        // The thinking behind calls whose results are gone goes with them.
+        out.push({ role: "assistant", content: m.content, toolCalls: m.toolCalls.map((c) => (compactedCalls.has(c.id) ? shrinkArgs(c) : c)) });
+      } else if (m.role === "assistant" && m.thinking && limits.dropThinking) {
+        const { thinking: _t, ...rest } = m;
+        out.push(rest);
+      } else out.push(this.withImages(e));
+    }
+    return out;
+  }
+
+  private open(id: string): string {
+    const m = id.match(/^([ms])(\d+)$/i);
+    if (!m) return `"${id}" is not an id. Ids look like m12 (a message) or s3 (a summary).`;
+    const n = Number(m[2]);
+    if (m[1]!.toLowerCase() === "m") {
+      const e = this.entries.find((x) => x.seq === n);
+      if (!e) return `There is no message m${n} in this conversation.`;
+      const calls = e.message.role === "assistant" && e.message.toolCalls?.length ? `\nTool calls: ${JSON.stringify(e.message.toolCalls.map((c) => ({ name: c.name, args: c.args })))}` : "";
+      return `m${n} (${describe(e.message)}, turn ${e.turn}):\n${clip(textOf(e.message, false), 20_000, n)}${calls}`;
+    }
+    const node = this.nodes.find((x) => x.id === n);
+    if (!node) return `There is no summary s${n} in this conversation.`;
+    const parts = [`s${n}: ${node.summary}`];
+    if (node.coversNodes.length) parts.push(`It combines summaries ${node.coversNodes.map((x) => `s${x}`).join(", ")}; open those for more.`);
+    if (node.coversSeqs.length) {
+      parts.push("Covers these messages (open any id for the full text):");
+      for (const seq of node.coversSeqs) {
+        const e = this.entries.find((x) => x.seq === seq);
+        if (e) parts.push(`m${seq} (${describe(e.message)}): ${clip(textOf(e.message), 300, seq)}`);
+      }
+    }
+    return parts.join("\n");
+  }
+}
+
+function textOf(m: Message, withCalls = true): string {
+  if (m.role === "assistant" && withCalls && m.toolCalls?.length) {
+    return `${m.content}\n${m.toolCalls.map((c) => `${c.name} ${JSON.stringify(c.args)}`).join("\n")}`.trim();
+  }
+  return m.content;
+}
+
+function describe(m: Message): string {
+  if (m.role === "tool") return `${m.toolName} result${m.isError ? ", error" : ""}`;
+  if (m.role === "assistant") return m.toolCalls?.length ? `Athena, calling ${m.toolCalls.map((c) => c.name).join(", ")}` : "Athena";
+  return m.role === "user" ? "person" : m.role;
+}
+
+function toolsUsed(es: StoredMessage[]): string {
+  const calls = es.flatMap((e) => (e.message.role === "assistant" ? (e.message.toolCalls ?? []) : [])).filter((c) => c.name !== REMINDER);
+  if (!calls.length) return "";
+  const labels = calls.map((c) => {
+    const main = c.args.path ?? c.args.command ?? c.args.pattern ?? c.args.query ?? c.args.id;
+    const s = typeof main === "string" ? main.replace(/\s+/g, " ") : "";
+    return s ? `${c.name} ${s.length > 50 ? s.slice(0, 47) + "…" : s}` : c.name;
+  });
+  const unique = [...new Set(labels)];
+  return unique.length > 12 ? `${unique.slice(0, 12).join(", ")} and ${unique.length - 12} more` : unique.join(", ");
+}
+
+function stub(e: StoredMessage, callSeq?: number): string {
+  const m = e.message as { toolName: string; content: string; isError?: boolean };
+  const lines = m.content.split("\n").length;
+  return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it${callSeq ? `, m${callSeq} the whole call` : ""}, or run the call again.]`;
+}
+
+/** The stand-ins above, as they'd look copied onto a line of their own. */
+const STAND_INS = [
+  /^\s*\[\d+ characters, cleared to save space; recall m(\d+) shows them\]\s*$/m,
+  /^\s*\[\w+ output cleared to save space \([^)]*\)\. recall id m(\d+) shows it[^\]]*\]\s*$/m,
+  /^\s*\[\.\.\. \d+ characters cut here to save space; recall id m(\d+) shows all of it \.\.\.\]\s*$/m,
+];
+
+const isLong = (v: unknown) => typeof v === "string" && v.length > 300;
+
+/**
+ * A cleared call keeps its short arguments. Long ones are left out altogether: a note in their place looks like the
+ * argument itself, and models have sent it back as a file's content.
+ */
+function shrinkArgs(c: ToolCall): ToolCall {
+  return { ...c, args: Object.fromEntries(Object.entries(c.args).filter(([, v]) => !isLong(v))) };
+}
+
+function clip(text: string, maxChars: number, seq: number): string {
+  if (text.length <= maxChars) return text;
+  const half = Math.floor(maxChars / 2);
+  return `${text.slice(0, half)}\n[... ${text.length - maxChars} characters cut here to save space; recall id m${seq} shows all of it ...]\n${text.slice(-half)}`;
+}
+
+function snippet(text: string, term: string): string {
+  const i = text.toLowerCase().indexOf(term);
+  const start = Math.max(0, i - 80);
+  const s = text.slice(start, start + 220).replace(/\s+/g, " ");
+  return (start > 0 ? "…" : "") + s + (start + 220 < text.length ? "…" : "");
+}
+
+function tokensOf(messages: Message[]): number {
+  return messages.reduce((n, m) => {
+    const images = m.role === "user" || m.role === "tool" ? (m.images?.filter((i) => i.data).length ?? 0) : 0;
+    const thinking = m.role === "assistant" && m.thinking ? estimateTokens(m.thinking) : 0;
+    return n + estimateTokens(textOf(m)) + thinking + images * IMAGE_TOKENS;
+  }, 0);
+}
+
+/** Room kept for the reply (with its thinking): an eighth of the window, within reason. */
+function replyRoom(window: number): number {
+  return Math.min(8192, Math.max(1024, Math.floor(window / 8)));
+}
+
+/** Tighter limits for when the prompt wouldn't fit the window otherwise. */
+interface AssembleLimits {
+  resultChars?: number;
+  answerChars?: number;
+  dropThinking?: boolean;
+}
