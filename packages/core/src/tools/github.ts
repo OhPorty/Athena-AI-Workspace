@@ -49,7 +49,7 @@ const cache = new Map<string, Repo>();
 
 let token: Promise<string | undefined> | undefined;
 /** GH_TOKEN / GITHUB_TOKEN, else the GitHub CLI's login, else none (public repos only). */
-function githubToken(): Promise<string | undefined> {
+export function githubToken(): Promise<string | undefined> {
   token ??= (async () => {
     const env = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
     if (env) return env;
@@ -70,7 +70,7 @@ export function parseRepo(spec: string): { owner: string; name: string; ref?: st
   return undefined;
 }
 
-async function api<T>(pathname: string, signal?: AbortSignal): Promise<T> {
+export async function githubApi<T>(pathname: string, signal?: AbortSignal): Promise<T> {
   const auth = await githubToken();
   const res = await fetch(`${API}${pathname}`, {
     signal,
@@ -87,21 +87,31 @@ async function api<T>(pathname: string, signal?: AbortSignal): Promise<T> {
 
 const looksBinary = (b: Buffer) => b.subarray(0, 8000).includes(0);
 
-/** Read a .tar.gz stream, keeping text files. GitHub's tarballs put everything under one top folder, which is dropped. */
-async function readTarball(body: ReadableStream<Uint8Array>, repo: Repo): Promise<void> {
+/** One file from a tarball: its path below the top folder, its bytes, and its permission bits. */
+export interface TarFile {
+  path: string;
+  data: Buffer;
+  mode: number;
+}
+
+/**
+ * Read a .tar.gz stream file by file. GitHub's tarballs put everything under one top folder, which is dropped.
+ * Only regular files are passed on (no links). Returns false when the download went past `maxBytes` and was cut off.
+ */
+export async function untar(body: ReadableStream<Uint8Array>, onFile: (f: TarFile) => void, maxBytes = MAX_DOWNLOAD_BYTES): Promise<boolean> {
   const gunzip = createGunzip();
   let pending: Buffer = Buffer.alloc(0);
   let longName: string | undefined;
-  let total = 0;
   let downloaded = 0;
+  let complete = true;
   const reader = body.getReader();
   const pump = (async () => {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       downloaded += value.length;
-      if (downloaded > MAX_DOWNLOAD_BYTES) {
-        repo.partial = true;
+      if (downloaded > maxBytes) {
+        complete = false;
         await reader.cancel();
         break;
       }
@@ -133,23 +143,34 @@ async function readTarball(body: ReadableStream<Uint8Array>, repo: Repo): Promis
       const full = longName ?? (prefix ? `${prefix}/${field(0, 100)}` : field(0, 100));
       longName = undefined;
       const rel = full.split("/").slice(1).join("/").replace(/\/$/, "");
-      if (!rel || type !== "0" && type !== "\0") continue;
-      if (size > MAX_FILE_BYTES) repo.skipped.big++;
-      else if (SKIP_FILE.test(rel)) repo.skipped.generated++;
-      else if (looksBinary(data)) repo.skipped.binary++;
-      else if (total + size > MAX_TOTAL_BYTES) repo.skipped.budget++;
-      else {
-        repo.files.set(rel, data.toString("utf8"));
-        total += size;
-      }
+      if (!rel || (type !== "0" && type !== "\0")) continue;
+      onFile({ path: rel, data: Buffer.from(data), mode: parseInt(field(100, 108).trim() || "644", 8) });
     }
   }
   await pump;
+  return complete;
+}
+
+/** Keep a repository's text files in memory, within the budgets. */
+async function readTarball(body: ReadableStream<Uint8Array>, repo: Repo): Promise<void> {
+  let total = 0;
+  const complete = await untar(body, ({ path: rel, data }) => {
+    const size = data.length;
+    if (size > MAX_FILE_BYTES) repo.skipped.big++;
+    else if (SKIP_FILE.test(rel)) repo.skipped.generated++;
+    else if (looksBinary(data)) repo.skipped.binary++;
+    else if (total + size > MAX_TOTAL_BYTES) repo.skipped.budget++;
+    else {
+      repo.files.set(rel, data.toString("utf8"));
+      total += size;
+    }
+  });
+  if (!complete) repo.partial = true;
 }
 
 async function load(owner: string, name: string, ref: string | undefined, signal?: AbortSignal): Promise<Repo> {
   for (const [k, r] of cache) if (Date.now() - r.loadedAt > TTL_MS) cache.delete(k);
-  const meta = await api<{ default_branch: string; description?: string; stargazers_count?: number; language?: string; topics?: string[]; private?: boolean; html_url: string; full_name: string }>(
+  const meta = await githubApi<{ default_branch: string; description?: string; stargazers_count?: number; language?: string; topics?: string[]; private?: boolean; html_url: string; full_name: string }>(
     `/repos/${owner}/${name}`,
     signal,
   ).catch((e: Error) => {
@@ -161,7 +182,7 @@ async function load(owner: string, name: string, ref: string | undefined, signal
   if (hit) return hit;
 
   const [own, repoName] = meta.full_name.split("/") as [string, string];
-  const tree = await api<{ tree: { path: string; type: string; size?: number }[]; truncated: boolean }>(`/repos/${own}/${repoName}/git/trees/${encodeURIComponent(useRef)}?recursive=1`, signal).catch(
+  const tree = await githubApi<{ tree: { path: string; type: string; size?: number }[]; truncated: boolean }>(`/repos/${own}/${repoName}/git/trees/${encodeURIComponent(useRef)}?recursive=1`, signal).catch(
     (e: Error) => {
       throw new Error(e.message === "not found" ? `${meta.full_name} has no branch, tag or commit "${useRef}".` : e.message);
     },

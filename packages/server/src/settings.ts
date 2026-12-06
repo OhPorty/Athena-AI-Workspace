@@ -20,6 +20,8 @@ import {
   BUILTIN_SKILLS,
   checkPersonal,
   CONFIG_DIR,
+  findSkills,
+  importSkills,
   loadConfig,
   loadSkills,
   mcpTools,
@@ -98,7 +100,15 @@ export class SettingsService {
     const builtin = await loadSkills("/nonexistent", path.join(this.userDir, "__none__"), { builtin: true });
     const user = await loadSkills("/nonexistent", this.userDir);
     const off = this.config.disabledSkills ?? [];
-    return [...user, ...builtin.filter((b) => !user.some((u) => u.name === b.name))].map((s) => ({ name: s.name, description: s.description, scope: s.scope, enabled: !off.includes(s.name) }));
+    return [...user, ...builtin.filter((b) => !user.some((u) => u.name === b.name))].map((s) => ({
+      name: s.name,
+      // Its folder, which the edit and delete routes go by (an imported skill's name and folder can differ).
+      folder: path.basename(s.dir),
+      description: s.description,
+      scope: s.scope,
+      enabled: !off.includes(s.name),
+      ...(s.source ? { source: { url: s.source.url, repo: `${s.source.owner}/${s.source.repo}`, path: s.source.path, importedAt: s.source.importedAt } } : {}),
+    }));
   }
 
   private async listCommands() {
@@ -256,6 +266,16 @@ export class SettingsService {
         if (!cfg) return send(404, { error: "No such MCP server." });
         const { status } = await mcpTools({ [String(b.name)]: { ...cfg, disabled: false } });
         return send(200, status[0]);
+      }
+
+      // Skills from GitHub: what a repository or folder holds (nothing changes), then installing the chosen ones.
+      if (section === "skills-find" && method === "POST") {
+        return send(200, await findSkills(String(b.source ?? ""), { userDir: this.userDir }));
+      }
+      if (section === "skills-import" && method === "POST") {
+        if (needElevated()) return;
+        const names = Array.isArray(b.names) ? b.names.map(String) : undefined;
+        return send(200, await importSkills(String(b.source ?? ""), { userDir: this.userDir, names, replace: b.replace === true }));
       }
 
       if ((section === "skills" || section === "commands") && name) {

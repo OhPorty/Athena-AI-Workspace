@@ -683,3 +683,4 @@ ul.set-list { list-style: none; margin: 0; padding: 0; }
 .watch-note strong { color: var(--fg); }
 .watch-note code { font-size: 0.9em; }
 .menu-note { align-self: center; font-size: 13px; }
+.import-skill { cursor: pointer; }

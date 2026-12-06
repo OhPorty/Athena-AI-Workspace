@@ -97,6 +97,10 @@ export const api = {
   readExtension: (kind: "skills" | "commands", name: string) => call<{ name: string; text: string; builtin: boolean }>("GET", `/api/settings/${kind}/${name}`),
   saveExtension: (kind: "skills" | "commands", name: string, text: string) => call<{ ok: boolean }>("PUT", `/api/settings/${kind}/${name}`, { text }),
   deleteExtension: (kind: "skills" | "commands", name: string) => call<{ ok: boolean }>("DELETE", `/api/settings/${kind}/${name}`),
+  findSkills: (source: string) =>
+    call<{ repo: string; ref: string; skills: { name: string; path: string; description: string; files: number; bytes: number; installed?: "same" | "other" }[] }>("POST", "/api/settings/skills-find", { source }),
+  importSkills: (source: string, names?: string[], replace?: boolean) =>
+    call<{ repo: string; imported: { name: string; files: number; updated: boolean }[]; skipped: { name: string; reason: string }[] }>("POST", "/api/settings/skills-import", { source, names, replace }),
   addAccount: (username: string, password: string) => call<{ account: { id: string; username: string }; secret: string; uri: string; qr: string }>("POST", "/api/settings/accounts", { username, password }),
   deleteAccount: (id: string) => call<{ deleted: boolean }>("DELETE", `/api/settings/accounts/${id}`),
   tasks: () => call<{ tasks: TaskView[] }>("GET", "/api/tasks"),

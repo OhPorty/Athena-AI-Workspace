@@ -867,10 +867,16 @@ function Extensions({ s, save, guarded }: { s: Settings; save: (p: Record<string
                 <strong>{kind === "commands" ? `/${x.name}` : x.name}</strong>
                 <span className="muted ellipsis">
                   {x.scope === "builtin" ? "built in · " : ""}
+                  {x.source ? `from ${x.source.repo} · ` : ""}
                   {x.description}
                 </span>
                 <span className="spacer" />
-                <button className="btn small" onClick={() => api.readExtension(kind, x.name).then((r) => setEditing({ kind, name: x.name, text: r.text, builtin: r.builtin }))}>
+                {x.source && (
+                  <button className="btn small" title={`Import ${x.name} again from ${x.source.url}`} onClick={() => guarded(() => api.importSkills(x.source.url, [x.name]), `Updated ${x.name} from ${x.source.repo}.`)}>
+                    Update
+                  </button>
+                )}
+                <button className="btn small" onClick={() => api.readExtension(kind, x.folder ?? x.name).then((r) => setEditing({ kind, name: x.folder ?? x.name, text: r.text, builtin: r.builtin }))}>
                   {x.scope === "builtin" ? "View" : "Edit"}
                 </button>
               </div>
@@ -879,6 +885,7 @@ function Extensions({ s, save, guarded }: { s: Settings; save: (p: Record<string
           <button className="btn small" onClick={() => setEditing({ kind, name: "", text: kind === "skills" ? "---\nname: \ndescription: \n---\n\n" : "---\ndescription: \n---\n\n", isNew: true })}>
             New {kind === "skills" ? "skill" : "command"}
           </button>
+          {kind === "skills" && <ImportSkills guarded={guarded} />}
         </div>
       ))}
 
@@ -907,6 +914,86 @@ function Extensions({ s, save, guarded }: { s: Settings; save: (p: Record<string
         </div>
       )}
     </>
+  );
+}
+
+/** Skills from GitHub: find what a repository or folder holds, pick, install. */
+function ImportSkills({ guarded }: { guarded: (fn: () => Promise<unknown>, done?: string) => Promise<void> }) {
+  const [source, setSource] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [found, setFound] = useState<Awaited<ReturnType<typeof api.findSkills>> & { from: string }>();
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [replace, setReplace] = useState(false);
+  const find = async () => {
+    setBusy(true);
+    setError("");
+    setFound(undefined);
+    try {
+      const r = await api.findSkills(source.trim());
+      setFound({ ...r, from: source.trim() });
+      // All of them, except ones that would replace a skill of yours from somewhere else.
+      setPicked(new Set(r.skills.filter((s) => s.installed !== "other").map((s) => s.name)));
+      if (!r.skills.length) setError(`No skills in ${r.repo}: a skill is a folder with a SKILL.md.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setBusy(false);
+  };
+  const names = found ? found.skills.filter((s) => picked.has(s.name)).map((s) => s.name) : [];
+  const install = () =>
+    guarded(async () => {
+      const r = await api.importSkills(found!.from, names, replace);
+      if (r.skipped.length) setError(`Not imported: ${r.skipped.map((s) => `${s.name} (${s.reason})`).join(", ")}.`);
+      setFound(undefined);
+      setSource("");
+      return r;
+    }, `Imported ${names.length} skill${names.length === 1 ? "" : "s"} from ${found!.repo}.`);
+  const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+  return (
+    <div className="set-card">
+      <form className="inline-form wrap" onSubmit={(e) => (e.preventDefault(), void find())}>
+        <strong>Import from GitHub</strong>
+        <input className="text-input mono" placeholder="owner/repo, owner/repo/skills/name, or a github.com link" value={source} onChange={(e) => setSource(e.target.value)} />
+        <button className="btn small primary" disabled={!source.trim() || busy}>
+          {busy ? "Looking…" : "Find skills"}
+        </button>
+      </form>
+      {error && <p className="note error">{error}</p>}
+      {found && found.skills.length > 0 && (
+        <>
+          <p className="field-help">
+            {found.skills.length} skill{found.skills.length === 1 ? "" : "s"} in {found.repo} ({found.ref}). Each comes with its files: references, scripts and templates.
+          </p>
+          <div className="set-list">
+            {found.skills.map((s) => (
+              <label key={s.name} className="set-card set-card-head import-skill">
+                <input type="checkbox" checked={picked.has(s.name)} onChange={(e) => setPicked((p) => { const n = new Set(p); if (e.target.checked) n.add(s.name); else n.delete(s.name); return n; })} />
+                <strong>{s.name}</strong>
+                <span className="muted ellipsis">
+                  {s.installed === "same" ? "installed: updates it · " : s.installed === "other" ? "you have a different one with this name · " : ""}
+                  {s.files} files, {size(s.bytes)} · {s.description}
+                </span>
+              </label>
+            ))}
+          </div>
+          <div className="inline-form wrap">
+            {found.skills.some((s) => s.installed === "other" && picked.has(s.name)) && (
+              <label className="muted">
+                <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> Replace my skills of the same name
+              </label>
+            )}
+            <span className="spacer" />
+            <button className="btn small" type="button" onClick={() => setPicked(new Set(picked.size === found.skills.length ? [] : found.skills.map((s) => s.name)))}>
+              {picked.size === found.skills.length ? "None" : "All"}
+            </button>
+            <button className="btn small primary" type="button" disabled={!names.length} onClick={() => void install()}>
+              Import {names.length}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

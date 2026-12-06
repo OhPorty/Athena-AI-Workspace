@@ -13,7 +13,8 @@ export { MemoryStore, workspaceHash, type SessionInfo, type SessionControl } fro
 export { modelSummarizer, exactDetails, type Summarizer } from "./memory/summarize.ts";
 export { PERMISSION_MODES, MODE_LABELS, isReadOnlyCommand, type PermissionMode } from "./permissions/modes.ts";
 export { makeTaskTool, SUBAGENT_PROMPT, type SubagentKind, type SubagentRun, type SubagentHooks } from "./extensions/subagents.ts";
-export { loadSkills, loadCommands, expandCommand, parseFrontMatter, type Skill, type SlashCommand } from "./extensions/skills.ts";
+export { loadSkills, loadCommands, expandCommand, parseFrontMatter, makeSkillTool, SOURCE_FILE, type Skill, type SkillSource, type SlashCommand } from "./extensions/skills.ts";
+export { findSkills, importSkills, parseSkillSource, type FoundSkill, type ImportResult } from "./extensions/skill-import.ts";
 export { Hooks, type HooksConfig, type HookSpec, type HookEvent } from "./extensions/hooks.ts";
 export { mcpTools, closeMcp, type McpServerConfig, type McpStatus } from "./extensions/mcp.ts";
 export { makeWebTools, fetchPage, htmlToMarkdown, isLocalAddress, type WebOptions } from "./tools/web.ts";
