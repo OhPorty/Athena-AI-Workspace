@@ -53,14 +53,28 @@ export function createProvider(name: string, cfg: ProviderConfig): Provider {
 }
 
 /**
- * A model is named "<provider>:<model>", e.g. "ollama:qwen3.5:4b" or
- * "anthropic:claude-opus-5-5". Without a known provider prefix it means Ollama.
+ * A model is named "<provider>:<model>", e.g. "Apollo:unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M" or "anthropic:claude-opus-5-5".
+ * A name without a configured provider in front means the engine that has that model: each configured engine is
+ * asked for its models, and the name must be on exactly one of them.
  */
-export function resolveModel(spec: string, providers: Record<string, ProviderConfig>): { providerName: string; model: string } {
+export async function resolveModel(spec: string, providers: Record<string, ProviderConfig>): Promise<{ providerName: string; model: string }> {
   const idx = spec.indexOf(":");
   if (idx > 0) {
     const prefix = spec.slice(0, idx);
     if (prefix in providers) return { providerName: prefix, model: spec.slice(idx + 1) };
   }
-  return { providerName: "ollama", model: spec };
+  const has = async (name: string, cfg: ProviderConfig) => {
+    try {
+      const models = await createProvider(name, cfg).listModels();
+      // Ollama lists "qwen3.5:latest" for what is asked for as "qwen3.5".
+      return models.some((m) => m.id === spec || m.id === `${spec}:latest`);
+    } catch {
+      return false; // not running, or a hosted engine without its key
+    }
+  };
+  const entries = Object.entries(providers);
+  const found = (await Promise.all(entries.map(async ([name, cfg]) => ((await has(name, cfg)) ? name : undefined)))).filter((n) => n !== undefined);
+  if (found.length === 1) return { providerName: found[0]!, model: spec };
+  if (found.length > 1) throw new Error(`"${spec}" is on more than one engine (${found.join(", ")}): name one, e.g. "${found[0]}:${spec}".`);
+  throw new Error(`No running engine has a model "${spec}". Name its engine in front, e.g. "${entries.at(-1)?.[0] ?? "ollama"}:${spec}".`);
 }

@@ -173,7 +173,7 @@ async function runOne(task: Task, modelSpec: string, timeoutMin: number, outDir:
  */
 async function onlyThisModelLoaded(modelSpec: string | undefined) {
   const config = await loadConfig();
-  const keep = modelSpec ? resolveModel(modelSpec, config.providers) : undefined;
+  const keep = modelSpec ? await resolveModel(modelSpec, config.providers) : undefined;
   for (const [name, cfg] of Object.entries(config.providers)) {
     try {
       const provider = createProvider(name, cfg); // throws for a hosted provider without its key: nothing to unload there

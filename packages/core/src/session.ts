@@ -178,7 +178,7 @@ interface ModelChoice {
 }
 
 async function chooseModel(config: AthenaConfig, wanted: string, given?: Provider): Promise<ModelChoice> {
-  const { providerName, model } = resolveModel(wanted, config.providers);
+  const { providerName, model } = await resolveModel(wanted, config.providers);
   const providerCfg = config.providers[providerName];
   if (!providerCfg) throw new Error(`Unknown provider "${providerName}"`);
   const provider = given ?? createProvider(providerName, providerCfg);
@@ -260,14 +260,14 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   // Summaries come from the model in use unless config names another.
   let summarizer: Summarizer = (t) => modelSummarizer(current.provider, current.model, contextWindow)(t);
   if (config.summarizer) {
-    const sm = resolveModel(config.summarizer, config.providers);
+    const sm = await resolveModel(config.summarizer, config.providers);
     const cfg = config.providers[sm.providerName];
     if (cfg) summarizer = modelSummarizer(createProvider(sm.providerName, cfg), sm.model);
   }
 
   // Subagents run on the helper model. When it's a different local model than
   // the one in use, the main one is unloaded while the helper works, and the helper afterwards.
-  const helper = resolveModel(config.subagentModel ?? current.spec, config.providers);
+  const helper = await resolveModel(config.subagentModel ?? current.spec, config.providers);
   const helperCfg = config.providers[helper.providerName];
   const helperProvider =
     opts.helperProvider ?? (!config.subagentModel ? current.provider : helperCfg ? createProvider(helper.providerName, helperCfg) : current.provider);

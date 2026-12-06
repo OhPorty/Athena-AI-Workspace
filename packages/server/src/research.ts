@@ -68,7 +68,7 @@ export class ResearchRunner {
     const controller = new AbortController();
     this.active = { id: job.run.id, controller };
     try {
-      const { providerName, model } = resolveModel(job.run.model!, this.config.providers);
+      const { providerName, model } = await resolveModel(job.run.model!, this.config.providers);
       const cfg = this.config.providers[providerName];
       if (!cfg) throw new Error(`Unknown provider "${providerName}".`);
       const deps = await researchDeps({

@@ -44,8 +44,8 @@ async function available(key: string, probe: () => Promise<boolean>): Promise<bo
 }
 
 /** The engine and model for embeddings, if that engine can embed. */
-function embeddingEngine(config: AthenaConfig, spec: string): { provider: Provider; model: string } | undefined {
-  const { providerName, model } = resolveModel(spec, config.providers);
+async function embeddingEngine(config: AthenaConfig, spec: string): Promise<{ provider: Provider; model: string } | undefined> {
+  const { providerName, model } = await resolveModel(spec, config.providers).catch(() => ({ providerName: "", model: "" }));
   const cfg = config.providers[providerName];
   if (!cfg) return undefined;
   try {
@@ -103,7 +103,7 @@ export async function researchDeps(opts: {
     },
   };
 
-  const embedder = embedSpec ? embeddingEngine(config, embedSpec) : undefined;
+  const embedder = embedSpec ? await embeddingEngine(config, embedSpec) : undefined;
   if (embedder && (await available(`embed:${embedSpec}`, async () => (await embedder.provider.embed!(embedder.model, ["probe"], AbortSignal.timeout(60_000))).length === 1))) {
     deps.embed = async (texts) => {
       if (!texts.length) return [];
@@ -114,7 +114,7 @@ export async function researchDeps(opts: {
       });
     };
   }
-  const decide = system1Spec ? system1(config, system1Spec, signal) : undefined;
+  const decide = system1Spec ? await system1(config, system1Spec, signal) : undefined;
   if (
     decide &&
     (await available(`s1:${system1Spec}`, async () => {
@@ -131,8 +131,8 @@ export async function researchDeps(opts: {
  * System 1 for a model on any engine: a decision model on Ollama answers through Ollama's own decision endpoint
  * (/v1/systemone, what models like tev1 are made for), with lettered options asked of the model otherwise.
  */
-function system1(config: AthenaConfig, spec: string, signal?: AbortSignal): ResearchDeps["decide"] {
-  const { providerName, model } = resolveModel(spec, config.providers);
+async function system1(config: AthenaConfig, spec: string, signal?: AbortSignal): Promise<ResearchDeps["decide"]> {
+  const { providerName, model } = await resolveModel(spec, config.providers).catch(() => ({ providerName: "", model: "" }));
   const cfg = config.providers[providerName];
   if (!cfg) return undefined;
   let provider: Provider;
