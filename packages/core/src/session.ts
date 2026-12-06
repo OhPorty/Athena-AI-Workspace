@@ -224,7 +224,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const remote = opts.remote;
   // Project-level skills and commands live in the folder on the other computer; only the person's own and Athena's apply there.
   const skillsFrom = remote ? path.join(os.tmpdir(), "athena-no-project") : opts.cwd;
-  const skills = (await loadSkills(skillsFrom, undefined, { builtin: current.profile.tier !== "small" })).filter((s) => !config.disabledSkills?.includes(s.name));
+  const skills = (await loadSkills(skillsFrom, undefined, { builtin: true, smallModel: current.profile.tier === "small" })).filter((s) => !config.disabledSkills?.includes(s.name));
   const commands = (await loadCommands(skillsFrom)).filter((c) => !config.disabledCommands?.includes(c.name));
   // Long-term memory belongs to the conversation's account (a resumed one keeps its own).
   const memories = openMemories(dbFile);

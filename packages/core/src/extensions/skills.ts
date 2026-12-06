@@ -95,10 +95,10 @@ function roots(cwd: string, kind: "skills" | "commands", userDir = CONFIG_DIR): 
 }
 
 /**
- * Project skills first, then the person's, then Athena's own (which small
- * models don't get: they use make_file instead of writing scripts).
+ * Project skills first, then the person's, then Athena's own. Small models get only those of Athena's marked
+ * `small-models: yes` (the rest have them write scripts, where make_file serves them better).
  */
-export async function loadSkills(cwd: string, userDir?: string, opts: { builtin?: boolean } = {}): Promise<Skill[]> {
+export async function loadSkills(cwd: string, userDir?: string, opts: { builtin?: boolean; smallModel?: boolean } = {}): Promise<Skill[]> {
   const found = new Map<string, Skill>();
   const dirs: { dir: string; scope: Skill["scope"] }[] = [...roots(cwd, "skills", userDir), ...(opts.builtin ? [{ dir: BUILTIN_SKILLS, scope: "builtin" as const }] : [])];
   for (const { dir, scope } of dirs) {
@@ -109,6 +109,7 @@ export async function loadSkills(cwd: string, userDir?: string, opts: { builtin?
       const text = await fs.readFile(file, "utf8").catch(() => undefined);
       if (text === undefined) continue;
       const { meta, body } = parseFrontMatter(text);
+      if (scope === "builtin" && opts.smallModel && !/^(yes|true)$/i.test(meta["small-models"] ?? "")) continue;
       const name = (meta.name || e.name).trim();
       const description = meta.description || body.split("\n").find((l) => l.trim() && !l.startsWith("#"))?.trim() || "";
       const source = await fs
