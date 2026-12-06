@@ -80,7 +80,7 @@ function fresh<T>(load: () => Promise<T>): Promise<T> {
 }
 export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [models, setModels] = useState<{ defaultModel?: string; models?: string[] }>({});
+  const [models, setModels] = useState<{ defaultModel?: string; models?: string[]; embedModels?: string[] }>({});
   const [current, setCurrent] = useState<string | undefined>(sessionFromPath());
   const [page, setPage] = useState<Page | undefined>(pageFromPath());
   const [creating, setCreating] = useState(false);
@@ -246,7 +246,7 @@ export function Workspace({ me, onLogout }: { me: Me; onLogout: () => void }) {
             <Tasks recent={[...new Set(sessions.map((s) => s.workspace))].slice(0, 8)} models={models.models ?? []} onOpen={go} />
           ) : page === "settings" ? (
             <Suspense fallback={<main className="card chat" />}>
-              <SettingsPage models={models.models ?? []} onModelsChanged={loadModels} />
+              <SettingsPage models={models.models ?? []} embedModels={models.embedModels ?? []} onModelsChanged={loadModels} />
             </Suspense>
           ) : page === "research" ? (
             <Suspense fallback={<main className="card chat" />}>

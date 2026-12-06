@@ -20,7 +20,7 @@ const SECTIONS: { id: Section; label: string; hint: string; owner?: boolean }[] 
   { id: "extensions", label: "Extensions", hint: "MCP, hooks, skills, commands", owner: true },
 ];
 
-export default function SettingsPage({ models, onModelsChanged }: { models: string[]; onModelsChanged?: () => void }) {
+export default function SettingsPage({ models, embedModels = [], onModelsChanged }: { models: string[]; embedModels?: string[]; onModelsChanged?: () => void }) {
   const [s, setS] = useState<Settings>();
   const [section, setSection] = useState<Section | undefined>(() => (location.pathname.match(/^\/settings\/([\w]+)/)?.[1] as Section | undefined) ?? (innerWidth > 900 ? "you" : undefined));
   const [error, setError] = useState("");
@@ -104,7 +104,7 @@ export default function SettingsPage({ models, onModelsChanged }: { models: stri
               {section === "you" && <You s={s} models={models} onSaved={load} onError={setError} save={server} />}
               {section === "account" && <Account s={s} onError={setError} onNote={setNote} />}
               {section === "models" && <Models s={s} models={models} save={server} />}
-              {section === "behaviour" && <Behaviour s={s} models={models} save={server} guarded={guarded} />}
+              {section === "behaviour" && <Behaviour s={s} embedModels={embedModels} save={server} guarded={guarded} />}
               {section === "accounts" && <Accounts s={s} guarded={guarded} />}
               {section === "extensions" && <Extensions s={s} save={server} guarded={guarded} />}
             </div>
@@ -630,7 +630,7 @@ function Provider({ name, p, secure, save }: { name: string; p: any; secure: boo
   );
 }
 
-function Behaviour({ s, models, save, guarded }: { s: Settings; models: string[]; save: (p: Record<string, unknown>, done?: string) => Promise<void>; guarded: (fn: () => Promise<unknown>, done?: string) => Promise<void> }) {
+function Behaviour({ s, embedModels, save, guarded }: { s: Settings; embedModels: string[]; save: (p: Record<string, unknown>, done?: string) => Promise<void>; guarded: (fn: () => Promise<unknown>, done?: string) => Promise<void> }) {
   const c = s.server;
   const [search, setSearch] = useState(c.search?.url ?? "");
   return (
@@ -649,7 +649,7 @@ function Behaviour({ s, models, save, guarded }: { s: Settings; models: string[]
         </form>
       </Row>
       <Row label="Research embeddings" hint="An embedding model on any engine that serves them (Ollama, llama.cpp, LM Studio, vLLM, Gemini). Without one, research matches words instead.">
-        <ModelPick id="s-emb" value={c.research?.embedModel} models={models} emptyLabel="None: research matches words" onChange={(v) => save({ research: { embedModel: v } })} />
+        <ModelPick id="s-emb" value={c.research?.embedModel} models={embedModels} emptyLabel="None: research matches words" onChange={(v) => save({ research: { embedModel: v } })} />
       </Row>
     </>
   );

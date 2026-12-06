@@ -519,22 +519,24 @@ async function listFolders(dir: string) {
   return { path: abs, parent: path.dirname(abs) === abs ? null : path.dirname(abs), home: os.homedir(), dirs };
 }
 
-/** Every model the configured providers offer. A provider without its key, or one that doesn't answer, is left out. */
+/**
+ * Every model the configured providers offer. A provider without its key, or one that doesn't answer, is left out.
+ * Embedding models can't chat, so they're listed apart, for research's embeddings.
+ */
 async function listModels(config: AthenaConfig) {
   const models = new Set<string>();
+  const embedModels = new Set<string>();
   if (config.defaultModel) models.add(config.defaultModel);
-  const lists = await Promise.all(
+  await Promise.all(
     Object.entries(config.providers).map(async ([name, cfg]) => {
       try {
-        const found = await createProvider(name, cfg).listModels();
-        return found.filter((m) => !/embed|minilm/i.test(m.id)).map((m) => `${name}:${m.id}`);
+        for (const m of await createProvider(name, cfg).listModels()) (/embed|minilm/i.test(m.id) ? embedModels : models).add(`${name}:${m.id}`);
       } catch {
-        return []; // no key, or not running
+        /* no key, or not running */
       }
     }),
   );
-  for (const m of lists.flat()) models.add(m);
-  return { defaultModel: config.defaultModel, subagentModel: config.subagentModel, models: [...models] };
+  return { defaultModel: config.defaultModel, subagentModel: config.subagentModel, models: [...models], embedModels: [...embedModels] };
 }
 
 async function readJson(req: http.IncomingMessage, max = 1_000_000): Promise<unknown> {
