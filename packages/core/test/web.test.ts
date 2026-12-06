@@ -111,7 +111,7 @@ describe("web search", () => {
 });
 
 describe("isLocalAddress", () => {
-  it.each(["localhost", "127.0.0.1", "10.1.2.3", "192.168.1.125", "172.20.0.1", "169.254.1.1", "::1", "[::1]", "fd00::1", "printer.local", "100.101.102.103"])("%s is local", async (h) => {
+  it.each(["localhost", "127.0.0.1", "10.1.2.3", "192.168.1.10", "172.20.0.1", "169.254.1.1", "::1", "[::1]", "fd00::1", "printer.local", "100.101.102.103"])("%s is local", async (h) => {
     expect(await isLocalAddress(h)).toBe(true);
   });
   it.each(["8.8.8.8", "1.1.1.1", "172.32.0.1", "2606:4700::1111"])("%s is not", async (h) => {

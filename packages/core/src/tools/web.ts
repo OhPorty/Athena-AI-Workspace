@@ -23,7 +23,7 @@ const PAGE_CHARS = 20_000;
 const TIMEOUT_MS = 20_000;
 
 export interface WebOptions {
-  /** SearXNG-compatible base URL, e.g. http://192.168.1.125:4444/api. Without it there is no web_search. */
+  /** SearXNG-compatible base URL, e.g. http://localhost:8888/api. Without it there is no web_search. */
   searchUrl?: string;
   /** How many top results to read and excerpt along with the search (small models). Default 0. */
   autoRead?: number;

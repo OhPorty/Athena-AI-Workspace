@@ -30,7 +30,7 @@ export interface AthenaConfig {
   hooks?: HooksConfig;
   /** MCP servers: { name: { command, args, env } } or { name: { url, headers } }. */
   mcpServers?: Record<string, McpServerConfig>;
-  /** Web search: a SearXNG-compatible engine (SearXNG, degoog), e.g. { "url": "http://192.168.1.125:4444/api" }. */
+  /** Web search: a SearXNG-compatible engine (SearXNG, degoog), e.g. { "url": "http://localhost:8888/api" }. */
   search?: { url: string };
   /** Server settings for the web app. */
   server?: {

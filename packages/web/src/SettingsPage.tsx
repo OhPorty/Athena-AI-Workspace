@@ -505,7 +505,7 @@ function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: 
         />
         <input
           className="text-input"
-          placeholder={needsKey ? "Address (leave empty for the usual one)" : "Address, e.g. http://192.168.1.20:8080/v1"}
+          placeholder={needsKey ? "Address (leave empty for the usual one)" : "Address, e.g. http://localhost:8080/v1"}
           value={adding.baseUrl}
           onChange={(e) => setAdding({ ...adding, baseUrl: e.target.value })}
         />
@@ -647,7 +647,7 @@ function Behaviour({ s, embedModels, save, guarded }: { s: Settings; embedModels
       </Row>
       <Row label="Search engine" hint="A SearXNG-compatible address (SearXNG, degoog)">
         <form className="inline-form" onSubmit={(e) => (e.preventDefault(), save({ search: search ? { url: search } : null }))}>
-          <input className="text-input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="http://192.168.1.125:4444/api" />
+          <input className="text-input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="http://localhost:8888/api" />
           <button className="btn small">Save</button>
         </form>
       </Row>
