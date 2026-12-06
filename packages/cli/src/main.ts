@@ -27,7 +27,7 @@ const HELP = `Usage: athena [options] [prompt]
        athena account setup        Create the account for the web app (password + authenticator)
 
 Options:
-  -m, --model <provider:model>  Model to use, e.g. ollama:qwen3.5:4b
+  -m, --model <provider:model>  Model to use, e.g. anthropic:claude-opus-5-5
   -p, --print                   Answer the prompt once and exit (plain output)
   -C, --cwd <dir>               Workspace folder (default: current folder)
   -c, --continue                Continue this workspace's last conversation
@@ -178,7 +178,7 @@ async function main() {
   const model = values.model ?? process.env.ATHENA_MODEL ?? config.defaultModel;
   const resume = values.resume ?? (values.continue ? "latest" : undefined);
   if (!model && !resume) {
-    err(`No model chosen. Pass --model ollama:<name>, set ATHENA_MODEL, or set "defaultModel" in ~/.athena/config.json.`);
+    err(`No model chosen. Pass --model <engine>:<name>, set ATHENA_MODEL, or set "defaultModel" in ~/.athena/config.json.`);
     process.exit(2);
   }
   const workspace = path.resolve(values.cwd ?? process.cwd());

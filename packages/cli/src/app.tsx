@@ -359,7 +359,7 @@ export function App({ client, session: initial, resumed, initialPrompt, remoteCo
           add({ kind: "info", text: `Model: ${conv.model}\nAvailable: ${list.models.join(", ") || "(none found)"}\nChange with /model <name>`, tone: "dim" });
           return true;
         }
-        // "provider:model", or a bare name for an Ollama model; the server works out which.
+        // "provider:model", or a bare name the server finds on the one engine that has it.
         await client.setSettings(session.id, { model: rest.join(" ") }).catch((e: Error) => add({ kind: "info", text: e.message, tone: "error" }));
         return true;
       }

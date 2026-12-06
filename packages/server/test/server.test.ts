@@ -667,7 +667,7 @@ describe("settings", () => {
     const workspace = path.join(dir, "ws");
     await fs.mkdir(workspace);
     const configPath = path.join(dir, "config.json");
-    await fs.writeFile(configPath, JSON.stringify({ defaultModel: "ollama:fake", providers: { anthropic: { type: "anthropic", apiKey: "sk-old-1111" } } }));
+    await fs.writeFile(configPath, JSON.stringify({ defaultModel: "ollama:fake", providers: { ollama: { type: "ollama" }, anthropic: { type: "anthropic", apiKey: "sk-old-1111" } } }));
     const { loadConfig } = await import("@athena/core");
     const config = await loadConfig(configPath);
     const models: string[] = [];
@@ -706,7 +706,7 @@ describe("settings", () => {
     expect((await ann("PATCH", "/api/settings/server", { providers: { anthropic: { apiKey: "sk-new-2222" } } })).status).toBe(200);
     const file = JSON.parse(await fs.readFile(configPath, "utf8"));
     expect(file.providers.anthropic.apiKey).toBe("sk-new-2222");
-    expect(file.providers.ollama).toBeUndefined(); // built-in defaults aren't written into the file
+    expect(file.providers.ollama).toEqual({ type: "ollama" }); // the engines already there stay as they were
     expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
     expect(config.defaultModel).toBe("ollama:other"); // the live config follows
 

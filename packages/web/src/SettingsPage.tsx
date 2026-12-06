@@ -466,9 +466,9 @@ function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: 
         <ModelPick id="s-sum" value={c.summarizer} models={models} emptyLabel="The model in use" onChange={(v) => save({ summarizer: v })} />
       </Row>
       <Row label="Research decisions" hint="Research's quick judgments (is a page on topic, does a quote back a claim); a small model is enough, on any engine">
-        <ModelPick id="s-s1" value={c.research?.system1Model} models={models} emptyLabel="TEV on Ollama, if it's there; else the research model" onChange={(v) => save({ research: { system1Model: v ?? null } })} />
+        <ModelPick id="s-s1" value={c.research?.system1Model} models={models} emptyLabel="The research model" onChange={(v) => save({ research: { system1Model: v ?? null } })} />
       </Row>
-      <Row label="Default context window" hint="Tokens, for engines that need it set (Ollama)">
+      <Row label="Default context window" hint="Tokens, for engines that need it set (Ollama, Apollo)">
         <form className="inline-form" onSubmit={(e) => (e.preventDefault(), save({ contextWindow: ctx ? Number(ctx) : null }))}>
           <input className="text-input" inputMode="numeric" value={ctx} onChange={(e) => setCtx(e.target.value)} placeholder="each model's own" />
           <button className="btn small">Save</button>
@@ -646,11 +646,8 @@ function Behaviour({ s, models, save, guarded }: { s: Settings; models: string[]
           <button className="btn small">Save</button>
         </form>
       </Row>
-      <Row label="Research checker" hint="Small decision model on the local Ollama">
-        <ModelPick id="s-s1" value={c.research?.system1Model} models={models.filter((m) => m.startsWith("ollama:")).map((m) => m.slice(7))} emptyLabel="tev1:0.8b (default)" onChange={(v) => save({ research: { system1Model: v } })} />
-      </Row>
       <Row label="Research embeddings" hint="An embedding model on any engine that serves them (Ollama, llama.cpp, LM Studio, vLLM, Gemini). Without one, research matches words instead.">
-        <ModelPick id="s-emb" value={c.research?.embedModel} models={models} emptyLabel="ollama:embeddinggemma (default)" onChange={(v) => save({ research: { embedModel: v } })} />
+        <ModelPick id="s-emb" value={c.research?.embedModel} models={models} emptyLabel="None: research matches words" onChange={(v) => save({ research: { embedModel: v } })} />
       </Row>
     </>
   );

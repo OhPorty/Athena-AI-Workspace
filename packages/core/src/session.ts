@@ -38,7 +38,7 @@ import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } fr
 import { modelSummarizer, type Summarizer } from "./memory/summarize.ts";
 import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
-import { createProvider, OllamaProvider, resolveModel, type ModelInfo, type Provider, type ThinkingLevel } from "./providers/index.ts";
+import { createProvider, resolveModel, type ModelInfo, type Provider, type ThinkingLevel } from "./providers/index.ts";
 import { githubRepoTool } from "./tools/github.ts";
 import { showFileTool } from "./tools/show.ts";
 import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
@@ -180,7 +180,7 @@ interface ModelChoice {
 async function chooseModel(config: AthenaConfig, wanted: string, given?: Provider): Promise<ModelChoice> {
   const { providerName, model } = await resolveModel(wanted, config.providers);
   const providerCfg = config.providers[providerName];
-  if (!providerCfg) throw new Error(`Unknown provider "${providerName}"`);
+  if (!providerCfg) throw new Error(`No engine named "${providerName}" is set up: add it (Settings, Models) or pick a model on one that is.`);
   const provider = given ?? createProvider(providerName, providerCfg);
   const spec = `${providerName}:${model}`;
   const override = config.models?.[spec] ?? config.models?.[wanted] ?? {};
@@ -271,14 +271,15 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
   const helperCfg = config.providers[helper.providerName];
   const helperProvider =
     opts.helperProvider ?? (!config.subagentModel ? current.provider : helperCfg ? createProvider(helper.providerName, helperCfg) : current.provider);
-  const swapping = () => helper.model !== current.model && current.provider instanceof OllamaProvider && helperProvider instanceof OllamaProvider;
+  // Both on one engine that holds models in memory (Ollama, Apollo): only one of them loaded at a time.
+  const swapping = () => helper.providerName === current.providerName && helper.model !== current.model && !!current.provider.unloadOthers && !!helperProvider.unloadOthers;
   let helperProfile: ModelProfile | undefined;
   const taskTool = makeTaskTool({
     beforeRun: async () => {
-      if (swapping()) await (current.provider as OllamaProvider).unloadOthers(helper.model).catch(() => []);
+      if (swapping()) await current.provider.unloadOthers!(helper.model).catch(() => []);
     },
     afterRun: async () => {
-      if (swapping()) await (helperProvider as OllamaProvider).unloadOthers(undefined).catch(() => []);
+      if (swapping()) await helperProvider.unloadOthers!(undefined).catch(() => []);
     },
     onEvent: opts.onSubagentEvent,
     createAgent: async (kind, ctx) => {

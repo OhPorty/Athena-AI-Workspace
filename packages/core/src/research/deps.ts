@@ -12,14 +12,13 @@ import type { Decision, ResearchDeps, ResearchRun } from "./pipeline.ts";
 
 export interface ResearchSettings {
   /**
-   * Embedding model, named like any model: "ollama:embeddinggemma" (the default when an Ollama is configured),
-   * "llamacpp:nomic-embed-text" (an OpenAI-compatible engine serving /v1/embeddings), "gemini:text-embedding-004".
-   * Without one, word overlap is used.
+   * Embedding model, named like any model: "ollama:embeddinggemma", "llamacpp:nomic-embed-text" (an
+   * OpenAI-compatible engine serving /v1/embeddings), "gemini:text-embedding-004". Without one, word overlap is used.
    */
   embedModel?: string;
   /**
    * The decision model, named like any model ("Apollo:prism-ml/Ternary-Bonsai-2-4B-gguf:Q2_0", "ollama:tev1:0.8b"),
-   * on any engine. Default: Ollama's tev1:0.8b when an Ollama has it. Without one, the research model judges.
+   * on any engine. Without one, the research model judges.
    */
   system1Model?: string;
   /** Run research from conversations in the background instead of as part of the reply. Default false. */
@@ -28,12 +27,6 @@ export interface ResearchSettings {
 
 const PROBE_TTL = 60_000;
 const probes = new Map<string, { at: number; ok: boolean }>();
-
-function ollamaBase(config: AthenaConfig): string | undefined {
-  const o = Object.values(config.providers ?? {}).find((p) => p.type === "ollama") as { baseUrl?: string } | undefined;
-  if (!o) return undefined;
-  return (o.baseUrl ?? "http://127.0.0.1:11434").replace(/\/$/, "");
-}
 
 async function available(key: string, probe: () => Promise<boolean>): Promise<boolean> {
   const p = probes.get(key);
@@ -67,9 +60,8 @@ export async function researchDeps(opts: {
   const { config, provider, model, signal } = opts;
   const settings: ResearchSettings = (config as AthenaConfig & { research?: ResearchSettings }).research ?? {};
   const searchUrl = config.search?.url?.replace(/\/$/, "");
-  const base = ollamaBase(config);
-  const embedSpec = settings.embedModel ?? (base ? "ollama:embeddinggemma" : undefined);
-  const system1Spec = settings.system1Model ?? (base ? "ollama:tev1:0.8b" : undefined);
+  const embedSpec = settings.embedModel;
+  const system1Spec = settings.system1Model;
 
   const deps: ResearchDeps = {
     signal,

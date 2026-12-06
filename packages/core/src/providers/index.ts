@@ -20,14 +20,6 @@ export type ProviderConfig =
   | { type: "anthropic"; apiKey?: string; apiKeyEnv?: string; baseUrl?: string }
   | { type: "gemini"; apiKey?: string; apiKeyEnv?: string; baseUrl?: string };
 
-/**
- * Only the local Ollama is built in, so a fresh install works with no config.
- * Online providers exist only once the person adds one with their own key.
- */
-export const DEFAULT_PROVIDERS: Record<string, ProviderConfig> = {
-  ollama: { type: "ollama" },
-};
-
 function key(cfg: { apiKey?: string; apiKeyEnv?: string }, name: string): string {
   const k = cfg.apiKey ?? (cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : undefined);
   if (!k) throw new Error(`provider "${name}" needs an API key${cfg.apiKeyEnv ? ` (set ${cfg.apiKeyEnv})` : ""}`);
@@ -76,5 +68,6 @@ export async function resolveModel(spec: string, providers: Record<string, Provi
   const found = (await Promise.all(entries.map(async ([name, cfg]) => ((await has(name, cfg)) ? name : undefined)))).filter((n) => n !== undefined);
   if (found.length === 1) return { providerName: found[0]!, model: spec };
   if (found.length > 1) throw new Error(`"${spec}" is on more than one engine (${found.join(", ")}): name one, e.g. "${found[0]}:${spec}".`);
-  throw new Error(`No running engine has a model "${spec}". Name its engine in front, e.g. "${entries.at(-1)?.[0] ?? "ollama"}:${spec}".`);
+  if (!entries.length) throw new Error(`No engine is set up yet: add one (Settings, Models) to use "${spec}".`);
+  throw new Error(`No running engine has a model "${spec}". Name its engine in front, e.g. "${entries[0]![0]}:${spec}".`);
 }

@@ -70,7 +70,7 @@ export class ResearchRunner {
     try {
       const { providerName, model } = await resolveModel(job.run.model!, this.config.providers);
       const cfg = this.config.providers[providerName];
-      if (!cfg) throw new Error(`Unknown provider "${providerName}".`);
+      if (!cfg) throw new Error(`No engine named "${providerName}" is set up: add it (Settings, Models) or pick a model on one that is.`);
       const deps = await researchDeps({
         config: this.config,
         provider: createProvider(providerName, cfg),

@@ -5,13 +5,13 @@ import type { ModelOverride } from "./adapt/profile.ts";
 import type { PermissionMode } from "./permissions/modes.ts";
 import type { HooksConfig } from "./extensions/hooks.ts";
 import type { McpServerConfig } from "./extensions/mcp.ts";
-import { DEFAULT_PROVIDERS, type ProviderConfig } from "./providers/index.ts";
+import { type ProviderConfig } from "./providers/index.ts";
 
 export interface AthenaConfig {
-  /** "<provider>:<model>", e.g. "ollama:qwen3.5:4b" */
+  /** "<provider>:<model>", e.g. "anthropic:claude-opus-5-5" */
   defaultModel?: string;
   providers: Record<string, ProviderConfig>;
-  /** Context window to request from engines that need one set (Ollama). */
+  /** Context window to request from engines that need one set (Ollama, Apollo). */
   contextWindow?: number;
   /** Running pages to see whether they work: switch it off, or name the Chromium to use. */
   browser?: { enabled?: boolean; path?: string };
@@ -73,6 +73,7 @@ export async function loadConfig(file = CONFIG_PATH): Promise<AthenaConfig> {
   return {
     ...user,
     ...(process.env.ATHENA_DB ? { dbPath: process.env.ATHENA_DB } : {}),
-    providers: { ...DEFAULT_PROVIDERS, ...(user.providers ?? {}) },
+    // No engine is built in: Athena uses the ones the person adds.
+    providers: { ...(user.providers ?? {}) },
   };
 }

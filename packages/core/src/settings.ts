@@ -96,7 +96,7 @@ export function applyPatch(raw: RawConfig, patch: RawConfig): RawConfig {
 const MODEL = /^[\w.-]+:.+$|^[^\s:]+(:[^\s]+)?$/;
 function validate(c: RawConfig) {
   const model = (v: unknown, name: string) => {
-    if (v !== undefined && (typeof v !== "string" || !MODEL.test(v))) throw new Error(`${name} should be a model name like ollama:qwen3.5:4b.`);
+    if (v !== undefined && (typeof v !== "string" || !MODEL.test(v))) throw new Error(`${name} should be a model name like anthropic:claude-opus-5-5 (its engine, a colon, the model).`);
   };
   model(c.defaultModel, "defaultModel");
   model(c.subagentModel, "subagentModel");
