@@ -34,6 +34,8 @@ describe("editing the config file", () => {
     expect(next.custom).toBeUndefined();
     expect(next.research).toEqual({ inBackground: true });
     expect(() => applyPatch(raw, { defaultMode: "yolo" })).toThrow("defaultMode");
+    expect(applyPatch(raw, { checks: { enabled: false } }).checks).toEqual({ enabled: false });
+    expect(() => applyPatch(raw, { checks: { enabled: "no" } })).toThrow("checks.enabled");
     expect(() => applyPatch(raw, { hooks: { before_tool: [{ match: "bash" }] } })).toThrow("needs a command");
     expect(() => applyPatch(raw, { providers: { x: { type: "openai-compat" } } })).toThrow("baseUrl");
     expect(applyPatch(raw, { hooks: { turn_end: [{ command: "notify" }] } }).hooks).toEqual({ turn_end: [{ command: "notify" }] });

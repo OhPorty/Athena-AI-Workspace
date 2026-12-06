@@ -123,6 +123,7 @@ function validate(c: RawConfig) {
       if (!Array.isArray(list) || !list.every((h) => isObj(h) && typeof h.command === "string" && h.command.trim())) throw new Error(`Each ${ev} hook needs a command.`);
     }
   }
+  if (c.checks !== undefined && !(isObj(c.checks) && (c.checks.enabled === undefined || typeof c.checks.enabled === "boolean"))) throw new Error("checks.enabled must be true or false.");
   if (c.server?.port !== undefined && !(Number.isInteger(c.server.port) && c.server.port > 0 && c.server.port < 65536)) throw new Error("server.port must be a port number.");
 }
 
