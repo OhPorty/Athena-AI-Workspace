@@ -107,7 +107,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
   const memories = openMemories(storePath(opts.config, opts.dbPath));
   const notes = openNotes(storePath(opts.config, opts.dbPath));
   const noteFiles = new NoteFiles(path.join(path.dirname(storePath(opts.config, opts.dbPath)), "note-files"));
-  scheduler = new Scheduler(new TaskStore(storePath(opts.config, opts.dbPath)), manager, opts.config.defaultModel, opts.schedulerIntervalMs);
+  scheduler = new Scheduler(new TaskStore(storePath(opts.config, opts.dbPath)), manager, () => opts.config.defaultModel, opts.schedulerIntervalMs);
   scheduler.start();
   const accounts = new Accounts(storePath(opts.config, opts.dbPath));
   const settings = new SettingsService(

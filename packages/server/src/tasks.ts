@@ -134,7 +134,8 @@ export class Scheduler {
   constructor(
     private store: TaskStore,
     private manager: SessionManager,
-    private defaultModel: string | undefined,
+    /** The server's default model as it is now (settings can change it while the server runs). */
+    private defaultModel: () => string | undefined,
     private intervalMs = 30_000,
   ) {}
 
@@ -266,9 +267,12 @@ export class Scheduler {
   private async runInConversation(t: Task): Promise<{ ok: boolean; summary: string }> {
     const viewer: Viewer = { accountId: t.accountId, owner: !t.accountId };
     let live;
+    const model = t.model ?? this.defaultModel();
     if (t.sessionId) live = await this.manager.get(t.sessionId, viewer).catch(() => undefined);
+    // The task's conversation from earlier runs, unless the task has moved to another folder since.
+    if (live && path.resolve(live.agent.session.workspace) !== t.workspace) live = undefined;
+    if (live && !live.busy && model && live.agent.settings().model !== model) await live.configure({ model }); // its model changed since
     if (!live) {
-      const model = t.model ?? this.defaultModel;
       live = await this.manager.open({ workspace: t.workspace, model }, viewer);
       live.agent.session.title = `⏱ ${t.title}`;
       this.manager.setTitle(live.id, `⏱ ${t.title}`);
