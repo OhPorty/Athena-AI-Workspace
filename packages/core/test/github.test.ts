@@ -66,3 +66,22 @@ describe("github_repo", () => {
     expect(seen.filter((u) => u.includes("/tarball/"))).toHaveLength(1);
   });
 });
+
+describe("untar", () => {
+  it("stops quietly at the download limit, keeping what arrived", async () => {
+    const { untar } = await import("../src/tools/github.ts");
+    const { randomBytes } = await import("node:crypto");
+    const { gzipSync } = await import("node:zlib");
+    // A tarball of one 1 MB file that doesn't compress, so it's well over a 64 KB limit.
+    const header = Buffer.alloc(512);
+    header.write("top/big.bin", 0);
+    header.write("0000644\0", 100);
+    header.write(`${(1 << 20).toString(8).padStart(11, "0")}\0`, 124);
+    header.write("0", 156);
+    const tgz = gzipSync(Buffer.concat([header, randomBytes(1 << 20), Buffer.alloc(1024)]));
+    const seen: string[] = [];
+    const complete = await untar(new Blob([new Uint8Array(tgz)]).stream(), (f) => seen.push(f.path), 64 * 1024);
+    expect(complete).toBe(false);
+    expect(seen).toEqual([]);
+  });
+});
