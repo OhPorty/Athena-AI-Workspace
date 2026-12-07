@@ -438,8 +438,15 @@ export class Agent {
     const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, pageRan: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue(), ...(this.opts.showWrittenPages !== false ? { watch: new FileWatch(this.opts.cwd) } : {}) };
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
     const planFirst = (this.runOpts.planFirst ?? this.opts.planFirst) !== false;
-    const baseMode = this.runOpts.mode ?? this.mode;
-    let turnMode: PermissionMode = small && planFirst && !this.opts.readOnly ? "plan" : baseMode;
+    // The session's mode as it is now: the person can change it while a turn runs. A run's own mode (a task's) stays.
+    const sessionMode = () => this.runOpts.mode ?? this.mode;
+    let seenMode = sessionMode();
+    let turnMode: PermissionMode = small && planFirst && !this.opts.readOnly ? "plan" : seenMode;
+    /** After a plan is approved: on in the mode the session is in now, or asking first if that is still plan mode. */
+    const afterPlan = (): PermissionMode => {
+      seenMode = sessionMode();
+      return seenMode === "plan" ? "ask" : seenMode;
+    };
     const ctx: ToolContext = {
       cwd: this.opts.cwd,
       readFiles: this.readFiles,
@@ -471,6 +478,11 @@ export class Agent {
       yield* this.runPageFirst(st, signal);
       while (true) {
         if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
+        // A mode the person chose during the turn applies from this step on.
+        if (sessionMode() !== seenMode) {
+          seenMode = sessionMode();
+          turnMode = seenMode;
+        }
         const tools = this.toolsFor(turnMode);
         ctx.mode = turnMode;
         const schemas = textMode ? undefined : toSchemas(tools);
@@ -614,7 +626,7 @@ export class Agent {
             this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError });
             yield { type: "plan", steps: plan.steps.map((s) => ({ ...s })) };
             if (!result.isError) {
-              turnMode = baseMode === "plan" ? "ask" : baseMode;
+              turnMode = afterPlan();
               yield { type: "mode", mode: turnMode, reason: "plan approved" };
             }
             continue;
@@ -736,7 +748,7 @@ export class Agent {
           this.memory.add({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content, isError: result.isError, ...(images ? { images } : {}) });
           results.push(made.content);
           if (call.name === "propose_plan" && !result.isError && turnMode === "plan") {
-            turnMode = baseMode === "plan" ? "ask" : baseMode;
+            turnMode = afterPlan();
             yield { type: "mode", mode: turnMode, reason: "plan approved" };
           }
         }
