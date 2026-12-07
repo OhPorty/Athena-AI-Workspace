@@ -154,6 +154,52 @@ describe("small models plan first", () => {
     expect(events.filter((e) => e.type === "mode").map((e) => (e as { mode: string }).mode)).toContain("ask");
   });
 
+  it("keeps the mode the person switches to while the plan waits for approval", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-plan-"));
+    const provider = scripted([
+      [call("1", "propose_plan", { summary: "Create a.txt", steps: ["Write a.txt", "Check it"] }), done()],
+      [call("2", "write", { path: "a.txt", content: "x" }), done()],
+      [{ type: "text", text: "Done." }, done("end")],
+    ]);
+    const asked: PermissionRequest[] = [];
+    const agent: Agent = new Agent({
+      provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", mode: "plan", ask: async (r) => (asked.push(r), false),
+      profile: buildProfile("ollama", { id: "big-70b" }),
+      approvePlan: async () => {
+        agent.setMode("auto-edit"); // switched in the menu, then approved
+        return { approved: true };
+      },
+    });
+    const events = await collect(agent.run("make a.txt"));
+    expect(asked).toEqual([]); // auto-accept: the edit didn't ask
+    expect(await fs.readFile(path.join(dir, "a.txt"), "utf8")).toBe("x");
+    expect(events.filter((e) => e.type === "mode").map((e) => (e as { mode: string }).mode)).toEqual(["plan", "auto-edit"]);
+    expect(agent.mode).toBe("auto-edit");
+  });
+
+  it("uses a mode changed during a turn from the next step on", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-mode-"));
+    const provider = scripted([
+      [call("1", "write", { path: "a.txt", content: "x" }), done()],
+      [call("2", "write", { path: "b.txt", content: "y" }), done()],
+      [{ type: "text", text: "Done." }, done("end")],
+    ]);
+    const asked: string[] = [];
+    const agent: Agent = new Agent({
+      provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", mode: "ask",
+      profile: buildProfile("ollama", { id: "big-70b" }),
+      ask: async (r) => {
+        asked.push(r.summary);
+        agent.setMode("auto-edit"); // "don't ask me again": switched while the turn runs
+        return true;
+      },
+    });
+    await collect(agent.run("make two files"));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("a.txt");
+    expect(await fs.readFile(path.join(dir, "b.txt"), "utf8")).toBe("y");
+  });
+
   it("doesn't take a list of options, or a short list, for a plan", async () => {
     const { planFromText } = await import("../src/tools/plan.ts");
     expect(planFromText("You have two options:\n1. Fix the sandbox\n2. Write the files yourself\n3. Wait")).toBeUndefined();
