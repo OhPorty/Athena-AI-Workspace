@@ -119,33 +119,38 @@ export async function untar(body: ReadableStream<Uint8Array>, onFile: (f: TarFil
     }
     gunzip.end();
   })();
-  for await (const chunk of gunzip as AsyncIterable<Buffer>) {
-    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
-    while (pending.length >= 512) {
-      const header = pending.subarray(0, 512);
-      if (header.every((b) => b === 0)) {
-        pending = pending.subarray(512);
-        continue;
+  try {
+    for await (const chunk of gunzip as AsyncIterable<Buffer>) {
+      pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      while (pending.length >= 512) {
+        const header = pending.subarray(0, 512);
+        if (header.every((b) => b === 0)) {
+          pending = pending.subarray(512);
+          continue;
+        }
+        const size = parseInt(header.subarray(124, 136).toString().replace(/\0.*$/s, "").trim() || "0", 8);
+        const padded = Math.ceil(size / 512) * 512;
+        if (pending.length < 512 + padded) break;
+        const type = String.fromCharCode(header[156]!);
+        const data = pending.subarray(512, 512 + size);
+        pending = pending.subarray(512 + padded);
+        const field = (a: number, b: number) => header.subarray(a, b).toString().replace(/\0.*$/s, "");
+        if (type === "x") {
+          longName = data.toString().match(/\d+ path=([^\n]*)\n/)?.[1];
+          continue;
+        }
+        if (type === "g") continue;
+        const prefix = field(345, 500);
+        const full = longName ?? (prefix ? `${prefix}/${field(0, 100)}` : field(0, 100));
+        longName = undefined;
+        const rel = full.split("/").slice(1).join("/").replace(/\/$/, "");
+        if (!rel || (type !== "0" && type !== "\0")) continue;
+        onFile({ path: rel, data: Buffer.from(data), mode: parseInt(field(100, 108).trim() || "644", 8) });
       }
-      const size = parseInt(header.subarray(124, 136).toString().replace(/\0.*$/s, "").trim() || "0", 8);
-      const padded = Math.ceil(size / 512) * 512;
-      if (pending.length < 512 + padded) break;
-      const type = String.fromCharCode(header[156]!);
-      const data = pending.subarray(512, 512 + size);
-      pending = pending.subarray(512 + padded);
-      const field = (a: number, b: number) => header.subarray(a, b).toString().replace(/\0.*$/s, "");
-      if (type === "x") {
-        longName = data.toString().match(/\d+ path=([^\n]*)\n/)?.[1];
-        continue;
-      }
-      if (type === "g") continue;
-      const prefix = field(345, 500);
-      const full = longName ?? (prefix ? `${prefix}/${field(0, 100)}` : field(0, 100));
-      longName = undefined;
-      const rel = full.split("/").slice(1).join("/").replace(/\/$/, "");
-      if (!rel || (type !== "0" && type !== "\0")) continue;
-      onFile({ path: rel, data: Buffer.from(data), mode: parseInt(field(100, 108).trim() || "644", 8) });
     }
+  } catch (err) {
+    // A download cut off at the limit ends mid-stream, which gzip reports as an error: what arrived is still good.
+    if (complete) throw err;
   }
   await pump;
   return complete;
