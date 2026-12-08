@@ -386,7 +386,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
         .then((d) => {
           if (!alive) return;
           setDetail(d);
-          setSettings({ model: d.model, thinking: d.thinking, contextWindow: d.contextWindow, maxContextWindow: d.maxContextWindow, supportsThinking: d.supportsThinking, supportsVision: d.supportsVision });
+          setSettings({ model: d.model, thinking: d.thinking, contextWindow: d.contextWindow, maxContextWindow: d.maxContextWindow, supportsThinking: d.supportsThinking, stepThinking: d.stepThinking, supportsVision: d.supportsVision });
           setPendingSettings(!!d.pendingSettings);
           setMode(d.mode);
           setControl(d.control);

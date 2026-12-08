@@ -195,6 +195,7 @@ export class LiveSession {
       thinking: set.thinking,
       maxContextWindow: set.maxContextWindow,
       supportsThinking: set.supportsThinking,
+      stepThinking: set.stepThinking,
       supportsVision: set.supportsVision,
       pendingSettings: this.pendingSettings,
       messages: this.agent.agent.messages,

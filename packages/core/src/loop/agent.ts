@@ -100,8 +100,14 @@ export interface AgentOptions {
   temperature?: number;
   /** The person's own sampling settings for this model. */
   sampling?: Sampling;
-  /** Thinking level for models that think. Undefined leaves it to the model. */
+  /** Thinking level for models that think. Undefined leaves it to the model (or to stepThinking). */
   thinking?: ThinkingLevel;
+  /**
+   * With no thinking level set: one level for a turn's first step, where the request is read and the work planned,
+   * and another for the steps after tool results, which carry the plan out. Local models left to themselves can think
+   * for tens of thousands of tokens before every step (Qwen4's default is its high effort).
+   */
+  stepThinking?: { first: ThinkingLevel; after: ThinkingLevel };
   /** Wraps every shell command (eval runs use this for a sandbox). */
   wrapShell?: (argv: string[]) => string[];
   /** Conversation memory (LCM). Defaults to an unsaved one sized for the profile's tier. */
@@ -357,7 +363,7 @@ export class Agent {
    * conversation, its memory and everything read so far carry over; memory
    * resizes to the new window, and a different-sized model gets its own help level.
    */
-  configure(update: { provider?: Provider; model?: string; profile?: ModelProfile; contextWindow?: number; thinking?: ThinkingLevel | null; temperature?: number; sampling?: Sampling }) {
+  configure(update: { provider?: Provider; model?: string; profile?: ModelProfile; contextWindow?: number; thinking?: ThinkingLevel | null; stepThinking?: AgentOptions["stepThinking"] | null; temperature?: number; sampling?: Sampling }) {
     if (update.provider) this.opts.provider = update.provider;
     if (update.model) {
       this.opts.model = update.model;
@@ -367,6 +373,7 @@ export class Agent {
     }
     if (update.contextWindow) this.opts.contextWindow = update.contextWindow;
     if (update.thinking !== undefined) this.opts.thinking = update.thinking ?? undefined;
+    if (update.stepThinking !== undefined) this.opts.stepThinking = update.stepThinking ?? undefined;
     if (update.profile) {
       this.profile = update.profile;
       this.monitor = new SessionMonitor(this.profile.thresholds);
@@ -429,6 +436,7 @@ export class Agent {
     this.memory.startTurnRecord({ model: `${this.opts.provider.id}:${this.opts.model}`, tier: this.profile.tier, thinking: this.opts.thinking, contextWindow: this.opts.contextWindow });
     this.recording = true;
     let roundNo = 0;
+    let firstStep = true;
     let saidTooBig = false;
     let hookContinued = false;
     // A second of slack: some filesystems keep coarse modification times.
@@ -518,6 +526,10 @@ export class Agent {
             round: ++roundNo, model: `${this.opts.provider.id}:${this.opts.model}`, outcome, error, toolCalls: calls.length, toolsOffered: tools.length,
             estTokens: size.tokens, estToolTokens: size.toolTokens, usage, firstMs, totalMs: Date.now() - sentAt,
           });
+        // The person's level, else the step's: more thinking where the turn is planned than where it is carried out.
+        const step = this.opts.stepThinking;
+        const level = this.opts.thinking ?? (step ? (firstStep ? step.first : step.after) : undefined);
+        firstStep = false;
         try {
           for await (const ev of this.opts.provider.chat({
             model: this.opts.model,
@@ -525,8 +537,8 @@ export class Agent {
             tools: schemas,
             contextWindow: this.opts.contextWindow,
             temperature: this.opts.temperature,
-            sampling: samplingFor(this.opts.model, this.opts.thinking, this.opts.sampling),
-            thinking: this.opts.thinking,
+            sampling: samplingFor(this.opts.model, level, this.opts.sampling),
+            thinking: level,
             signal: round.signal,
           })) {
             firstMs ??= Date.now() - sentAt;
