@@ -95,6 +95,21 @@ describe("a server that takes the window at load (Apollo)", () => {
     expect(calls[3]!.body).toEqual({ model: "q4", ctx: 32768 });
   });
 
+  it("sends the API key to the window port too", async () => {
+    const auth: (string | null)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        auth.push(new Headers(init.headers).get("authorization"));
+        if (url.endsWith("/window")) return new Response(JSON.stringify({ changed: true }), { status: 200 });
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
+      }),
+    );
+    const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1", loadUrl: "http://box:11436", apiKey: "k1" });
+    for await (const _ of p.chat({ model: "q4", messages: [{ role: "user", content: "hi" }], contextWindow: 65536 }));
+    expect(auth).toEqual(["Bearer k1", "Bearer k1"]);
+  });
+
   it("says why when the window can't be set", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { message: "there's no model q4" } }), { status: 400 })));
     const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1", loadUrl: "http://box:11436" });

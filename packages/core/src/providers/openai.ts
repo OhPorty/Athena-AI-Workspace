@@ -66,7 +66,8 @@ export class OpenAICompatProvider implements Provider {
     if (!this.loadUrl || this.windowSet.get(model) === tokens) return;
     const res = await fetch(`${this.loadUrl}/window`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      // The same key as the model server's: Apollo checks it here too once other computers can reach it.
+      headers: { "content-type": "application/json", ...this.headers },
       body: JSON.stringify({ model, ctx: tokens }),
       signal: signal ?? AbortSignal.timeout(120_000),
     }).catch((e: Error) => {
