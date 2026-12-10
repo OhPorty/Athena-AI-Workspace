@@ -315,6 +315,8 @@ export class Agent {
   readonly background = new BackgroundJobs();
   /** Code mode's sandbox, made on first use; its variables last as long as the session. */
   private scripts?: ScriptVM;
+  /** This step is for keeping working notes before older output is cleared: working_notes is the one tool it runs. */
+  private notingStep = false;
 
   constructor(private opts: AgentOptions) {
     this.profile = opts.profile ?? DEFAULT_PROFILE;
@@ -482,6 +484,7 @@ export class Agent {
     let repeatsInARow = 0;
     let lastRound = "";
     let sameRounds = 0;
+    let justNoted = false;
     try {
       yield* this.askedFor(signal);
       yield* this.runPageFirst(st, signal);
@@ -492,11 +495,21 @@ export class Agent {
           seenMode = sessionMode();
           turnMode = seenMode;
         }
-        const tools = this.toolsFor(turnMode);
+        const allTools = this.toolsFor(turnMode);
         ctx.mode = turnMode;
+        // Before older output is cleared to make room, a step to keep in the working notes what is needed from it:
+        // a model that has to read it all again later loses far more than this step costs. Never twice in a row.
+        const notesTool = this.toolsByName.get("working_notes");
+        const fullTokens = textMode ? 0 : estimateTokens(JSON.stringify(toSchemas(allTools)));
+        const due: { seq: number; call: string }[] = !justNoted && notesTool && (!this.runOpts.only || this.runOpts.only(notesTool)) ? this.memory.clearingDue(fullTokens) : [];
+        const noting: boolean = due.length > 0;
+        justNoted = noting;
+        this.notingStep = noting;
+        if (noting) this.remind(noteFirst(due));
+        const tools = noting ? [notesTool!] : allTools;
         const schemas = textMode ? undefined : toSchemas(tools);
         const toolTokens = schemas?.length ? estimateTokens(JSON.stringify(schemas)) : 0;
-        const context = this.memory.context(toolTokens);
+        const context = this.memory.context(toolTokens, { holdClearing: noting });
         const size = this.memory.lastSize;
         if (!size.fits && !saidTooBig) {
           saidTooBig = true;
@@ -610,6 +623,8 @@ export class Agent {
         text = withoutTurnNotes(text);
         this.memory.add({ role: "assistant", content: text, toolCalls: calls.length ? calls : undefined, thinking: thinking || undefined });
         yield { type: "round_end", usage, stopReason };
+        // A note-taking step that ends without a call is no answer: the task goes on, now with room made.
+        if (noting && !calls.length) continue;
 
         // A reply with no words and no tool call is not an answer (often the model
         // thought itself out of room, or its output got cut). Never end a turn on it silently.
@@ -1091,6 +1106,7 @@ export class Agent {
   private async runTool(call: ToolCall, ctx: ToolContext, mode: PermissionMode): Promise<ToolResult> {
     // Having seen reminders come as the result of a call, a model may make that call itself. Nothing is wrong with that.
     if (call.name === REMINDER) return { content: "There are no reminders. Go on with the task, or give your final answer." };
+    if (this.notingStep && call.name !== "working_notes") return { content: `This step is only for working_notes; make the ${call.name} call again at your next step.`, isError: true };
     const tool = this.toolsByName.get(call.name);
     if (!tool || (this.runOpts.only && !this.runOpts.only(tool) && tool !== proposePlanTool && tool.name !== REPL_TOOL)) {
       return { content: `There is no tool named "${call.name}" here. Available tools: ${this.toolsFor(mode).map((t) => t.name).join(", ")}.`, isError: true };
@@ -1147,4 +1163,10 @@ export class Agent {
       return { content: `${call.name} failed: ${(err as Error).message}`, isError: true };
     }
   }
+}
+
+/** What comes before older output is cleared: which, and what to keep from it. */
+function noteFirst(due: { seq: number; call: string }[]): string {
+  const list = due.slice(0, 25).map((d) => `- m${d.seq}: ${d.call}`).join("\n") + (due.length > 25 ? `\n- and ${due.length - 25} more` : "");
+  return `[To make room, the output of these calls is cleared from view at your next step (recall can still open it):\n${list}\nKeep in your working notes now what you will need from it: what each file offers and the details you will use (names, signatures, line numbers), and what you have found or decided. This step offers only working_notes; you go on with the task at the next step.]`;
 }

@@ -212,3 +212,56 @@ describe("permission", () => {
     expect((await asked("touch ran", "auto-edit")).reqs.map((r) => r.reason)).toEqual(["This session asks before running commands that change things."]);
   });
 });
+
+describe("a step for notes before clearing", () => {
+  it("comes before output is cleared, offers only working_notes, and the turn goes on after it", async () => {
+    const cwd = await tmp("noting");
+    for (let i = 1; i <= 14; i++) await fs.writeFile(path.join(cwd, `f${i}.js`), `export function made${i}(a) {}\n${`// line of file ${i}\n`.repeat(400)}`);
+    const requests: ChatRequest[] = [];
+    let reads = 0;
+    let notings = 0;
+    const provider: Provider = {
+      id: "s",
+      async *chat(req): AsyncIterable<StreamEvent> {
+        requests.push(structuredClone({ ...req, signal: undefined }));
+        const offered = (req.tools ?? []).map((t) => t.name);
+        if (offered.length === 1 && offered[0] === "working_notes") {
+          // The first time a note, and a call it isn't offered; the second time words alone.
+          if (++notings === 1) {
+            yield { type: "tool_call", call: { id: `n${notings}`, name: "working_notes", args: { add: ["f1.js exports made1(a)"] } } };
+            yield { type: "tool_call", call: { id: "sneak", name: "bash", args: { command: "touch ran" } } };
+          } else yield { type: "text", text: "Noted enough." };
+          yield { type: "done", stopReason: notings === 1 ? "tool_calls" : "end" };
+          return;
+        }
+        if (reads < 14) {
+          reads++;
+          yield { type: "tool_call", call: { id: `r${reads}`, name: "read", args: { path: `f${reads}.js` } } };
+          yield { type: "done", stopReason: "tool_calls" };
+        } else {
+          yield { type: "text", text: "Done." };
+          yield { type: "done", stopReason: "end" };
+        }
+      },
+      listModels: async () => [],
+    };
+    const agent = new Agent({ provider, model: "m", tools: coreTools, cwd, systemPrompt: "s", ask: async () => true, mode: "full-auto", contextWindow: 16384, profile: { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "" } });
+    let end = "";
+    for await (const ev of agent.run("read them all")) if (ev.type === "turn_end") end = ev.reason;
+    expect(end).toBe("done");
+    expect(reads).toBe(14);
+    expect(notings).toBeGreaterThanOrEqual(2);
+    const stubs = (r: ChatRequest) => JSON.stringify(r.messages).match(/cleared to save space/g)?.length ?? 0;
+    const noting = requests.flatMap((r, i) => ((r.tools ?? []).length === 1 ? [i] : []));
+    for (const i of noting) {
+      // Told what is about to go; nothing more cleared yet; the step after clears it.
+      expect(JSON.stringify(requests[i]!.messages)).toContain("To make room, the output of these calls is cleared from view at your next step");
+      expect(stubs(requests[i]!)).toBe(stubs(requests[i - 1]!));
+      expect(stubs(requests[i + 1]!)).toBeGreaterThan(stubs(requests[i]!));
+      expect((requests[i + 1]!.tools ?? []).length).toBeGreaterThan(1);
+    }
+    // The other call waited; the note stayed in view.
+    expect(await fs.stat(path.join(cwd, "ran")).then(() => true, () => false)).toBe(false);
+    expect(JSON.stringify(requests.at(-1)!.messages)).toContain("n1. f1.js exports made1(a)");
+  });
+});

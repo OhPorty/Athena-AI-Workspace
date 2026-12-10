@@ -321,14 +321,14 @@ ${renderNotes(notes) || "(none)"}` };
    * What the model is sent this round. Compacts (persistently) when needed. `toolTokens` is what the tools'
    * descriptions take: they share the window with the messages.
    */
-  context(toolTokens = 0): Message[] {
+  context(toolTokens = 0, { holdClearing = false } = {}): Message[] {
     let out = this.assemble();
     const window = this.opts.contextWindow;
     const size = (msgs: Message[]) => Math.round(tokensOf(msgs) * this.scale);
     // Messages keep to their share; and everything together leaves the reply room.
     const room = window - replyRoom(window) - toolTokens;
     const budget = Math.min(window * this.opts.policy.budgetShare, MAX_BUDGET, room);
-    if (size(out) > budget && this.clearResults((size(out) - budget * CLEAR_TO) / this.scale)) out = this.assemble();
+    if (!holdClearing && size(out) > budget && this.clearResults((size(out) - budget * CLEAR_TO) / this.scale)) out = this.assemble();
     // Past what fits, engines cut the start of the prompt (or refuse it), so give things up here first, in order:
     // long results, then old thinking, then long answers of earlier turns. All of it stays recallable.
     const maxChars = this.maxResultChars();
@@ -345,6 +345,27 @@ ${renderNotes(notes) || "(none)"}` };
     const tokens = size(out);
     this.lastSize = { tokens, toolTokens, fits: tokens + toolTokens <= window };
     return out;
+  }
+
+  /**
+   * The results the next context() would clear, as what made each (a call and its main argument) and the id that
+   * brings it back; [] when nothing would be. Nothing is cleared here: the model can first keep in its working notes
+   * what it needs from them.
+   */
+  clearingDue(toolTokens = 0): { seq: number; call: string }[] {
+    const window = this.opts.contextWindow;
+    const room = window - replyRoom(window) - toolTokens;
+    const budget = Math.min(window * this.opts.policy.budgetShare, MAX_BUDGET, room);
+    const size = Math.round(tokensOf(this.assemble()) * this.scale);
+    if (size <= budget) return [];
+    const calls = new Map<string, ToolCall>();
+    for (const e of this.entries) if (e.turn === this.turn && e.message.role === "assistant") for (const c of e.message.toolCalls ?? []) calls.set(c.id, c);
+    return this.pickVictims((size - budget * CLEAR_TO) / this.scale).map((v) => {
+      const c = calls.get((v.message as { toolCallId: string }).toolCallId);
+      const main = c ? (c.args.path ?? c.args.command ?? c.args.pattern ?? c.args.query ?? c.args.url) : undefined;
+      const what = typeof main === "string" ? main.replace(/\s+/g, " ") : "";
+      return { seq: v.seq, call: `${c?.name ?? "a tool"}${what ? ` ${what.length > 120 ? `${what.slice(0, 117)}…` : what}` : ""}` };
+    });
   }
 
   /**
@@ -461,6 +482,15 @@ ${renderNotes(notes) || "(none)"}` };
 
   /** Clear older tool results of the current turn, oldest first, until about `tokens` are saved. False when none could be. */
   private clearResults(tokens: number): boolean {
+    const victims = this.pickVictims(tokens);
+    if (!victims.length) return false;
+    for (const v of victims) v.compacted = true;
+    if (this.opts.store && this.opts.sessionId) this.opts.store.markCompacted(this.opts.sessionId, victims.map((v) => v.seq));
+    return true;
+  }
+
+  /** The older tool results of the current turn that clearing about `tokens` takes, oldest first. */
+  private pickVictims(tokens: number): StoredMessage[] {
     const results = this.entries.filter((e) => e.turn === this.turn && e.message.role === "tool" && e.message.toolName !== REMINDER);
     const calls = new Map<string, { call: ToolCall; thinking: number }>();
     for (const e of this.entries) {
@@ -481,10 +511,7 @@ ${renderNotes(notes) || "(none)"}` };
       victims.push(e);
       saved += worth;
     }
-    if (!victims.length) return false;
-    for (const v of victims) v.compacted = true;
-    if (this.opts.store && this.opts.sessionId) this.opts.store.markCompacted(this.opts.sessionId, victims.map((v) => v.seq));
-    return true;
+    return victims;
   }
 
   /** Files read or changed in this turn, newest first: by the file tools, and named in shell commands. */
