@@ -79,7 +79,9 @@ function coerce(spec: JSONSchema, v: unknown): Coerced {
       if (v === "false" || v === 0) return { value: false };
       return { error: "should be true or false" };
     case "array": {
-      const list = Array.isArray(v) ? v : parsed(v);
+      // A single string where a list of strings goes is a list of one (models send one note, one id, as is).
+      const one = typeof v === "string" && v.trim() && (spec.items as { type?: unknown } | undefined)?.type === "string" && !Array.isArray(parsed(v)) ? [v] : undefined;
+      const list = Array.isArray(v) ? v : (one ?? parsed(v));
       if (!Array.isArray(list)) return { error: "should be a list" };
       if (!spec.items) return { value: list };
       const out: unknown[] = [];

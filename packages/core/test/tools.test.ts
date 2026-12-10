@@ -236,3 +236,19 @@ describe("validateArgs", () => {
     expect(res.error).toContain("path is required");
   });
 });
+
+describe("working_notes", () => {
+  it("takes a lone note or id as a list of one, and reaches the conversation's notes", async () => {
+    const { workingNotesTool } = await import("../src/tools/working-notes.ts");
+    const { ConversationMemory, POLICIES } = await import("../src/memory/memory.ts");
+    const args = validateArgs(workingNotesTool.parameters, { add: "main.ts wires the HUD at line 120" });
+    expect(args).toEqual({ args: { add: ["main.ts wires the HUD at line 120"] } });
+    const memory = new ConversationMemory({ systemPrompt: "s", policy: POLICIES.standard, contextWindow: 32768 });
+    memory.beginTurn("x");
+    const ctx = { cwd: "/", readFiles: new Map(), allowedRoots: [], memory, ask: async () => true };
+    expect((await workingNotesTool.run({ add: ["a"], drop: [] }, ctx)).content).toMatch(/^Kept n1\./);
+    const dropped = await workingNotesTool.run(validateArgs(workingNotesTool.parameters, { drop: "n1" }).args as Record<string, unknown>, ctx);
+    expect(dropped.content).toMatch(/^Dropped 1\./);
+    expect((await workingNotesTool.run({}, ctx)).isError).toBe(true);
+  });
+});

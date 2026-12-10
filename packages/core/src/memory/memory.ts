@@ -9,6 +9,10 @@
 //   tools used. Turns older than the last few become summaries, and old
 //   summaries fold into higher-level ones.
 // - Nothing is deleted. The recall tool brings any message or summary back.
+// - What the model must not lose with them comes last, in Athena's own words:
+//   the model's working notes (which last across turns), the plan, and
+//   outlines of the files of this turn as they are on disk now. Last, so the
+//   prompt before it stays the same from round to round.
 
 import type { Tier } from "../adapt/profile.ts";
 import type { ImagePart, Message, ToolCall } from "../providers/types.ts";
@@ -48,13 +52,23 @@ const FILE_TOOLS = new Set(["read", "write", "edit"]);
 export const estimateTokens = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
 const MEMORY_NOTE =
-  "Older parts of this conversation are shortened to save space: summaries (ids like s3) and cleared tool output (ids like m12). Nothing is lost. When you need something that isn't shown, use the recall tool to search or to open an id, instead of guessing or asking the person to repeat it.";
+  "Older parts of this conversation are shortened to save space: summaries (ids like s3) and cleared tool output (ids like m12). Nothing is lost. When you need something that isn't shown, use the recall tool to search or to open an id, instead of guessing or asking the person to repeat it. What you will need again (what a file offers, a decision, what is done and what is next) belongs in your working notes: they stay in view at the end of the conversation.";
+
+/** The model's working notes take at most this share of the window. */
+const NOTES_SHARE = 0.05;
+
+export interface WorkingNote {
+  id: number;
+  text: string;
+}
 
 /** The call a mid-turn reminder comes as the result of (see remind). No tool has this name. */
 export const REMINDER = "reminder";
 
 export interface RecallSource {
   recall(args: { query?: string; id?: string }): string;
+  /** Keep and drop working notes (see ConversationMemory.updateNotes). */
+  updateNotes?(change: { add: string[]; drop: string[] }): { ok: boolean; text: string };
 }
 
 export interface MemoryOptions {
@@ -91,11 +105,12 @@ export class ConversationMemory implements RecallSource {
   /** Left out of what the model sees: rounds it made again and again (see foldRound). */
   private folded = new Set<number>();
   private outline?: (paths: string[], maxChars: number) => string;
-  /**
-   * What the files of this turn offer, written when results were last cleared. It comes with the last cleared result
-   * and stays as it is until more are cleared, so the prompt up to there stays the same between rounds.
-   */
-  private filesNow?: { seq: number; text: string };
+  /** The workspace files a shell command names (see tools/outline.ts shellPaths). */
+  private shellPaths?: (command: string) => string[];
+  /** The plan of this turn, as the model sees it ("" without one). */
+  private planView?: () => string;
+  /** The model's working notes: what it keeps for itself, for this conversation. */
+  private notes: WorkingNote[] = [];
   /** What the last context() came to: the messages, the tools sent with them, and whether it all fits the window. */
   lastSize = { tokens: 0, toolTokens: 0, fits: true };
 
@@ -106,6 +121,11 @@ export class ConversationMemory implements RecallSource {
       this.entries = loaded.messages;
       this.nodes = loaded.nodes;
       this.turn = this.entries.reduce((max, e) => Math.max(max, e.turn), 0);
+      try {
+        this.notes = JSON.parse(opts.store.workingNotes(opts.sessionId) ?? "[]") as WorkingNote[];
+      } catch {
+        this.notes = [];
+      }
     }
   }
 
@@ -132,9 +152,52 @@ export class ConversationMemory implements RecallSource {
     this.opts.contextWindow = contextWindow;
   }
 
-  /** Writes outlines of files as they are now (paths newest first, and how long it may get). */
-  setOutliner(outline: (paths: string[], maxChars: number) => string) {
+  /**
+   * Writes outlines of files as they are now (paths newest first, and how long it may get); `shellPaths` finds the
+   * files a shell command named, so files read with the shell get outlines too.
+   */
+  setOutliner(outline: (paths: string[], maxChars: number) => string, shellPaths?: (command: string) => string[]) {
     this.outline = outline;
+    this.shellPaths = shellPaths;
+  }
+
+  /** The plan of the turn, shown with the notes once tool output has been cleared. */
+  setPlanView(view: (() => string) | undefined) {
+    this.planView = view;
+  }
+
+  get workingNotes(): WorkingNote[] {
+    return this.notes.map((n) => ({ ...n }));
+  }
+
+  /**
+   * Keep new working notes and drop ones no longer true (ids like n3, or 3). Notes are kept within a share of the
+   * window: a change that would pass it is refused, saying what they take, so the model drops or shortens some.
+   */
+  updateNotes({ add, drop }: { add: string[]; drop: string[] }): { ok: boolean; text: string } {
+    const ids = drop.map((d) => Number(String(d).trim().replace(/^n/i, "")));
+    const unknown = drop.filter((_, i) => !this.notes.some((n) => n.id === ids[i]));
+    const kept = this.notes.filter((n) => !ids.includes(n.id));
+    const added = add.map((t) => t.trim()).filter(Boolean);
+    let next = this.notes.reduce((max, n) => Math.max(max, n.id), 0);
+    const notes = [...kept, ...added.map((text) => ({ id: ++next, text }))];
+    const size = notes.reduce((n, x) => n + x.text.length + 6, 0);
+    const limit = this.notesLimit();
+    if (size > limit) {
+      return { ok: false, text: `Your notes would take ${size} characters, more than the ${limit} they may. Drop notes that are done or no longer true, or say this one more briefly, then try again. Nothing was changed.
+
+${renderNotes(this.notes)}` };
+    }
+    this.notes = notes;
+    this.record((store, id) => store.setWorkingNotes(id, JSON.stringify(notes)));
+    const what = [added.length ? `kept ${added.length === 1 ? `n${next}` : `n${next - added.length + 1}-n${next}`}` : "", ids.length - unknown.length ? `dropped ${drop.length - unknown.length}` : ""].filter(Boolean).join(", ");
+    const missing = unknown.length ? ` There was no note ${unknown.join(", ")}.` : "";
+    return { ok: true, text: `${what ? what[0]!.toUpperCase() + what.slice(1) : "No change"}.${missing} Your notes now (${size} of ${limit} characters; they show at the end of the conversation from here on):
+${renderNotes(notes) || "(none)"}` };
+  }
+
+  private notesLimit(): number {
+    return Math.max(2000, Math.min(12_000, Math.floor(this.opts.contextWindow * NOTES_SHARE * CHARS_PER_TOKEN)));
   }
 
   beginTurn(userText: string, images?: ImagePart[]) {
@@ -420,17 +483,36 @@ export class ConversationMemory implements RecallSource {
     }
     if (!victims.length) return false;
     for (const v of victims) v.compacted = true;
-    const text = this.outline?.(this.filesTouched(), Math.min(6000, Math.floor(this.opts.contextWindow * 0.06 * CHARS_PER_TOKEN)));
-    this.filesNow = text ? { seq: victims.at(-1)!.seq, text } : undefined;
     if (this.opts.store && this.opts.sessionId) this.opts.store.markCompacted(this.opts.sessionId, victims.map((v) => v.seq));
     return true;
   }
 
-  /** Files read or changed in this turn, newest first. */
+  /** Files read or changed in this turn, newest first: by the file tools, and named in shell commands. */
   private filesTouched(): string[] {
     const calls = this.entries.filter((e) => e.turn === this.turn).flatMap((e) => (e.message.role === "assistant" ? (e.message.toolCalls ?? []) : []));
-    const paths = calls.filter((c) => FILE_TOOLS.has(c.name) && typeof c.args.path === "string").map((c) => String(c.args.path));
+    const paths = calls.flatMap((c) => {
+      if (FILE_TOOLS.has(c.name) && typeof c.args.path === "string") return [String(c.args.path)];
+      if (c.name === "bash" && typeof c.args.command === "string" && this.shellPaths) return this.shellPaths(c.args.command);
+      return [];
+    });
     return [...new Set(paths.reverse())];
+  }
+
+  /**
+   * What comes after everything else: the working notes, and once tool output of this turn has been cleared, the
+   * plan and outlines of the turn's files as they are now. Written in Athena's words, so the model doesn't take it for
+   * the person's. "" when there is nothing to show.
+   */
+  private standing(): { text: string; outlines: boolean } {
+    const cleared = this.entries.some((e) => e.turn === this.turn && e.compacted);
+    const parts: string[] = [];
+    if (this.notes.length) parts.push(`Your working notes (kept with working_notes; they last across turns):\n${renderNotes(this.notes)}`);
+    const plan = cleared ? this.planView?.() : "";
+    if (plan) parts.push(`The plan:\n${plan}`);
+    const files = cleared ? this.outline?.(this.filesTouched(), Math.min(6000, Math.floor(this.opts.contextWindow * 0.06 * CHARS_PER_TOKEN))) : "";
+    if (files) parts.push(`The files of this turn as they are on disk now, after your latest change (outlines; read a file to see all of it):\n${files}`);
+    if (!parts.length) return { text: "", outlines: false };
+    return { text: `[Athena's working state, current as of this step. Athena keeps this for you; it is not from the person.\n\n${parts.join("\n\n")}]`, outlines: !!files };
   }
 
   private maxResultChars(): number {
@@ -464,6 +546,7 @@ export class ConversationMemory implements RecallSource {
     }
 
     // Current turn, with stubs for compacted tool output.
+    const standing = this.standing();
     const current = this.entries.filter((e) => e.turn === this.turn && !this.folded.has(e.seq));
     const compactedCalls = new Set(current.filter((e) => e.compacted && e.message.role === "tool").map((e) => (e.message as { toolCallId: string }).toolCallId));
     /** Calls whose long arguments are left out: where the whole call is. */
@@ -476,8 +559,7 @@ export class ConversationMemory implements RecallSource {
     for (const e of current) {
       const m = e.message;
       if (m.role === "tool") {
-        const files = e.compacted && this.filesNow?.seq === e.seq ? `\nThe files of this turn as they are on disk now (read one to see all of it):\n${this.filesNow.text}` : "";
-        const content = e.compacted ? stub(e, callAt.get(m.toolCallId)) + files : clip(m.content, maxChars, e.seq);
+        const content = e.compacted ? stub(e, callAt.get(m.toolCallId), standing.text ? (standing.outlines ? "Your notes and outlines of the files as they are now are at the end of the conversation." : "Your notes are at the end of the conversation.") : "") : clip(m.content, maxChars, e.seq);
         const { images, ...rest } = this.withImages(e) as typeof m;
         out.push({ ...rest, content, ...(images?.length && !e.compacted ? { images } : {}) });
       } else if (m.role === "assistant" && m.toolCalls?.some((c) => compactedCalls.has(c.id))) {
@@ -488,6 +570,9 @@ export class ConversationMemory implements RecallSource {
         out.push(rest);
       } else out.push(this.withImages(e));
     }
+    // The standing state goes with the last message the model reads: the person's request or a tool result.
+    const last = out.at(-1);
+    if (standing.text && last && (last.role === "user" || last.role === "tool")) out[out.length - 1] = { ...last, content: `${last.content}\n\n${standing.text}` };
     return out;
   }
 
@@ -541,10 +626,14 @@ function toolsUsed(es: StoredMessage[]): string {
   return unique.length > 12 ? `${unique.slice(0, 12).join(", ")} and ${unique.length - 12} more` : unique.join(", ");
 }
 
-function stub(e: StoredMessage, callSeq?: number): string {
+function stub(e: StoredMessage, callSeq?: number, where = ""): string {
   const m = e.message as { toolName: string; content: string; isError?: boolean };
   const lines = m.content.split("\n").length;
-  return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it${callSeq ? `, m${callSeq} the whole call` : ""}, or run the call again.]`;
+  return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it${callSeq ? `, m${callSeq} the whole call` : ""}.${where ? ` ${where}` : ""}]`;
+}
+
+function renderNotes(notes: WorkingNote[]): string {
+  return notes.map((n) => `n${n.id}. ${n.text}`).join("\n");
 }
 
 /** The stand-ins above, as they'd look copied onto a line of their own. */

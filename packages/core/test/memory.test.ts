@@ -223,3 +223,43 @@ describe("a long line a result of this turn already had", () => {
   });
 });
 
+
+describe("working notes", () => {
+  it("are kept and dropped by id, stay in view at the end, and last across turns and a reload", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-notes-"));
+    const store = new MemoryStore(path.join(dir, "a.db"));
+    const s = store.createSession("/work/a", "ollama:m");
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy: POLICIES.standard, contextWindow: 32768, store, sessionId: s.id });
+    mem.beginTurn("phase 5");
+    expect(JSON.stringify(mem.context())).not.toContain("working state");
+    const added = mem.updateNotes({ add: ["xp.ts exports xpForLevel(level, maxLevel = 99, scale = 0.5)", "bus.ts: emit/on, typed events"], drop: [] });
+    expect(added.ok).toBe(true);
+    expect(added.text).toMatch(/^Kept n1-n2\. /);
+    expect(mem.updateNotes({ add: ["skills.json has 23 skills"], drop: ["n2", "n9"] }).text).toMatch(/^Kept n3, dropped 1\. There was no note n9\./);
+    const last = mem.context().at(-1)!;
+    expect(last.role).toBe("user");
+    expect(last.content).toContain("phase 5\n\n[Athena's working state, current as of this step. Athena keeps this for you; it is not from the person.");
+    expect(last.content).toContain("n1. xp.ts exports xpForLevel(level, maxLevel = 99, scale = 0.5)\nn3. skills.json has 23 skills]");
+    expect(last.content).not.toContain("bus.ts");
+    // The next turn, and the conversation opened again later, still have them.
+    mem.beginTurn("go on");
+    expect(mem.context().at(-1)!.content).toContain("n3. skills.json has 23 skills");
+    const reopened = new ConversationMemory({ systemPrompt: "sys", policy: POLICIES.standard, contextWindow: 32768, store: new MemoryStore(path.join(dir, "a.db")), sessionId: s.id });
+    expect(reopened.workingNotes).toEqual([
+      { id: 1, text: "xp.ts exports xpForLevel(level, maxLevel = 99, scale = 0.5)" },
+      { id: 3, text: "skills.json has 23 skills" },
+    ]);
+    expect(reopened.updateNotes({ add: ["one more"], drop: [] }).text).toMatch(/^Kept n4\./);
+  });
+
+  it("keep to their share of the window, and a change past it changes nothing", () => {
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy: POLICIES.standard, contextWindow: 8192 });
+    mem.beginTurn("x");
+    expect(mem.updateNotes({ add: ["a".repeat(1500)], drop: [] }).ok).toBe(true);
+    const refused = mem.updateNotes({ add: ["b".repeat(1500)], drop: [] });
+    expect(refused.ok).toBe(false);
+    expect(refused.text).toContain("Nothing was changed");
+    expect(mem.workingNotes).toHaveLength(1);
+    expect(mem.updateNotes({ add: ["b".repeat(1500)], drop: ["n1"] }).ok).toBe(true);
+  });
+});

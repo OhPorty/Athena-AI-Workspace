@@ -33,6 +33,33 @@ export function outlineOf(file: string, text: string): string[] {
   return re ? text.split("\n").filter((l) => re.test(l)).map((l) => l.trimEnd().replace(/\s*\{\s*$/, "")) : [];
 }
 
+/** What separates words in a shell command, quotes and brackets included: a file named inside a script is found too. */
+const SHELL_WORDS = /[\s;|&()<>"'`=,[\]{}$]+/;
+
+/**
+ * The workspace files a shell command names (cat, sed -n, head, a for loop over files, a script opening one...):
+ * words that look like paths and are files in the workspace, after a leading `cd dir &&`. Reading files with the
+ * shell leaves the same outlines as reading them with the read tool when the output is cleared.
+ */
+export function shellPaths(cwd: string, command: string): string[] {
+  const cd = command.match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*(?:&&|;)/);
+  const base = cd ? path.resolve(cwd, cd[1] ?? cd[2] ?? cd[3]!) : cwd;
+  const found = new Set<string>();
+  for (const word of command.split(SHELL_WORDS)) {
+    if (word.length > 300 || word.startsWith("-") || !/^[\w./@+-]+$/.test(word) || !/[./]/.test(word)) continue;
+    const abs = path.resolve(base, word);
+    const rel = path.relative(cwd, abs);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    try {
+      if (statSync(abs).isFile()) found.add(abs);
+    } catch {
+      /* not a file here */
+    }
+    if (found.size >= 40) break;
+  }
+  return [...found];
+}
+
 /** Newest work first; what doesn't fit is named with its size. "" when none of the files is there. */
 export function outlineFiles(cwd: string, paths: string[], maxChars: number): string {
   const parts: string[] = [];

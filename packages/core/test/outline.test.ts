@@ -8,7 +8,7 @@ import { ConversationMemory, POLICIES } from "../src/memory/memory.ts";
 import type { ChatRequest, Message, Provider, StreamEvent } from "../src/providers/types.ts";
 import { syntaxNote } from "../src/tools/checks.ts";
 import { parseModule, scriptOutline, usesModules } from "../src/tools/js.ts";
-import { outlineFiles, outlineOf } from "../src/tools/outline.ts";
+import { outlineFiles, shellPaths, outlineOf } from "../src/tools/outline.ts";
 import { coreTools } from "../src/tools/index.ts";
 import type { PermissionRequest } from "../src/tools/types.ts";
 
@@ -93,7 +93,7 @@ describe("clearing within a turn", () => {
     mem.add({ role: "tool", toolCallId: `c${i}`, toolName: name, content: name === "write" ? `done ${i}` : `${i}:${"r".repeat(size - String(i).length - 1)}` });
   };
 
-  it("leaves what the files offer, as they are on disk, and keeps the prompt the same until more is cleared", async () => {
+  it("leaves what the files offer, as they are on disk now, at the end, and the prompt before it the same from round to round", async () => {
     const dir = await tmp("clear");
     await fs.writeFile(path.join(dir, "input.js"), "export function createInput(c) { return { key: 1 }; }\n");
     await fs.writeFile(path.join(dir, "math.js"), "export const V3 = { add(a, b) {} };\n");
@@ -108,25 +108,49 @@ describe("clearing within a turn", () => {
     round(mem, 5, "math.js", "read");
     const first = mem.context();
     const tools = (msgs: Message[]) => msgs.filter((m) => m.role === "tool").map((m) => m.content);
-    const at = tools(first).findIndex((c) => c.includes("on disk now"));
-    expect(tools(first).slice(0, at).every((c) => !c.includes("on disk now") && c.includes("cleared"))).toBe(true);
-    expect(tools(first)[at]).toContain(
-      "\nThe files of this turn as they are on disk now (read one to see all of it):\n" +
-        "math.js (2 lines)\n  V3 { add(a, b) }\ninput.js (2 lines)\n  createInput(c) returns { key }",
+    // Only the last message the model reads has them, in Athena's words.
+    expect(tools(first).slice(0, -1).every((c) => !c.includes("on disk now"))).toBe(true);
+    expect(tools(first).at(-1)).toContain("[Athena's working state, current as of this step. Athena keeps this for you; it is not from the person.");
+    expect(tools(first).at(-1)).toContain(
+      "The files of this turn as they are on disk now, after your latest change (outlines; read a file to see all of it):\n" +
+        "math.js (2 lines)\n  V3 { add(a, b) }\ninput.js (2 lines)\n  createInput(c) returns { key }]",
     );
-    expect(tools(first)[0]).toContain("recall id m3 shows it, m2 the whole call, or run the call again.]");
+    // A cleared result points there, and no longer says to run the call again.
+    expect(tools(first)[0]).toContain("recall id m3 shows it, m2 the whole call. Your notes and outlines of the files as they are now are at the end of the conversation.]");
+    expect(JSON.stringify(first)).not.toContain("run the call again");
     // What the model said along the way stays; the long arguments are gone, with nothing in their place.
     expect(first.filter((m) => m.role === "assistant").slice(0, 2).map((m) => [m.content, Object.keys((m as { toolCalls: { args: object }[] }).toolCalls[0]!.args)])).toEqual([["Step 1.", ["path"]], ["Step 2.", ["path"]]]);
-    // A file changes; the prompt so far doesn't.
+    // A file changes: the next round shows it as it is now, and everything before the last message read before is the same.
     await fs.writeFile(path.join(dir, "input.js"), "export function other() {}\n");
     round(mem, 6, "a.js", "read", 200);
-    expect(mem.context().slice(0, first.length)).toEqual(first);
-    // The next clearing writes a new one, and only that one is there.
-    for (let i = 7; i <= 12; i++) round(mem, i, "a.js", "read");
-    const later = JSON.stringify(mem.context());
+    const next = mem.context();
+    expect(next.slice(0, first.length - 1)).toEqual(first.slice(0, -1));
+    const later = JSON.stringify(next);
     expect(later.match(/on disk now/g)).toHaveLength(1);
     expect(later).toContain("other()");
     expect(later).not.toContain("createInput");
+  });
+
+  it("counts files a shell command read, and shows the plan once output is cleared", async () => {
+    const dir = await tmp("shell");
+    await fs.mkdir(path.join(dir, "src"));
+    await fs.writeFile(path.join(dir, "src", "xp.ts"), "export function xpForLevel(level: number): number {\n  return level;\n}\n");
+    await fs.writeFile(path.join(dir, "plan.html"), "<p id=\"phase5\">x</p>\n");
+    const mem = new ConversationMemory({ systemPrompt: "s", policy, contextWindow: 6144 });
+    mem.setOutliner((paths, max) => outlineFiles(dir, paths, max), (command) => shellPaths(dir, command));
+    mem.setPlanView(() => "1. [>] Build the XP curve");
+    mem.beginTurn("phase 5");
+    const bash = (i: number, command: string) => {
+      mem.add({ role: "assistant", content: "", toolCalls: [{ id: `b${i}`, name: "bash", args: { command } }] });
+      mem.add({ role: "tool", toolCallId: `b${i}`, toolName: "bash", content: Array.from({ length: 40 }, (_, n) => `output ${i}.${n} ${"x".repeat(70)}`).join("\n") });
+    };
+    bash(1, `cd ${dir} && for f in src/xp.ts README.md; do cat "$f"; done`);
+    bash(2, `python3 -c "print(open('plan.html').read())"`);
+    for (let i = 3; i <= 6; i++) bash(i, "ls");
+    const last = mem.context().at(-1)!.content;
+    expect(last).toContain("src/xp.ts (4 lines)\n  export function xpForLevel(level: number): number");
+    expect(last).toContain("plan.html (2 lines)\n  ids: phase5");
+    expect(last).toContain("The plan:\n1. [>] Build the XP curve");
   });
 
   it("works in an agent's turn, and never for a folder on another computer", async () => {

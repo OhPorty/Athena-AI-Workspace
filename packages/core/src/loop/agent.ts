@@ -16,7 +16,7 @@ import { faultKey, looksDifferent, type PageCheck } from "../browser/check.ts";
 import type { Job } from "../browser/jail.ts";
 import { fileProblems } from "../tools/files.ts";
 import { FileWatch, type Changes } from "../tools/watch.ts";
-import { outlineFiles } from "../tools/outline.ts";
+import { outlineFiles, shellPaths } from "../tools/outline.ts";
 import { misfits, shown } from "../tools/fit.ts";
 import { leftover, Trials } from "../tools/trials.ts";
 import { pageTitle } from "../tools/show.ts";
@@ -326,7 +326,7 @@ export class Agent {
     this.memory.setSystemPrompt(system);
     this.memory.setLimits(POLICIES[this.profile.tier], opts.contextWindow ?? 32768);
     // Not for a folder on another computer: its files aren't on this disk.
-    if (opts.showWrittenPages !== false) this.memory.setOutliner((paths, max) => outlineFiles(opts.cwd, paths, max));
+    if (opts.showWrittenPages !== false) this.memory.setOutliner((paths, max) => outlineFiles(opts.cwd, paths, max), (command) => shellPaths(opts.cwd, command));
     this.toolsByName = new Map([...opts.tools, proposePlanTool].map((t) => [t.name, t]));
     this.monitor = new SessionMonitor(this.profile.thresholds);
   }
@@ -443,6 +443,7 @@ export class Agent {
     const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
+    this.memory.setPlanView(() => (plan.steps.length ? plan.render() : ""));
     const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, pageRan: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue(), ...(this.opts.showWrittenPages !== false ? { watch: new FileWatch(this.opts.cwd) } : {}) };
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
     const planFirst = (this.runOpts.planFirst ?? this.opts.planFirst) !== false;

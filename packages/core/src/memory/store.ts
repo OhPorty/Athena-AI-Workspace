@@ -157,6 +157,7 @@ export class MemoryStore {
     if (!cols.includes("control")) this.db.exec("ALTER TABLE sessions ADD COLUMN control TEXT");
     if (!cols.includes("checks")) this.db.exec("ALTER TABLE sessions ADD COLUMN checks TEXT");
     if (!cols.includes("trials")) this.db.exec("ALTER TABLE sessions ADD COLUMN trials TEXT");
+    if (!cols.includes("working_notes")) this.db.exec("ALTER TABLE sessions ADD COLUMN working_notes TEXT");
     const msgCols = (this.db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name);
     if (!msgCols.includes("images")) this.db.exec("ALTER TABLE messages ADD COLUMN images TEXT");
     // What each turn ran on and how it ended, and what each model call cost. A turn with no reason yet is either
@@ -246,6 +247,15 @@ export class MemoryStore {
 
   checks(sessionId: string): string | undefined {
     return (this.db.prepare("SELECT checks FROM sessions WHERE id = ?").get(sessionId) as { checks: string | null } | undefined)?.checks ?? undefined;
+  }
+
+  /** The model's working notes for the conversation (see ConversationMemory.updateNotes), as JSON. */
+  setWorkingNotes(sessionId: string, notes: string) {
+    this.db.prepare("UPDATE sessions SET working_notes = ? WHERE id = ?").run(notes, sessionId);
+  }
+
+  workingNotes(sessionId: string): string | undefined {
+    return (this.db.prepare("SELECT working_notes FROM sessions WHERE id = ?").get(sessionId) as { working_notes: string | null } | undefined)?.working_notes ?? undefined;
   }
 
   trials(sessionId: string): string | undefined {

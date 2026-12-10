@@ -66,6 +66,8 @@ export function describeTool(name: string, args: Record<string, unknown>): ToolW
       return { done: "Scheduled a task", doing: "Scheduling a task", ask: "schedule a task" };
     case "recall":
       return { done: "Looked back in the conversation", doing: "Looking back in the conversation", ask: "look back in the conversation" };
+    case "working_notes":
+      return { done: "Updated its working notes", doing: "Updating its working notes", ask: "update its working notes" };
     case "todo":
       return { done: "Updated the plan", doing: "Updating the plan", ask: "update the plan" };
     case "propose_plan":
