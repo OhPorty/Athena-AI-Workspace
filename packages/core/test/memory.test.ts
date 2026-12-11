@@ -241,13 +241,33 @@ describe("working notes", () => {
     // The next turn's request has them, and keeps the same text all turn even as the notes change.
     mem.beginTurn("go on");
     const ask = () => mem.context().filter((m) => m.role === "user").at(-1)!.content;
-    expect(ask()).toBe("go on\n\n[Athena: your working notes from earlier (kept with working_notes; not from the person):\nn1. xp.ts exports xpForLevel(level, maxLevel = 99, scale = 0.5)\nn3. skills.json has 23 skills]");
+    expect(ask()).toBe("go on\n\n[Athena: your working notes from earlier (kept with working_notes; not from the person):\nn1 (turn 1). xp.ts exports xpForLevel(level, maxLevel = 99, scale = 0.5)\nn3 (turn 1). skills.json has 23 skills]");
     const before = ask();
     mem.updateNotes({ add: ["more"], drop: [] });
     expect(ask()).toBe(before);
     const reopened = new ConversationMemory({ systemPrompt: "sys", policy: POLICIES.standard, contextWindow: 32768, store: new MemoryStore(path.join(dir, "a.db")), sessionId: s.id });
     expect(reopened.workingNotes.map((n) => n.id)).toEqual([1, 3, 4]);
     expect(reopened.updateNotes({ add: ["one more"], drop: [] }).text).toMatch(/^Kept n5\./);
+  });
+
+  it("are listed whole every time, not kept twice, and show how old they are", () => {
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy: POLICIES.standard, contextWindow: 32768 });
+    mem.beginTurn("x");
+    const long = `PHASE 6 PLAN: ${"step details ".repeat(100)}`.trim();
+    const call = (i: number, text: string) => {
+      mem.add({ role: "assistant", content: "", toolCalls: [{ id: `c${i}`, name: "working_notes", args: {} }] });
+      mem.add({ role: "tool", toolCallId: `c${i}`, toolName: "working_notes", content: text });
+    };
+    call(1, mem.updateNotes({ add: [long], drop: [] }).text);
+    const again = mem.updateNotes({ add: [long, "main.ts: giveStarterKit at 112"], drop: [] });
+    expect(again.text).toMatch(/^Kept n2\. Already noted: n1\./);
+    call(2, again.text);
+    // The second list has the long note whole, not a pointer to the first.
+    expect(mem.context().at(-1)!.content).toContain(long);
+    expect(mem.context().at(-1)!.content).not.toContain("The same");
+    mem.beginTurn("next");
+    mem.updateNotes({ add: ["new one"], drop: [] });
+    expect(mem.updateNotes({ add: [], drop: [] }).text).toContain(`n1 (turn 1). ${long}\nn2 (turn 1). main.ts: giveStarterKit at 112\nn3. new one`);
   });
 
   it("stay in view in their latest list when older output is cleared", () => {

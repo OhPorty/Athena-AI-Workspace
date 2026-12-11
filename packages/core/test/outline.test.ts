@@ -215,7 +215,7 @@ describe("permission", () => {
 });
 
 describe("a step for notes before clearing", () => {
-  it("comes before output is cleared, runs only working_notes, and the turn goes on after it", async () => {
+  it("comes before output is cleared, runs every call made in it, and the turn goes on after it", async () => {
     const cwd = await tmp("noting");
     for (let i = 1; i <= 14; i++) await fs.writeFile(path.join(cwd, `f${i}.js`), `export function made${i}(a) {}\n${`// line of file ${i}\n`.repeat(400)}`);
     const requests: ChatRequest[] = [];
@@ -258,12 +258,12 @@ describe("a step for notes before clearing", () => {
       // The same tools are offered (another list would change the start of the prompt).
       expect(requests[i]!.tools).toEqual(requests[0]!.tools);
       // Told what is about to go; nothing more cleared yet; the step after clears it.
-      expect(JSON.stringify(requests[i]!.messages)).toContain("To make room, the output of these calls is cleared from view at your next step");
+      expect(JSON.stringify(requests[i]!.messages)).toContain("To make room, the output of these calls is cleared from view after this step (recall can still open it), and the thinking that led to them goes with it");
       expect(stubs(requests[i]!)).toBe(stubs(requests[i - 1]!));
       expect(stubs(requests[i + 1]!)).toBeGreaterThan(stubs(requests[i]!));
     }
-    // The other call waited; the note stayed in view.
-    expect(await fs.stat(path.join(cwd, "ran")).then(() => true, () => false)).toBe(false);
+    // The other call ran too (a step spent on a refused call costs a whole thought); the note stayed in view.
+    expect(await fs.stat(path.join(cwd, "ran")).then(() => true, () => false)).toBe(true);
     expect(JSON.stringify(requests.at(-1)!.messages)).toContain("n1. f1.js exports made1(a)");
   });
 });

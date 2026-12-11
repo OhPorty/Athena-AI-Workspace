@@ -64,6 +64,8 @@ const NOTES_SHARE = 0.05;
 export interface WorkingNote {
   id: number;
   text: string;
+  /** The turn it was written in: old notes show as old, to drop when they're done. */
+  turn?: number;
 }
 
 /** The call a mid-turn reminder comes as the result of (see remind). No tool has this name. */
@@ -190,24 +192,28 @@ export class ConversationMemory implements RecallSource {
     const ids = drop.map((d) => Number(String(d).trim().replace(/^n/i, "")));
     const unknown = drop.filter((_, i) => !this.notes.some((n) => n.id === ids[i]));
     const kept = this.notes.filter((n) => !ids.includes(n.id));
-    const added = add.map((t) => t.trim()).filter(Boolean);
+    // A note already kept, word for word, isn't kept twice.
+    const fresh = add.map((t) => t.trim()).filter(Boolean);
+    const same = fresh.filter((t) => kept.some((n) => n.text === t));
+    const added = [...new Set(fresh.filter((t) => !same.includes(t)))];
     let next = this.lastNoteId;
-    const notes = [...kept, ...added.map((text) => ({ id: ++next, text }))];
+    const notes = [...kept, ...added.map((text) => ({ id: ++next, text, turn: this.turn }))];
     const size = notes.reduce((n, x) => n + x.text.length + 6, 0);
     const limit = this.notesLimit();
     if (size > limit) {
-      return { ok: false, text: `Your notes would take ${size} characters, more than the ${limit} they may. Drop notes that are done or no longer true, or say this one more briefly, then try again. Nothing was changed.
+      return { ok: false, text: `Your notes would take ${size} characters, more than the ${limit} they may. Drop notes that are done or no longer true (the oldest come first below, with the turn each was written in), or say this one more briefly, then try again. Nothing was changed.
 
-${renderNotes(this.notes)}` };
+${renderNotes(this.notes, this.turn)}` };
     }
     this.notes = notes;
     this.lastNoteId = next;
     this.record((store, id) => store.setWorkingNotes(id, JSON.stringify({ last: next, notes })));
     const what = [added.length ? `kept ${added.length === 1 ? `n${next}` : `n${next - added.length + 1}-n${next}`}` : "", ids.length - unknown.length ? `dropped ${drop.length - unknown.length}` : ""].filter(Boolean).join(", ");
     const messages = unknown.filter((u) => /^m\d+$/i.test(String(u).trim()));
+    const already = same.length ? ` Already noted: ${same.map((t) => `n${kept.find((n) => n.text === t)!.id}`).join(", ")}.` : "";
     const missing = unknown.length ? ` There was no note ${unknown.join(", ")}.${messages.length ? ` (${messages.join(", ")} ${messages.length === 1 ? "is a message id" : "are message ids"}, for recall; note ids look like n3. Cleared output needs nothing dropped.)` : ""}` : "";
-    return { ok: true, text: `${what ? what[0]!.toUpperCase() + what.slice(1) : "No change"}.${missing} Your notes now (${size} of ${limit} characters; this list stays in view until you change them):
-${renderNotes(notes) || "(none)"}` };
+    return { ok: true, text: `${what ? what[0]!.toUpperCase() + what.slice(1) : "No change"}.${already}${missing} Your notes now (${size} of ${limit} characters; this list stays in view until you change them):
+${renderNotes(notes, this.turn) || "(none)"}` };
   }
 
   private notesLimit(): number {
@@ -243,7 +249,8 @@ ${renderNotes(notes) || "(none)"}` };
   }
 
   add(given: Message) {
-    const lean = given.role === "tool" ? { ...given, content: this.withoutRepeatedLines(given.content) } : given;
+    // (Not the notes: each list of them repeats the ones before, and is the one place the model sees them whole.)
+    const lean = given.role === "tool" && given.toolName !== "working_notes" ? { ...given, content: this.withoutRepeatedLines(given.content) } : given;
     const message = lean.role === "tool" && lean.images?.some((i) => i.data) ? { ...lean, images: lean.images.map((i) => this.keep(i)) } : lean;
     const entry: StoredMessage = { seq: (this.entries.at(-1)?.seq ?? 0) + 1, turn: this.turn, message, compacted: false };
     this.entries.push(entry);
@@ -551,7 +558,7 @@ ${renderNotes(notes) || "(none)"}` };
    */
   private keptState(): string {
     const parts: string[] = [];
-    if (this.notes.length) parts.push(`Your working notes (kept with working_notes; they last across turns):\n${renderNotes(this.notes)}`);
+    if (this.notes.length) parts.push(`Your working notes (kept with working_notes; they last across turns):\n${renderNotes(this.notes, this.turn)}`);
     const plan = this.planView?.();
     if (plan) parts.push(`The plan:\n${plan}`);
     const files = this.outline?.(this.filesTouched(), Math.min(6000, Math.floor(this.opts.contextWindow * 0.06 * CHARS_PER_TOKEN)));
@@ -563,7 +570,7 @@ ${renderNotes(notes) || "(none)"}` };
   /** The working notes as the turn began, to go with its request ("" without notes). The same all turn. */
   private notesAtTurnStart(): string {
     if (this.turnNotes?.turn !== this.turn) {
-      this.turnNotes = { turn: this.turn, text: this.notes.length ? `[Athena: your working notes from earlier (kept with working_notes; not from the person):\n${renderNotes(this.notes)}]` : "" };
+      this.turnNotes = { turn: this.turn, text: this.notes.length ? `[Athena: your working notes from earlier (kept with working_notes; not from the person):\n${renderNotes(this.notes, this.turn)}]` : "" };
     }
     return this.turnNotes.text;
   }
@@ -686,8 +693,8 @@ function stub(e: StoredMessage, callSeq?: number): string {
   return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it${callSeq ? `, m${callSeq} the whole call` : ""}.]`;
 }
 
-function renderNotes(notes: WorkingNote[]): string {
-  return notes.map((n) => `n${n.id}. ${n.text}`).join("\n");
+function renderNotes(notes: WorkingNote[], now?: number): string {
+  return notes.map((n) => `n${n.id}${n.turn !== undefined && n.turn !== now ? ` (turn ${n.turn})` : ""}. ${n.text}`).join("\n");
 }
 
 /** The stand-ins above, as they'd look copied onto a line of their own. */

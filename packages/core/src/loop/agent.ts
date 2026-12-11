@@ -315,8 +315,6 @@ export class Agent {
   readonly background = new BackgroundJobs();
   /** Code mode's sandbox, made on first use; its variables last as long as the session. */
   private scripts?: ScriptVM;
-  /** This step is for keeping working notes before older output is cleared: working_notes is the one tool it runs. */
-  private notingStep = false;
 
   constructor(private opts: AgentOptions) {
     this.profile = opts.profile ?? DEFAULT_PROFILE;
@@ -500,14 +498,13 @@ export class Agent {
         // Before older output is cleared to make room, a step to keep in the working notes what is needed from it:
         // a model that has to read it all again later loses far more than this step costs. Never twice in a row.
         // The tools offered stay the same (they come first in the prompt: another list would cost reading it all
-        // again); only working_notes runs in that step.
+        // again), and every call runs: a step the model spends on a call it may not make costs a whole thought.
         const notesTool = this.toolsByName.get("working_notes");
         const schemas = textMode ? undefined : toSchemas(allTools);
         const toolTokens = schemas?.length ? estimateTokens(JSON.stringify(schemas)) : 0;
         const due: { seq: number; call: string }[] = !justNoted && notesTool && (!this.runOpts.only || this.runOpts.only(notesTool)) ? this.memory.clearingDue(toolTokens) : [];
         const noting: boolean = due.length > 0;
         justNoted = noting;
-        this.notingStep = noting;
         if (noting) this.remind(noteFirst(due));
         const tools = allTools;
         const context = this.memory.context(toolTokens, { holdClearing: noting });
@@ -1108,7 +1105,6 @@ export class Agent {
   private async runTool(call: ToolCall, ctx: ToolContext, mode: PermissionMode): Promise<ToolResult> {
     // Having seen reminders come as the result of a call, a model may make that call itself. Nothing is wrong with that.
     if (call.name === REMINDER) return { content: "There are no reminders. Go on with the task, or give your final answer." };
-    if (this.notingStep && call.name !== "working_notes") return { content: `This step is only for working_notes; make the ${call.name} call again at your next step.`, isError: true };
     const tool = this.toolsByName.get(call.name);
     if (!tool || (this.runOpts.only && !this.runOpts.only(tool) && tool !== proposePlanTool && tool.name !== REPL_TOOL)) {
       return { content: `There is no tool named "${call.name}" here. Available tools: ${this.toolsFor(mode).map((t) => t.name).join(", ")}.`, isError: true };
@@ -1170,5 +1166,5 @@ export class Agent {
 /** What comes before older output is cleared: which, and what to keep from it. */
 function noteFirst(due: { seq: number; call: string }[]): string {
   const list = due.slice(0, 25).map((d) => `- ${d.call} (recall id m${d.seq})`).join("\n") + (due.length > 25 ? `\n- and ${due.length - 25} more` : "");
-  return `[To make room, the output of these calls is cleared from view at your next step (recall can still open it):\n${list}\nKeep in your working notes now what you will need from it: what each file offers and the details you will use (names, signatures, line numbers), and what you have found or decided. In this step only working_notes runs; other calls wait for your next step. If you already have all you need, give your answer instead.]`;
+  return `[To make room, the output of these calls is cleared from view after this step (recall can still open it), and the thinking that led to them goes with it:\n${list}\nIn this step, keep in your working notes what you will need from them: what each file offers and the details you will use (names, signatures, line numbers), and any design or decision you worked out, so you don't have to work it out again. Then go on with the task as usual.]`;
 }
