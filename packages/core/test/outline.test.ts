@@ -226,11 +226,11 @@ describe("a step for notes before clearing", () => {
         requests.push(structuredClone({ ...req, signal: undefined }));
         const offered = (req.tools ?? []).map((t) => t.name);
         if (offered.length === 1 && offered[0] === "working_notes") {
-          // The first time a note, and a call it isn't offered; the second time words alone.
+          // The first time a note, and a call it isn't offered; then nothing at all (not an answer: the task goes on).
           if (++notings === 1) {
             yield { type: "tool_call", call: { id: `n${notings}`, name: "working_notes", args: { add: ["f1.js exports made1(a)"] } } };
             yield { type: "tool_call", call: { id: "sneak", name: "bash", args: { command: "touch ran" } } };
-          } else yield { type: "text", text: "Noted enough." };
+          }
           yield { type: "done", stopReason: notings === 1 ? "tool_calls" : "end" };
           return;
         }
@@ -263,5 +263,40 @@ describe("a step for notes before clearing", () => {
     // The other call waited; the note stayed in view.
     expect(await fs.stat(path.join(cwd, "ran")).then(() => true, () => false)).toBe(false);
     expect(JSON.stringify(requests.at(-1)!.messages)).toContain("n1. f1.js exports made1(a)");
+  });
+});
+
+describe("an answer given in the step for notes", () => {
+  it("ends the turn like any answer", async () => {
+    const cwd = await tmp("noting-answer");
+    for (let i = 1; i <= 14; i++) await fs.writeFile(path.join(cwd, `f${i}.js`), `export function made${i}(a) {}\n${`// line of file ${i}\n`.repeat(400)}`);
+    let reads = 0;
+    let rounds = 0;
+    const provider: Provider = {
+      id: "s",
+      async *chat(req): AsyncIterable<StreamEvent> {
+        rounds++;
+        if ((req.tools ?? []).length === 1) {
+          yield { type: "text", text: "Here is what main.ts needs: everything." };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        reads++;
+        yield { type: "tool_call", call: { id: `r${reads}`, name: "read", args: { path: `f${reads}.js` } } };
+        yield { type: "done", stopReason: "tool_calls" };
+      },
+      listModels: async () => [],
+    };
+    const agent = new Agent({ provider, model: "m", tools: coreTools, cwd, systemPrompt: "s", ask: async () => true, mode: "full-auto", contextWindow: 16384, profile: { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "" } });
+    const ends: string[] = [];
+    let said = "";
+    for await (const ev of agent.run("read them")) {
+      if (ev.type === "turn_end") ends.push(ev.reason);
+      if (ev.type === "text") said += ev.text;
+    }
+    expect(ends).toEqual(["done"]);
+    expect(said).toBe("Here is what main.ts needs: everything.");
+    expect(reads).toBeLessThan(14);
+    expect(rounds).toBe(reads + 1);
   });
 });

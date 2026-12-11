@@ -262,4 +262,20 @@ describe("working notes", () => {
     expect(mem.workingNotes).toHaveLength(1);
     expect(mem.updateNotes({ add: ["b".repeat(1500)], drop: ["n1"] }).ok).toBe(true);
   });
+
+  it("never give an id twice, so an old id can't name a new note, also after a reload", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-notes-ids-"));
+    const store = new MemoryStore(path.join(dir, "a.db"));
+    const s = store.createSession("/work/a", "ollama:m");
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy: POLICIES.standard, contextWindow: 32768, store, sessionId: s.id });
+    mem.beginTurn("x");
+    mem.updateNotes({ add: ["a", "b"], drop: [] });
+    mem.updateNotes({ add: [], drop: ["n1", "n2"] });
+    expect(mem.updateNotes({ add: ["c"], drop: [] }).text).toMatch(/^Kept n3\./);
+    expect(mem.updateNotes({ add: [], drop: ["n1"] }).text).toMatch(/^No change\. There was no note n1\./);
+    expect(mem.updateNotes({ add: [], drop: ["m12"] }).text).toContain("(m12 is a message id, for recall; note ids look like n3. Cleared output needs nothing dropped.)");
+    mem.updateNotes({ add: [], drop: ["n3"] });
+    const reopened = new ConversationMemory({ systemPrompt: "sys", policy: POLICIES.standard, contextWindow: 32768, store: new MemoryStore(path.join(dir, "a.db")), sessionId: s.id });
+    expect(reopened.updateNotes({ add: ["d"], drop: [] }).text).toMatch(/^Kept n4\./);
+  });
 });

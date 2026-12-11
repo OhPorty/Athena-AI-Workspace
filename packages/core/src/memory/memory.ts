@@ -111,6 +111,8 @@ export class ConversationMemory implements RecallSource {
   private planView?: () => string;
   /** The model's working notes: what it keeps for itself, for this conversation. */
   private notes: WorkingNote[] = [];
+  /** The last note id given: ids are never given twice, so an old id can't name a new note. */
+  private lastNoteId = 0;
   /** What the last context() came to: the messages, the tools sent with them, and whether it all fits the window. */
   lastSize = { tokens: 0, toolTokens: 0, fits: true };
 
@@ -122,7 +124,9 @@ export class ConversationMemory implements RecallSource {
       this.nodes = loaded.nodes;
       this.turn = this.entries.reduce((max, e) => Math.max(max, e.turn), 0);
       try {
-        this.notes = JSON.parse(opts.store.workingNotes(opts.sessionId) ?? "[]") as WorkingNote[];
+        const saved = JSON.parse(opts.store.workingNotes(opts.sessionId) ?? "[]") as WorkingNote[] | { last: number; notes: WorkingNote[] };
+        this.notes = Array.isArray(saved) ? saved : saved.notes;
+        this.lastNoteId = Math.max(Array.isArray(saved) ? 0 : saved.last, ...this.notes.map((n) => n.id), 0);
       } catch {
         this.notes = [];
       }
@@ -179,7 +183,7 @@ export class ConversationMemory implements RecallSource {
     const unknown = drop.filter((_, i) => !this.notes.some((n) => n.id === ids[i]));
     const kept = this.notes.filter((n) => !ids.includes(n.id));
     const added = add.map((t) => t.trim()).filter(Boolean);
-    let next = this.notes.reduce((max, n) => Math.max(max, n.id), 0);
+    let next = this.lastNoteId;
     const notes = [...kept, ...added.map((text) => ({ id: ++next, text }))];
     const size = notes.reduce((n, x) => n + x.text.length + 6, 0);
     const limit = this.notesLimit();
@@ -189,9 +193,11 @@ export class ConversationMemory implements RecallSource {
 ${renderNotes(this.notes)}` };
     }
     this.notes = notes;
-    this.record((store, id) => store.setWorkingNotes(id, JSON.stringify(notes)));
+    this.lastNoteId = next;
+    this.record((store, id) => store.setWorkingNotes(id, JSON.stringify({ last: next, notes })));
     const what = [added.length ? `kept ${added.length === 1 ? `n${next}` : `n${next - added.length + 1}-n${next}`}` : "", ids.length - unknown.length ? `dropped ${drop.length - unknown.length}` : ""].filter(Boolean).join(", ");
-    const missing = unknown.length ? ` There was no note ${unknown.join(", ")}.` : "";
+    const messages = unknown.filter((u) => /^m\d+$/i.test(String(u).trim()));
+    const missing = unknown.length ? ` There was no note ${unknown.join(", ")}.${messages.length ? ` (${messages.join(", ")} ${messages.length === 1 ? "is a message id" : "are message ids"}, for recall; note ids look like n3. Cleared output needs nothing dropped.)` : ""}` : "";
     return { ok: true, text: `${what ? what[0]!.toUpperCase() + what.slice(1) : "No change"}.${missing} Your notes now (${size} of ${limit} characters; they show at the end of the conversation from here on):
 ${renderNotes(notes) || "(none)"}` };
   }

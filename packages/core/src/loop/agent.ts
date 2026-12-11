@@ -623,8 +623,9 @@ export class Agent {
         text = withoutTurnNotes(text);
         this.memory.add({ role: "assistant", content: text, toolCalls: calls.length ? calls : undefined, thinking: thinking || undefined });
         yield { type: "round_end", usage, stopReason };
-        // A note-taking step that ends without a call is no answer: the task goes on, now with room made.
-        if (noting && !calls.length) continue;
+        // A note-taking step that ends with nothing is no answer: the task goes on, now with room made. (One that ends
+        // in words is the answer: the model had what it needed.)
+        if (noting && !calls.length && !text.trim()) continue;
 
         // A reply with no words and no tool call is not an answer (often the model
         // thought itself out of room, or its output got cut). Never end a turn on it silently.
@@ -1167,6 +1168,6 @@ export class Agent {
 
 /** What comes before older output is cleared: which, and what to keep from it. */
 function noteFirst(due: { seq: number; call: string }[]): string {
-  const list = due.slice(0, 25).map((d) => `- m${d.seq}: ${d.call}`).join("\n") + (due.length > 25 ? `\n- and ${due.length - 25} more` : "");
-  return `[To make room, the output of these calls is cleared from view at your next step (recall can still open it):\n${list}\nKeep in your working notes now what you will need from it: what each file offers and the details you will use (names, signatures, line numbers), and what you have found or decided. This step offers only working_notes; you go on with the task at the next step.]`;
+  const list = due.slice(0, 25).map((d) => `- ${d.call} (recall id m${d.seq})`).join("\n") + (due.length > 25 ? `\n- and ${due.length - 25} more` : "");
+  return `[To make room, the output of these calls is cleared from view at your next step (recall can still open it):\n${list}\nKeep in your working notes now what you will need from it: what each file offers and the details you will use (names, signatures, line numbers), and what you have found or decided. This step offers only working_notes; you go on with the task at the next step. If you already have all you need, give your answer instead.]`;
 }
