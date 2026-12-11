@@ -9,10 +9,14 @@
 //   tools used. Turns older than the last few become summaries, and old
 //   summaries fold into higher-level ones.
 // - Nothing is deleted. The recall tool brings any message or summary back.
-// - What the model must not lose with them comes last, in Athena's own words:
-//   the model's working notes (which last across turns), the plan, and
-//   outlines of the files of this turn as they are on disk now. Last, so the
-//   prompt before it stays the same from round to round.
+// - What the model must not lose with them comes in Athena's own words, where
+//   the prompt changes anyway: the model's working notes (which last across
+//   turns) with the request of each turn, and when output is cleared, the
+//   notes, the plan and outlines of the turn's files with the last cleared
+//   result, until the next clearing. Between clearings the prompt only grows
+//   at its end, so engines keep reusing their cache for it (a hybrid model's
+//   cache can only go back to a checkpoint, so a change near the end costs
+//   reading much of it again).
 
 import type { Tier } from "../adapt/profile.ts";
 import type { ImagePart, Message, ToolCall } from "../providers/types.ts";
@@ -52,7 +56,7 @@ const FILE_TOOLS = new Set(["read", "write", "edit"]);
 export const estimateTokens = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
 const MEMORY_NOTE =
-  "Older parts of this conversation are shortened to save space: summaries (ids like s3) and cleared tool output (ids like m12). Nothing is lost. When you need something that isn't shown, use the recall tool to search or to open an id, instead of guessing or asking the person to repeat it. What you will need again (what a file offers, a decision, what is done and what is next) belongs in your working notes: they stay in view at the end of the conversation.";
+  "Older parts of this conversation are shortened to save space: summaries (ids like s3) and cleared tool output (ids like m12). Nothing is lost. When you need something that isn't shown, use the recall tool to search or to open an id, instead of guessing or asking the person to repeat it. What you will need again (what a file offers, a decision, what is done and what is next) belongs in your working notes: they stay in view.";
 
 /** The model's working notes take at most this share of the window. */
 const NOTES_SHARE = 0.05;
@@ -113,6 +117,10 @@ export class ConversationMemory implements RecallSource {
   private notes: WorkingNote[] = [];
   /** The last note id given: ids are never given twice, so an old id can't name a new note. */
   private lastNoteId = 0;
+  /** The notes as they were when this turn began: they go with its request, the same all turn. */
+  private turnNotes?: { turn: number; text: string };
+  /** What was kept for the model when output was last cleared: it goes with the last cleared result until the next. */
+  private kept?: { seq: number; text: string };
   /** What the last context() came to: the messages, the tools sent with them, and whether it all fits the window. */
   lastSize = { tokens: 0, toolTokens: 0, fits: true };
 
@@ -198,7 +206,7 @@ ${renderNotes(this.notes)}` };
     const what = [added.length ? `kept ${added.length === 1 ? `n${next}` : `n${next - added.length + 1}-n${next}`}` : "", ids.length - unknown.length ? `dropped ${drop.length - unknown.length}` : ""].filter(Boolean).join(", ");
     const messages = unknown.filter((u) => /^m\d+$/i.test(String(u).trim()));
     const missing = unknown.length ? ` There was no note ${unknown.join(", ")}.${messages.length ? ` (${messages.join(", ")} ${messages.length === 1 ? "is a message id" : "are message ids"}, for recall; note ids look like n3. Cleared output needs nothing dropped.)` : ""}` : "";
-    return { ok: true, text: `${what ? what[0]!.toUpperCase() + what.slice(1) : "No change"}.${missing} Your notes now (${size} of ${limit} characters; they show at the end of the conversation from here on):
+    return { ok: true, text: `${what ? what[0]!.toUpperCase() + what.slice(1) : "No change"}.${missing} Your notes now (${size} of ${limit} characters; this list stays in view until you change them):
 ${renderNotes(notes) || "(none)"}` };
   }
 
@@ -211,6 +219,8 @@ ${renderNotes(notes) || "(none)"}` };
     if (this.turn === 1 && this.opts.store && this.opts.sessionId) this.opts.store.setTitleIfMissing(this.opts.sessionId, (userText || "Image").slice(0, 80));
     const stored = images?.length ? images.map((im) => this.keep(im)) : undefined;
     this.add({ role: "user", content: userText, ...(stored ? { images: stored } : {}) });
+    this.turnNotes = undefined;
+    this.notesAtTurnStart();
   }
 
   /** Save an image's bytes in the blob store and keep just the reference. */
@@ -491,6 +501,8 @@ ${renderNotes(notes) || "(none)"}` };
     const victims = this.pickVictims(tokens);
     if (!victims.length) return false;
     for (const v of victims) v.compacted = true;
+    const text = this.keptState();
+    this.kept = text ? { seq: victims.at(-1)!.seq, text } : undefined;
     if (this.opts.store && this.opts.sessionId) this.opts.store.markCompacted(this.opts.sessionId, victims.map((v) => v.seq));
     return true;
   }
@@ -506,9 +518,11 @@ ${renderNotes(notes) || "(none)"}` };
     const maxChars = this.maxResultChars();
     const victims: StoredMessage[] = [];
     let saved = 0;
+    // The model's latest notes stay in view; earlier lists of them are out of date anyway.
+    const latestNotes = results.findLast((e) => e.message.role === "tool" && e.message.toolName === "working_notes" && !e.message.isError);
     for (const e of results.slice(0, -KEEP_RESULTS)) {
       if (saved >= tokens) break;
-      if (e.compacted || e.message.role !== "tool") continue;
+      if (e.compacted || e.message.role !== "tool" || e === latestNotes) continue;
       const made = calls.get(e.message.toolCallId);
       const args = made ? Object.values(made.call.args).filter(isLong).reduce((n: number, v) => n + estimateTokens(String(v)), 0) : 0;
       // (A shown result is clipped to its share; its call's thinking goes with it.)
@@ -532,20 +546,26 @@ ${renderNotes(notes) || "(none)"}` };
   }
 
   /**
-   * What comes after everything else: the working notes, and once tool output of this turn has been cleared, the
-   * plan and outlines of the turn's files as they are now. Written in Athena's words, so the model doesn't take it for
-   * the person's. "" when there is nothing to show.
+   * What is kept for the model when output is cleared: its working notes, the plan, and outlines of the turn's files
+   * as they are on disk then. In Athena's words, so the model doesn't take it for the person's. "" when there's none.
    */
-  private standing(): { text: string; outlines: boolean } {
-    const cleared = this.entries.some((e) => e.turn === this.turn && e.compacted);
+  private keptState(): string {
     const parts: string[] = [];
     if (this.notes.length) parts.push(`Your working notes (kept with working_notes; they last across turns):\n${renderNotes(this.notes)}`);
-    const plan = cleared ? this.planView?.() : "";
+    const plan = this.planView?.();
     if (plan) parts.push(`The plan:\n${plan}`);
-    const files = cleared ? this.outline?.(this.filesTouched(), Math.min(6000, Math.floor(this.opts.contextWindow * 0.06 * CHARS_PER_TOKEN))) : "";
-    if (files) parts.push(`The files of this turn as they are on disk now, after your latest change (outlines; read a file to see all of it):\n${files}`);
-    if (!parts.length) return { text: "", outlines: false };
-    return { text: `[Athena's working state, current as of this step. Athena keeps this for you; it is not from the person.\n\n${parts.join("\n\n")}]`, outlines: !!files };
+    const files = this.outline?.(this.filesTouched(), Math.min(6000, Math.floor(this.opts.contextWindow * 0.06 * CHARS_PER_TOKEN)));
+    if (files) parts.push(`The files of this turn as they were on disk at this point (outlines; read a file to see all of it):\n${files}`);
+    if (!parts.length) return "";
+    return `[Athena's working state at this point, when older output was cleared. Athena keeps this for you; it is not from the person. What you did and noted after this comes later in the conversation.\n\n${parts.join("\n\n")}]`;
+  }
+
+  /** The working notes as the turn began, to go with its request ("" without notes). The same all turn. */
+  private notesAtTurnStart(): string {
+    if (this.turnNotes?.turn !== this.turn) {
+      this.turnNotes = { turn: this.turn, text: this.notes.length ? `[Athena: your working notes from earlier (kept with working_notes; not from the person):\n${renderNotes(this.notes)}]` : "" };
+    }
+    return this.turnNotes.text;
   }
 
   private maxResultChars(): number {
@@ -579,7 +599,8 @@ ${renderNotes(notes) || "(none)"}` };
     }
 
     // Current turn, with stubs for compacted tool output.
-    const standing = this.standing();
+    const notesBefore = this.notesAtTurnStart();
+    const kept = this.kept && this.entries.some((e) => e.seq === this.kept!.seq && e.turn === this.turn && e.compacted) ? this.kept : undefined;
     const current = this.entries.filter((e) => e.turn === this.turn && !this.folded.has(e.seq));
     const compactedCalls = new Set(current.filter((e) => e.compacted && e.message.role === "tool").map((e) => (e.message as { toolCallId: string }).toolCallId));
     /** Calls whose long arguments are left out: where the whole call is. */
@@ -592,7 +613,7 @@ ${renderNotes(notes) || "(none)"}` };
     for (const e of current) {
       const m = e.message;
       if (m.role === "tool") {
-        const content = e.compacted ? stub(e, callAt.get(m.toolCallId), standing.text ? (standing.outlines ? "Your notes and outlines of the files as they are now are at the end of the conversation." : "Your notes are at the end of the conversation.") : "") : clip(m.content, maxChars, e.seq);
+        const content = e.compacted ? stub(e, callAt.get(m.toolCallId)) + (kept?.seq === e.seq ? `\n\n${kept.text}` : "") : clip(m.content, maxChars, e.seq);
         const { images, ...rest } = this.withImages(e) as typeof m;
         out.push({ ...rest, content, ...(images?.length && !e.compacted ? { images } : {}) });
       } else if (m.role === "assistant" && m.toolCalls?.some((c) => compactedCalls.has(c.id))) {
@@ -601,11 +622,11 @@ ${renderNotes(notes) || "(none)"}` };
       } else if (m.role === "assistant" && m.thinking && limits.dropThinking) {
         const { thinking: _t, ...rest } = m;
         out.push(rest);
+      } else if (m.role === "user" && notesBefore && e === current.find((x) => x.message.role === "user")) {
+        const asked = this.withImages(e);
+        out.push({ ...asked, content: `${asked.content}\n\n${notesBefore}` });
       } else out.push(this.withImages(e));
     }
-    // The standing state goes with the last message the model reads: the person's request or a tool result.
-    const last = out.at(-1);
-    if (standing.text && last && (last.role === "user" || last.role === "tool")) out[out.length - 1] = { ...last, content: `${last.content}\n\n${standing.text}` };
     return out;
   }
 
@@ -659,10 +680,10 @@ function toolsUsed(es: StoredMessage[]): string {
   return unique.length > 12 ? `${unique.slice(0, 12).join(", ")} and ${unique.length - 12} more` : unique.join(", ");
 }
 
-function stub(e: StoredMessage, callSeq?: number, where = ""): string {
+function stub(e: StoredMessage, callSeq?: number): string {
   const m = e.message as { toolName: string; content: string; isError?: boolean };
   const lines = m.content.split("\n").length;
-  return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it${callSeq ? `, m${callSeq} the whole call` : ""}.${where ? ` ${where}` : ""}]`;
+  return `[${m.toolName} output cleared to save space (${lines} line${lines === 1 ? "" : "s"}${m.isError ? ", it was an error" : ""}). recall id m${e.seq} shows it${callSeq ? `, m${callSeq} the whole call` : ""}.]`;
 }
 
 function renderNotes(notes: WorkingNote[]): string {

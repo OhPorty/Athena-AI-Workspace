@@ -93,7 +93,7 @@ describe("clearing within a turn", () => {
     mem.add({ role: "tool", toolCallId: `c${i}`, toolName: name, content: name === "write" ? `done ${i}` : `${i}:${"r".repeat(size - String(i).length - 1)}` });
   };
 
-  it("leaves what the files offer, as they are on disk now, at the end, and the prompt before it the same from round to round", async () => {
+  it("leaves what the files offer with the last cleared result, and the prompt only grows at its end until the next clearing", async () => {
     const dir = await tmp("clear");
     await fs.writeFile(path.join(dir, "input.js"), "export function createInput(c) { return { key: 1 }; }\n");
     await fs.writeFile(path.join(dir, "math.js"), "export const V3 = { add(a, b) {} };\n");
@@ -102,36 +102,37 @@ describe("clearing within a turn", () => {
     mem.beginTurn("make a game");
     round(mem, 1, "input.js");
     round(mem, 2, path.join(dir, "math.js"));
-    expect(JSON.stringify(mem.context())).not.toContain("on disk now");
+    expect(JSON.stringify(mem.context())).not.toContain("working state");
     round(mem, 3, "math.js", "read");
     round(mem, 4, "math.js", "read");
     round(mem, 5, "math.js", "read");
     const first = mem.context();
     const tools = (msgs: Message[]) => msgs.filter((m) => m.role === "tool").map((m) => m.content);
-    // Only the last message the model reads has them, in Athena's words.
-    expect(tools(first).slice(0, -1).every((c) => !c.includes("on disk now"))).toBe(true);
-    expect(tools(first).at(-1)).toContain("[Athena's working state, current as of this step. Athena keeps this for you; it is not from the person.");
-    expect(tools(first).at(-1)).toContain(
-      "The files of this turn as they are on disk now, after your latest change (outlines; read a file to see all of it):\n" +
+    const at = tools(first).findIndex((c) => c.includes("working state"));
+    expect(tools(first).slice(0, at).every((c) => c.includes("cleared to save space") && !c.includes("working state"))).toBe(true);
+    expect(tools(first)[at]).toContain("cleared to save space");
+    expect(tools(first)[at]).toContain("[Athena's working state at this point, when older output was cleared. Athena keeps this for you; it is not from the person.");
+    expect(tools(first)[at]).toContain(
+      "The files of this turn as they were on disk at this point (outlines; read a file to see all of it):\n" +
         "math.js (2 lines)\n  V3 { add(a, b) }\ninput.js (2 lines)\n  createInput(c) returns { key }]",
     );
-    // A cleared result points there, and no longer says to run the call again.
-    expect(tools(first)[0]).toContain("recall id m3 shows it, m2 the whole call. Your notes and outlines of the files as they are now are at the end of the conversation.]");
+    expect(tools(first)[0]).toMatch(/recall id m3 shows it, m2 the whole call\.\]$/);
     expect(JSON.stringify(first)).not.toContain("run the call again");
     // What the model said along the way stays; the long arguments are gone, with nothing in their place.
     expect(first.filter((m) => m.role === "assistant").slice(0, 2).map((m) => [m.content, Object.keys((m as { toolCalls: { args: object }[] }).toolCalls[0]!.args)])).toEqual([["Step 1.", ["path"]], ["Step 2.", ["path"]]]);
-    // A file changes: the next round shows it as it is now, and everything before the last message read before is the same.
+    // A file changes and the model goes on: the prompt so far stays exactly as it was (only its end grows).
     await fs.writeFile(path.join(dir, "input.js"), "export function other() {}\n");
     round(mem, 6, "a.js", "read", 200);
-    const next = mem.context();
-    expect(next.slice(0, first.length - 1)).toEqual(first.slice(0, -1));
-    const later = JSON.stringify(next);
-    expect(later.match(/on disk now/g)).toHaveLength(1);
+    expect(mem.context().slice(0, first.length)).toEqual(first);
+    // The next clearing writes the state again, as things are then, and only that one is there.
+    for (let i = 7; i <= 12; i++) round(mem, i, "a.js", "read");
+    const later = JSON.stringify(mem.context());
+    expect(later.match(/working state/g)).toHaveLength(1);
     expect(later).toContain("other()");
     expect(later).not.toContain("createInput");
   });
 
-  it("counts files a shell command read, and shows the plan once output is cleared", async () => {
+  it("counts files a shell command read, and keeps the plan with them", async () => {
     const dir = await tmp("shell");
     await fs.mkdir(path.join(dir, "src"));
     await fs.writeFile(path.join(dir, "src", "xp.ts"), "export function xpForLevel(level: number): number {\n  return level;\n}\n");
@@ -147,10 +148,10 @@ describe("clearing within a turn", () => {
     bash(1, `cd ${dir} && for f in src/xp.ts README.md; do cat "$f"; done`);
     bash(2, `python3 -c "print(open('plan.html').read())"`);
     for (let i = 3; i <= 6; i++) bash(i, "ls");
-    const last = mem.context().at(-1)!.content;
-    expect(last).toContain("src/xp.ts (4 lines)\n  export function xpForLevel(level: number): number");
-    expect(last).toContain("plan.html (2 lines)\n  ids: phase5");
-    expect(last).toContain("The plan:\n1. [>] Build the XP curve");
+    const kept = mem.context().filter((m) => m.role === "tool").map((m) => m.content).find((c) => c.includes("working state"))!;
+    expect(kept).toContain("src/xp.ts (4 lines)\n  export function xpForLevel(level: number): number");
+    expect(kept).toContain("plan.html (2 lines)\n  ids: phase5");
+    expect(kept).toContain("The plan:\n1. [>] Build the XP curve");
   });
 
   it("works in an agent's turn, and never for a folder on another computer", async () => {
@@ -171,7 +172,7 @@ describe("clearing within a turn", () => {
       const agent = new Agent({ provider, model: "m", tools: coreTools, cwd, systemPrompt: "s", ask: async () => true, mode: "full-auto", contextWindow: 16384, showWrittenPages: local, profile: { tier: "standard", textTools: false, thresholds: THRESHOLDS.standard, why: "" } });
       for await (const _ of agent.run("go"));
       const seen = JSON.stringify(requests[19]!.messages);
-      expect(seen.includes("on disk now")).toBe(local);
+      expect(seen.includes("on disk at this point")).toBe(local);
       expect(seen).toContain("cleared to save space");
     }
   });
@@ -214,7 +215,7 @@ describe("permission", () => {
 });
 
 describe("a step for notes before clearing", () => {
-  it("comes before output is cleared, offers only working_notes, and the turn goes on after it", async () => {
+  it("comes before output is cleared, runs only working_notes, and the turn goes on after it", async () => {
     const cwd = await tmp("noting");
     for (let i = 1; i <= 14; i++) await fs.writeFile(path.join(cwd, `f${i}.js`), `export function made${i}(a) {}\n${`// line of file ${i}\n`.repeat(400)}`);
     const requests: ChatRequest[] = [];
@@ -224,8 +225,7 @@ describe("a step for notes before clearing", () => {
       id: "s",
       async *chat(req): AsyncIterable<StreamEvent> {
         requests.push(structuredClone({ ...req, signal: undefined }));
-        const offered = (req.tools ?? []).map((t) => t.name);
-        if (offered.length === 1 && offered[0] === "working_notes") {
+        if (JSON.stringify(req.messages.at(-1)).includes("To make room, the output of these calls")) {
           // The first time a note, and a call it isn't offered; then nothing at all (not an answer: the task goes on).
           if (++notings === 1) {
             yield { type: "tool_call", call: { id: `n${notings}`, name: "working_notes", args: { add: ["f1.js exports made1(a)"] } } };
@@ -252,13 +252,15 @@ describe("a step for notes before clearing", () => {
     expect(reads).toBe(14);
     expect(notings).toBeGreaterThanOrEqual(2);
     const stubs = (r: ChatRequest) => JSON.stringify(r.messages).match(/cleared to save space/g)?.length ?? 0;
-    const noting = requests.flatMap((r, i) => ((r.tools ?? []).length === 1 ? [i] : []));
+    const noting = requests.flatMap((r, i) => (JSON.stringify(r.messages.at(-1)).includes("To make room, the output of these calls") ? [i] : []));
+    expect(noting.length).toBeGreaterThanOrEqual(2);
     for (const i of noting) {
+      // The same tools are offered (another list would change the start of the prompt).
+      expect(requests[i]!.tools).toEqual(requests[0]!.tools);
       // Told what is about to go; nothing more cleared yet; the step after clears it.
       expect(JSON.stringify(requests[i]!.messages)).toContain("To make room, the output of these calls is cleared from view at your next step");
       expect(stubs(requests[i]!)).toBe(stubs(requests[i - 1]!));
       expect(stubs(requests[i + 1]!)).toBeGreaterThan(stubs(requests[i]!));
-      expect((requests[i + 1]!.tools ?? []).length).toBeGreaterThan(1);
     }
     // The other call waited; the note stayed in view.
     expect(await fs.stat(path.join(cwd, "ran")).then(() => true, () => false)).toBe(false);
@@ -276,7 +278,7 @@ describe("an answer given in the step for notes", () => {
       id: "s",
       async *chat(req): AsyncIterable<StreamEvent> {
         rounds++;
-        if ((req.tools ?? []).length === 1) {
+        if (JSON.stringify(req.messages.at(-1)).includes("To make room, the output of these calls")) {
           yield { type: "text", text: "Here is what main.ts needs: everything." };
           yield { type: "done", stopReason: "end" };
           return;

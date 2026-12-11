@@ -499,16 +499,17 @@ export class Agent {
         ctx.mode = turnMode;
         // Before older output is cleared to make room, a step to keep in the working notes what is needed from it:
         // a model that has to read it all again later loses far more than this step costs. Never twice in a row.
+        // The tools offered stay the same (they come first in the prompt: another list would cost reading it all
+        // again); only working_notes runs in that step.
         const notesTool = this.toolsByName.get("working_notes");
-        const fullTokens = textMode ? 0 : estimateTokens(JSON.stringify(toSchemas(allTools)));
-        const due: { seq: number; call: string }[] = !justNoted && notesTool && (!this.runOpts.only || this.runOpts.only(notesTool)) ? this.memory.clearingDue(fullTokens) : [];
+        const schemas = textMode ? undefined : toSchemas(allTools);
+        const toolTokens = schemas?.length ? estimateTokens(JSON.stringify(schemas)) : 0;
+        const due: { seq: number; call: string }[] = !justNoted && notesTool && (!this.runOpts.only || this.runOpts.only(notesTool)) ? this.memory.clearingDue(toolTokens) : [];
         const noting: boolean = due.length > 0;
         justNoted = noting;
         this.notingStep = noting;
         if (noting) this.remind(noteFirst(due));
-        const tools = noting ? [notesTool!] : allTools;
-        const schemas = textMode ? undefined : toSchemas(tools);
-        const toolTokens = schemas?.length ? estimateTokens(JSON.stringify(schemas)) : 0;
+        const tools = allTools;
         const context = this.memory.context(toolTokens, { holdClearing: noting });
         const size = this.memory.lastSize;
         if (!size.fits && !saidTooBig) {
@@ -1169,5 +1170,5 @@ export class Agent {
 /** What comes before older output is cleared: which, and what to keep from it. */
 function noteFirst(due: { seq: number; call: string }[]): string {
   const list = due.slice(0, 25).map((d) => `- ${d.call} (recall id m${d.seq})`).join("\n") + (due.length > 25 ? `\n- and ${due.length - 25} more` : "");
-  return `[To make room, the output of these calls is cleared from view at your next step (recall can still open it):\n${list}\nKeep in your working notes now what you will need from it: what each file offers and the details you will use (names, signatures, line numbers), and what you have found or decided. This step offers only working_notes; you go on with the task at the next step. If you already have all you need, give your answer instead.]`;
+  return `[To make room, the output of these calls is cleared from view at your next step (recall can still open it):\n${list}\nKeep in your working notes now what you will need from it: what each file offers and the details you will use (names, signatures, line numbers), and what you have found or decided. In this step only working_notes runs; other calls wait for your next step. If you already have all you need, give your answer instead.]`;
 }
