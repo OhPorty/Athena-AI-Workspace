@@ -17,6 +17,8 @@ interface Job {
   dropped: number;
   exit?: number | string;
   started: number;
+  /** Why Athena stopped it, when Athena did (not the model, not the command itself). */
+  stoppedBecause?: string;
 }
 
 /** pkill -f looks at whole command lines: the one it is written in fits its own pattern. */
@@ -89,7 +91,7 @@ export class BackgroundJobs {
     const fresh = job.output.slice(job.readUpTo);
     job.readUpTo = job.output.length;
     const secs = Math.round((Date.now() - job.started) / 1000);
-    const status = job.exit === undefined ? `still running (${secs}s)` : `finished with exit code ${job.exit}${endedItself(job.command, job.exit)}`;
+    const status = job.exit === undefined ? `still running (${secs}s)` : job.stoppedBecause ? `stopped: ${job.stoppedBecause}` : `finished with exit code ${job.exit}${endedItself(job.command, job.exit)}`;
     const clip = fresh.length > 30_000 ? `[... ${fresh.length - 30_000} characters skipped ...]\n${fresh.slice(-30_000)}` : fresh;
     return `[${id}: ${status}]\n${clip.trimEnd() || "(no new output)"}`;
   }
@@ -112,11 +114,34 @@ export class BackgroundJobs {
 
   list(): string {
     if (!this.jobs.size) return "No background commands.";
-    return [...this.jobs.values()].map((j) => `${j.id}: ${j.exit === undefined ? "running" : `exited ${j.exit}`} · ${j.command}`).join("\n");
+    return [...this.jobs.values()].map((j) => `${j.id}: ${j.exit === undefined ? "running" : j.stoppedBecause ? `stopped (${j.stoppedBecause})` : `exited ${j.exit}`} · ${j.command}`).join("\n");
   }
 
-  stopAll() {
-    for (const id of this.jobs.keys()) this.kill(id);
+  /** Stop every command still running; `because` is what bash_output says of them afterwards. */
+  stopAll(because?: string) {
+    for (const job of this.jobs.values()) {
+      if (job.exit !== undefined) continue;
+      if (because) job.stoppedBecause = because;
+      this.kill(job.id);
+    }
+  }
+
+  private idle?: ReturnType<typeof setTimeout>;
+
+  /**
+   * Between turns: stop everything still running once the conversation has been idle for `minutes` (a dev server
+   * started for one look shouldn't run for days, and no model has to remember to stop it). A new turn calls busy().
+   */
+  idleAfter(minutes: number) {
+    this.busy();
+    if (!this.running().length) return;
+    this.idle = setTimeout(() => this.stopAll(`the conversation was idle for ${minutes} minutes after a turn ended`), minutes * 60_000);
+    this.idle.unref?.();
+  }
+
+  busy() {
+    if (this.idle) clearTimeout(this.idle);
+    this.idle = undefined;
   }
 }
 

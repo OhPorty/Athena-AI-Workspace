@@ -211,6 +211,8 @@ const OWN_CHECKS = new Set(["write", "edit", "rename"]);
 const SAME_ROUNDS = 3;
 
 /** Ends what is kept of a thought that went in circles. */
+/** Background commands (a dev server, a watcher) are stopped once a conversation has been idle this long after a turn. */
+export const BACKGROUND_IDLE_MINUTES = 30;
 const STOPPED_THOUGHT = "\n[…the same thought repeated; stopped]";
 const DRAFT_STOPPED = "\n[…stopped here: code goes into the file with write or edit]";
 const DRAFT_NOTE =
@@ -428,6 +430,7 @@ export class Agent {
   async *run(userText: string, signal?: AbortSignal, images?: ImagePart[], runOpts: RunOptions = {}): AsyncGenerator<AgentEvent> {
     this.runOpts = runOpts;
     this.recording = false;
+    this.background.busy();
     let end: { reason: string; error?: string } | undefined;
     try {
       for await (const ev of this.turn(userText, signal, images)) {
@@ -442,6 +445,7 @@ export class Agent {
       if (this.recording) this.memory.endTurnRecord(end?.reason ?? "interrupted", end?.error);
       this.recording = false;
       this.runOpts = {};
+      this.background.idleAfter(BACKGROUND_IDLE_MINUTES);
     }
   }
 
