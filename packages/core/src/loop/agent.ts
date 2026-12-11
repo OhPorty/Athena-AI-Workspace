@@ -212,6 +212,37 @@ const SAME_ROUNDS = 3;
 
 /** Ends what is kept of a thought that went in circles. */
 const STOPPED_THOUGHT = "\n[…the same thought repeated; stopped]";
+const DRAFT_STOPPED = "\n[…stopped here: code goes into the file with write or edit]";
+const DRAFT_NOTE =
+  "[You were writing the code out in your thinking. Write it with write or edit now instead: there it is written once, it lands in the file, and nothing in a file is lost when older output is cleared. Keep design decisions you will need later in your working notes.]";
+
+/** Lines that look like code rather than prose. */
+const CODE_LINE = /^\s*(?:(?:export|import|const|let|var|function|class|interface|type|enum|return|if|for|while|switch|case|async|await|public|private|protected|def|fn|pub|struct|impl|use)\b.*|.*[{};]\s*|[}\])]+[;,)]*\s*)$/;
+
+/**
+ * Code drafted in a thought: lines inside a fenced block, or lines shaped like code, until there are `lines` of them.
+ * Thinking about a design in words is not counted; writing the code itself out is.
+ */
+export class CodeWatch {
+  private rest = "";
+  private fenced = false;
+  private code = 0;
+
+  constructor(private readonly lines = 40) {}
+
+  add(chunk: string): boolean {
+    const parts = (this.rest + chunk).split("\n");
+    this.rest = parts.pop() ?? "";
+    for (const line of parts) {
+      if (/^\s*```/.test(line)) {
+        this.fenced = !this.fenced;
+        continue;
+      }
+      if (line.trim() && (this.fenced || CODE_LINE.test(line))) this.code++;
+    }
+    return this.code >= this.lines;
+  }
+}
 
 /**
  * Notices a reply going round in circles: the same passage, word for word, again and again. (Thinking models do
@@ -480,6 +511,7 @@ export class Agent {
     const pageFaults = new Set<string>();
     let textPlanAsked = false;
     let repeatsInARow = 0;
+    let draftedLast = false;
     let lastRound = "";
     let sameRounds = 0;
     let justNoted = false;
@@ -527,6 +559,12 @@ export class Agent {
         const textWatch = new RepeatWatch();
         const circleWatch = new CircleWatch();
         let circled = false;
+        // Code written out in a thought is written twice (the file's call has it again) and lost when older output
+        // is cleared, so the model writes it once more: a thought that drafts code is stopped, to write it with a tool.
+        // (Not right after such a stop: the model then thinks as it does.)
+        const canWrite = tools.some((t) => t.name === "write" || t.name === "edit");
+        const codeWatch = canWrite && !draftedLast ? new CodeWatch() : undefined;
+        let drafted = false;
         const round = new AbortController();
         const passAbort = () => round.abort();
         signal?.addEventListener("abort", passAbort);
@@ -565,6 +603,10 @@ export class Agent {
             } else if (ev.type === "thinking") {
               thinking += ev.text;
               yield ev;
+              if (codeWatch?.add(ev.text)) {
+                drafted = true;
+                break;
+              }
               if (thinkingWatch.add(ev.text) || (circled = circleWatch.add(ev.text))) {
                 repeated = "thinking";
                 break;
@@ -580,7 +622,17 @@ export class Agent {
           throw err;
         }
         this.memory.calibrate(usage?.inputTokens);
-        recordRound(signal?.aborted ? "aborted" : repeated ? "repeated" : stopReason);
+        recordRound(signal?.aborted ? "aborted" : repeated ? "repeated" : drafted ? "drafted" : stopReason);
+        draftedLast = drafted;
+        if (drafted && !signal?.aborted) {
+          round.abort();
+          signal?.removeEventListener("abort", passAbort);
+          // What it thought stays (the draft too: it can copy from it into the file); the reminder says where it goes.
+          this.memory.add({ role: "assistant", content: text, thinking: `${thinking.trimEnd()}${DRAFT_STOPPED}` });
+          this.remind(DRAFT_NOTE);
+          yield { type: "notice", text: "Athena was writing code in its thinking, so it was stopped and asked to write it to the file." };
+          continue;
+        }
         signal?.removeEventListener("abort", passAbort);
         if (repeated) {
           round.abort();
