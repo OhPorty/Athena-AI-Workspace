@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { PermissionMode, SessionControl, ThinkingLevel } from "@athena/core";
+import type { AgentEvent, PermissionMode, SessionControl, ThinkingLevel } from "@athena/core";
 import type { PendingQuestion, ServerMessage, SessionDetail, SessionSummary } from "@athena/server";
 import { api, ApiError, connect, type Me } from "./api.ts";
 import { FolderField } from "./FolderField.tsx";
@@ -403,7 +403,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
       let s: LiveState = { blocks: fromHistory(r ? messages.slice(0, r.fromMessage) : messages), busy: false, contextUsed: 0, plan: [] };
       if (r) {
         s = reduce(s, { type: "turn_start", text: r.text, images: r.images });
-        for (const event of r.events) s = reduce(s, { type: "event", event });
+        s = reduce(s, { type: "events", events: r.events });
         setStarted(r.startedAt);
       }
       dispatch({ type: "reset", blocks: s.blocks, busy: !!r, plan: s.plan });
@@ -428,7 +428,25 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
       if (waiting.current !== null) waiting.current.push(m);
       else handle(m);
     };
+    // Streamed text and thinking come many times a second: the page takes what arrived once a frame. Anything else
+    // takes what is waiting first, so the order stays as it was.
+    let deltas: AgentEvent[] = [];
+    let frame = 0;
+    const flush = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (!deltas.length) return;
+      const events = deltas;
+      deltas = [];
+      dispatch({ type: "events", events });
+    };
     const handle = (m: ServerMessage) => {
+      if (m.type === "event" && (m.event.type === "text" || m.event.type === "thinking")) {
+        deltas.push(m.event);
+        if (!frame) frame = requestAnimationFrame(flush);
+        return;
+      }
+      flush();
       switch (m.type) {
         case "turn_start":
           dispatch({ type: "turn_start", text: m.text, images: m.images });
@@ -479,6 +497,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
     load();
     return () => {
       alive = false;
+      if (frame) cancelAnimationFrame(frame);
       stream.current?.close();
     };
   }, [id, onChanged]);
@@ -588,7 +607,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
               </div>
             </div>
           ) : (
-            <Thread blocks={state.blocks} sessionId={id} onOpenPage={setPage} />
+            <Thread key={id} blocks={state.blocks} sessionId={id} onOpenPage={setPage} />
           )}
         </div>
 

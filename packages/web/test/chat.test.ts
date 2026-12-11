@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fromHistory, mainArg, reduce, type LiveState } from "../src/chat.ts";
+import type { AgentEvent } from "@athena/core";
+import { fromHistory, mainArg, mergeDeltas, reduce, type LiveState } from "../src/chat.ts";
 
 const empty: LiveState = { blocks: [], busy: false, contextUsed: 0, plan: [] };
 
@@ -89,5 +90,26 @@ describe("messages sent elsewhere", () => {
     st = reduce(st, { type: "user", text: "from here" });
     st = reduce(st, { type: "turn_start", text: "from here" });
     expect(st.blocks.filter((b) => b.k === "user")).toHaveLength(2);
+  });
+});
+
+describe("streamed text taken a frame at a time", () => {
+  it("comes out the same as event by event, with each run of pieces joined once", () => {
+    const events: AgentEvent[] = [
+      { type: "thinking", text: "Let me " },
+      { type: "thinking", text: "look." },
+      { type: "tool_start", call: { id: "c1", name: "read", args: { path: "a.ts" } } },
+      { type: "tool_end", call: { id: "c1", name: "read", args: { path: "a.ts" } }, result: { content: "x" }, ms: 1 },
+      { type: "text", text: "It " },
+      { type: "text", text: "works" },
+      { type: "text", text: "." },
+    ];
+    expect(mergeDeltas(events).map((e) => e.type)).toEqual(["thinking", "tool_start", "tool_end", "text"]);
+    const start: LiveState = { blocks: [], busy: true, contextUsed: 0, plan: [] };
+    const oneByOne = events.reduce((s, event) => reduce(s, { type: "event", event }), start);
+    const atOnce = reduce(start, { type: "events", events });
+    const strip = (s: LiveState) => s.blocks.map(({ id: _id, ...b }) => b);
+    expect(strip(atOnce)).toEqual(strip(oneByOne));
+    expect(strip(atOnce).at(-1)).toEqual({ k: "assistant", text: "It works.", live: true });
   });
 });

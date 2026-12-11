@@ -125,6 +125,8 @@ export type Action =
   | { type: "reset"; blocks: Block[]; busy: boolean; plan?: PlanStep[] }
   | { type: "user"; text: string; images?: Shown[] }
   | { type: "event"; event: AgentEvent }
+  /** Several events at once (streamed text arrives many times a second; the page takes it a frame at a time). */
+  | { type: "events"; events: AgentEvent[] }
   | { type: "turn_start"; text?: string; images?: { ref?: string; name?: string }[] }
   | { type: "note"; text: string; tone?: "error" | "dim" }
   | { type: "plan"; steps: PlanStep[] }
@@ -190,9 +192,22 @@ export function reduce(s: LiveState, a: Action): LiveState {
     }
     case "event":
       return applyEvent(s, a.event);
+    case "events":
+      return mergeDeltas(a.events).reduce(applyEvent, s);
     case "progress":
       return { ...s, blocks: s.blocks.map((b) => (b.k === "tool" && b.id === a.id ? { ...b, progress: a.text } : b)) };
   }
+}
+
+/** Pieces of text (or thinking) that follow one another, as one piece: the conversation is copied once for them. */
+export function mergeDeltas(events: AgentEvent[]): AgentEvent[] {
+  const out: AgentEvent[] = [];
+  for (const ev of events) {
+    const last = out.at(-1);
+    if ((ev.type === "text" || ev.type === "thinking") && last?.type === ev.type) out[out.length - 1] = { ...last, text: last.text + ev.text };
+    else out.push(ev);
+  }
+  return out;
 }
 
 function applyEvent(s: LiveState, ev: AgentEvent): LiveState {

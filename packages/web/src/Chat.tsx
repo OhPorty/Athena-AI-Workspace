@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -36,108 +36,145 @@ function group(blocks: Block[]): Item[] {
   return out;
 }
 
+/** How much of a long conversation shows at first; "Show earlier" brings the rest, a little at a time. */
+const SHOWN = 150;
+
 export function Thread({ blocks, sessionId, onOpenPage }: { blocks: Block[]; sessionId: string; onOpenPage: (page: { url: string; title: string }) => void }) {
+  const [shown, setShown] = useState(SHOWN);
   const items = group(blocks);
+  const start = Math.max(0, items.length - shown);
   // The avatar appears once at the start of each of Athena's replies.
   let previousWasAthena = false;
+  const rows = items.map((item, index) => {
+    // Text that leads straight into tool work is narration ("I'll look at greet.py first"); the rest is an answer.
+    const next = items[index + 1];
+    const narration = item.kind === "block" && item.block.k === "assistant" && next?.kind === "activity";
+    const isUser = item.kind === "block" && item.block.k === "user";
+    const isNote = item.kind === "block" && item.block.k === "note";
+    const showAvatar = !isUser && !isNote && !previousWasAthena;
+    previousWasAthena = !isUser && !isNote ? true : isUser ? false : previousWasAthena;
+    if (index < start) return null;
+    return <ThreadItem key={item.kind === "activity" ? item.id : item.block.id} item={item} avatar={showAvatar} narration={narration} sessionId={sessionId} onOpenPage={onOpenPage} />;
+  });
   return (
     <div className="thread">
-      {items.map((item, index) => {
-        // Text that leads straight into tool work is narration ("I'll look at greet.py first"); the rest is an answer.
-        const next = items[index + 1];
-        const narration = item.kind === "block" && item.block.k === "assistant" && next?.kind === "activity";
-        const isUser = item.kind === "block" && item.block.k === "user";
-        const isNote = item.kind === "block" && item.block.k === "note";
-        const showAvatar = !isUser && !isNote && !previousWasAthena;
-        previousWasAthena = !isUser && !isNote ? true : isUser ? false : previousWasAthena;
-        if (item.kind === "activity") {
-          return (
-            <Row key={item.id} avatar={showAvatar}>
-              <Activity entries={item.entries} />
-            </Row>
-          );
-        }
-        const b = item.block;
-        switch (b.k) {
-          case "plan":
-            return (
-              <Row key={b.id} avatar={showAvatar}>
-                <PlanCard steps={b.steps} />
-              </Row>
-            );
-          case "page": {
-            const url = `/api/sessions/${sessionId}/page?path=${encodeURIComponent(b.path)}`;
-            return (
-              <Row key={b.id} avatar={showAvatar}>
-                <button className="page-card" onClick={() => onOpenPage({ url, title: b.title })}>
-                  <span className="page-card-icon">
-                    <PageIcon />
-                  </span>
-                  <span className="page-card-text">
-                    <span className="page-card-title">{b.title}</span>
-                    <span className="page-card-sub">{b.path} · open</span>
-                  </span>
-                </button>
-              </Row>
-            );
-          }
-          case "memory":
-            return (
-              <Row key={b.id} avatar={showAvatar}>
-                <a className="memory-line" href="/memory" onClick={(e) => (e.preventDefault(), history.pushState(null, "", "/memory"), dispatchEvent(new PopStateEvent("popstate")))}>
-                  <MemoryIcon />
-                  <span>{b.text}</span>
-                </a>
-              </Row>
-            );
-          case "files":
-            return (
-              <Row key={b.id} avatar={showAvatar}>
-                <FileCards sessionId={sessionId} files={b.files} />
-              </Row>
-            );
-          case "user":
-            return (
-              <div key={b.id} className="msg-user">
-                {b.images && (
-                  <div className="msg-images">
-                    {b.images.map((im, i) => (
-                      <a key={i} href={im.src} target="_blank" rel="noreferrer" title={im.name}>
-                        <img src={im.src} alt={im.name ?? "Attached image"} loading="lazy" />
-                      </a>
-                    ))}
-                  </div>
-                )}
-                {b.text}
-              </div>
-            );
-          case "assistant":
-            return (
-              <Row key={b.id} avatar={showAvatar}>
-                {b.collapsed ? (
-                  <Collapsed text={b.text} />
-                ) : (
-                  <div className={`msg-assistant ${narration ? "narration" : "bubble-athena"}`}>
-                    <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}>
-                      {b.text}
-                    </Markdown>
-                  </div>
-                )}
-              </Row>
-            );
-          case "thinking":
-            return null; // always part of an activity
-          case "note":
-            return (
-              <div key={b.id} className={`note ${b.tone === "error" ? "error" : ""}`}>
-                {b.text}
-              </div>
-            );
-        }
-      })}
+      {start > 0 && (
+        <button className="btn show-earlier" onClick={() => setShown((n) => n + SHOWN * 2)}>
+          Show earlier ({start} more)
+        </button>
+      )}
+      {rows}
     </div>
   );
 }
+
+interface ItemProps {
+  item: Item;
+  avatar: boolean;
+  narration: boolean;
+  sessionId: string;
+  onOpenPage: (page: { url: string; title: string }) => void;
+}
+
+/** The same item: the same block, or an activity of the same entries (blocks are never changed in place). */
+function sameItem(a: Item, b: Item): boolean {
+  if (a.kind === "block" || b.kind === "block") return a.kind === b.kind && (a as { block: Block }).block === (b as { block: Block }).block;
+  return a.entries.length === b.entries.length && a.entries.every((e, i) => e === b.entries[i]);
+}
+
+/**
+ * One entry of the conversation. Drawn again only when it changed: as a reply streams in, the rest of a long
+ * conversation (and its Markdown) stays as it is.
+ */
+const ThreadItem = memo(
+  function ThreadItem({ item, avatar: showAvatar, narration, sessionId, onOpenPage }: ItemProps) {
+    if (item.kind === "activity") {
+      return (
+        <Row avatar={showAvatar}>
+          <Activity entries={item.entries} />
+        </Row>
+      );
+    }
+    const b = item.block;
+    switch (b.k) {
+      case "plan":
+        return (
+          <Row avatar={showAvatar}>
+            <PlanCard steps={b.steps} />
+          </Row>
+        );
+      case "page": {
+        const url = `/api/sessions/${sessionId}/page?path=${encodeURIComponent(b.path)}`;
+        return (
+          <Row avatar={showAvatar}>
+            <button className="page-card" onClick={() => onOpenPage({ url, title: b.title })}>
+              <span className="page-card-icon">
+                <PageIcon />
+              </span>
+              <span className="page-card-text">
+                <span className="page-card-title">{b.title}</span>
+                <span className="page-card-sub">{b.path} · open</span>
+              </span>
+            </button>
+          </Row>
+        );
+      }
+      case "memory":
+        return (
+          <Row avatar={showAvatar}>
+            <a className="memory-line" href="/memory" onClick={(e) => (e.preventDefault(), history.pushState(null, "", "/memory"), dispatchEvent(new PopStateEvent("popstate")))}>
+              <MemoryIcon />
+              <span>{b.text}</span>
+            </a>
+          </Row>
+        );
+      case "files":
+        return (
+          <Row avatar={showAvatar}>
+            <FileCards sessionId={sessionId} files={b.files} />
+          </Row>
+        );
+      case "user":
+        return (
+          <div className="msg-user">
+            {b.images && (
+              <div className="msg-images">
+                {b.images.map((im, i) => (
+                  <a key={i} href={im.src} target="_blank" rel="noreferrer" title={im.name}>
+                    <img src={im.src} alt={im.name ?? "Attached image"} loading="lazy" />
+                  </a>
+                ))}
+              </div>
+            )}
+            {b.text}
+          </div>
+        );
+      case "assistant":
+        return (
+          <Row avatar={showAvatar}>
+            {b.collapsed ? (
+              <Collapsed text={b.text} />
+            ) : (
+              <div className={`msg-assistant ${narration ? "narration" : "bubble-athena"}`}>
+                <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true }]]}>
+                  {b.text}
+                </Markdown>
+              </div>
+            )}
+          </Row>
+        );
+      case "thinking":
+        return null; // always part of an activity
+      case "note":
+        return (
+          <div className={`note ${b.tone === "error" ? "error" : ""}`}>
+            {b.text}
+          </div>
+        );
+    }
+  },
+  (a, b) => a.avatar === b.avatar && a.narration === b.narration && a.sessionId === b.sessionId && a.onOpenPage === b.onOpenPage && sameItem(a.item, b.item),
+);
 
 function Row({ avatar, children }: { avatar: boolean; children: React.ReactNode }) {
   return (
