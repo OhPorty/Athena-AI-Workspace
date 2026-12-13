@@ -34,8 +34,6 @@ export interface SessionDetail extends SessionSummary {
   maxContextWindow?: number;
   /** False when the model doesn't think. */
   supportsThinking?: boolean;
-  /** Default thinks while a turn is planned and acts quickly after tool results (local engines). */
-  stepThinking?: boolean;
   /** False when the model can't see images. */
   supportsVision?: boolean;
   /** A settings change waiting for the running turn to end. */

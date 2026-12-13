@@ -26,25 +26,6 @@ function key(cfg: { apiKey?: string; apiKeyEnv?: string }, name: string): string
   return k;
 }
 
-/**
- * An engine running on the person's own computers: Ollama, or an OpenAI-compatible server on this computer or the
- * local network (llama.cpp, Apollo, LM Studio, vLLM), not a hosted service.
- */
-export function isLocalEngine(cfg: ProviderConfig): boolean {
-  if (cfg.type === "ollama") return true;
-  if (cfg.type !== "openai-compat") return false;
-  let host: string;
-  try {
-    host = new URL(cfg.baseUrl).hostname.replace(/^\[|\]$/g, "");
-  } catch {
-    return false;
-  }
-  return (
-    host === "localhost" || host.endsWith(".local") || host === "::1" || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host) || !host.includes(".")
-  );
-}
-
 export function createProvider(name: string, cfg: ProviderConfig): Provider {
   switch (cfg.type) {
     case "ollama":

@@ -38,7 +38,7 @@ import { MemoryStore, workspaceHash, type SessionInfo, type SessionSettings } fr
 import { modelSummarizer, type Summarizer } from "./memory/summarize.ts";
 import { PERMISSION_MODES, type PermissionMode } from "./permissions/modes.ts";
 import { buildSystemPrompt } from "./prompt/system.ts";
-import { createProvider, isLocalEngine, resolveModel, type ModelInfo, type Provider, type ThinkingLevel } from "./providers/index.ts";
+import { createProvider, resolveModel, type ModelInfo, type Provider, type ThinkingLevel } from "./providers/index.ts";
 import { githubRepoTool } from "./tools/github.ts";
 import { showFileTool } from "./tools/show.ts";
 import { coreTools, type PermissionRequest, type PlanDecision, type Tool } from "./tools/index.ts";
@@ -130,8 +130,6 @@ export interface ConversationSettings {
   maxContextWindow?: number;
   /** False when the model doesn't think, so a thinking level does nothing. */
   supportsThinking?: boolean;
-  /** Default means more thinking where a turn is planned, less after tool results (local engines). */
-  stepThinking?: boolean;
   /** False when the model can't see images; undefined when unknown. */
   supportsVision?: boolean;
   tier: string;
@@ -177,8 +175,6 @@ interface ModelChoice {
   defaultWindow: number;
   /** The most it can be: servers such as llama.cpp and Strata run with a fixed window and refuse longer prompts. */
   maxWindow: number;
-  /** With no thinking level chosen: high where a turn is planned, low after tool results (local engines only). */
-  stepThinking?: { first: ThinkingLevel; after: ThinkingLevel };
 }
 
 async function chooseModel(config: AthenaConfig, wanted: string, given?: Provider): Promise<ModelChoice> {
@@ -194,9 +190,7 @@ async function chooseModel(config: AthenaConfig, wanted: string, given?: Provide
   const setsWindow = providerCfg.type === "ollama" || (providerCfg.type === "openai-compat" && !!providerCfg.loadUrl);
   const maxWindow = providerCfg.type === "openai-compat" && info.contextWindow ? info.contextWindow : Infinity;
   const defaultWindow = override.contextWindow ?? config.contextWindow ?? (setsWindow ? undefined : info.contextWindow) ?? 32768;
-  // A local model left to itself may think for tens of thousands of tokens before every step (Qwen4's default is high).
-  const stepThinking = isLocalEngine(providerCfg) && info.supportsThinking !== false ? { first: "high" as const, after: "low" as const } : undefined;
-  return { providerName, model, spec, provider, info, profile: buildProfile(providerName, info, override), override, defaultWindow: Math.min(defaultWindow, maxWindow), maxWindow, stepThinking };
+  return { providerName, model, spec, provider, info, profile: buildProfile(providerName, info, override), override, defaultWindow: Math.min(defaultWindow, maxWindow), maxWindow };
 }
 
 export async function createAgent(opts: CreateAgentOptions): Promise<AgentSession> {
@@ -382,7 +376,6 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     },
     contextWindow,
     thinking,
-    stepThinking: current.stepThinking,
     temperature: current.override.temperature,
     sampling: current.override.sampling,
     wrapShell: opts.wrapShell,
@@ -444,7 +437,6 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     contextWindow,
     maxContextWindow: current.info.contextWindow,
     supportsThinking: current.info.supportsThinking,
-    stepThinking: !!current.stepThinking,
     supportsVision: current.info.supportsVision,
     tier: current.profile.tier,
     tierWhy: current.profile.why,
@@ -471,7 +463,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
         // A window the person chose stays; otherwise the new model's own default applies.
         contextWindow = Math.min(userWindow ?? current.defaultWindow, current.maxWindow);
         if (update.thinking === undefined && !session!.settings?.thinking) thinking = current.override.thinking;
-        agent.configure({ provider: current.provider, model: current.model, profile: current.profile, contextWindow, stepThinking: current.stepThinking ?? null, temperature: current.override.temperature, sampling: current.override.sampling });
+        agent.configure({ provider: current.provider, model: current.model, profile: current.profile, contextWindow, temperature: current.override.temperature, sampling: current.override.sampling });
       }
       if (update.contextWindow) {
         if (!Number.isFinite(update.contextWindow) || update.contextWindow < 2048) throw new Error("The context window must be at least 2048 tokens.");

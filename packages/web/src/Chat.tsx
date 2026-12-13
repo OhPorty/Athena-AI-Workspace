@@ -364,8 +364,6 @@ export interface ComposerSettings {
   contextWindow: number;
   maxContextWindow?: number;
   supportsThinking?: boolean;
-  /** Default thinks while a turn is planned and acts quickly after tool results. */
-  stepThinking?: boolean;
   /** False when the model can't see images. */
   supportsVision?: boolean;
 }
@@ -608,10 +606,10 @@ export function Composer({
                 options={(["default", "off", "low", "medium", "high"] as const).map((v) => ({
                   value: v,
                   disabled: settings.supportsThinking === false && v !== "default",
-                  label: v === "default" && settings.stepThinking ? "Default" : THINK_LABEL[v],
-                  hint: v === "default" ? (settings.stepThinking ? "high while planning a turn, low after tool results" : "let the model decide") : undefined,
+                  label: THINK_LABEL[v],
+                  hint: v === "default" ? "let the model decide" : undefined,
                 }))}
-                trigger={<span className={`chip ${settings.supportsThinking === false ? "muted-chip" : ""}`}>Thinking: {thinkValue === "default" && settings.stepThinking ? "Default" : THINK_LABEL[thinkValue]}</span>}
+                trigger={<span className={`chip ${settings.supportsThinking === false ? "muted-chip" : ""}`}>Thinking: {THINK_LABEL[thinkValue]}</span>}
               />
               <Menu
                 id="context-menu"

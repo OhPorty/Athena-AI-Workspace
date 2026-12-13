@@ -266,37 +266,3 @@ describe("sessions keep their mode", () => {
   });
 });
 
-describe("thinking by step", () => {
-  it("thinks more where a turn is planned than after tool results, unless the person chose a level", async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-steps-"));
-    const turn = (): StreamEvent[][] => [
-      [call("1", "read", { path: "a.txt" }), done()],
-      [call("2", "read", { path: "a.txt" }), done()],
-      [{ type: "text", text: "Done." }, done("end")],
-    ];
-    await fs.writeFile(path.join(dir, "a.txt"), "x");
-    const provider = scripted([...turn(), ...turn(), ...turn()]);
-    const agent = new Agent({
-      provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", mode: "full-auto", ask: async () => true,
-      profile: buildProfile("ollama", { id: "big-70b" }),
-      stepThinking: { first: "high", after: "low" },
-    });
-    await collect(agent.run("look at a.txt"));
-    await collect(agent.run("and again"));
-    expect(provider.requests.map((r) => r.thinking)).toEqual(["high", "low", "low", "high", "low", "low"]);
-    agent.configure({ thinking: "medium" }); // chosen in the composer
-    await collect(agent.run("once more"));
-    expect(provider.requests.slice(6).map((r) => r.thinking)).toEqual(["medium", "medium", "medium"]);
-  });
-
-  it("is only for engines on the person's own computers", async () => {
-    const { isLocalEngine } = await import("../src/providers/index.ts");
-    const compat = (baseUrl: string) => ({ type: "openai-compat" as const, baseUrl });
-    expect(isLocalEngine({ type: "ollama" })).toBe(true);
-    for (const local of ["http://127.0.0.1:11435", "http://localhost:8080/v1", "http://192.168.1.125:11435/v1", "http://10.0.0.5/v1", "http://172.20.1.1/v1", "http://homebox:8080", "http://gpu.local/v1", "http://[::1]:8080"]) {
-      expect(isLocalEngine(compat(local)), local).toBe(true);
-    }
-    for (const hosted of ["https://openrouter.ai/api/v1", "https://api.openai.com/v1", "http://172.32.0.1/v1"]) expect(isLocalEngine(compat(hosted)), hosted).toBe(false);
-    expect(isLocalEngine({ type: "anthropic", apiKey: "k" })).toBe(false);
-  });
-});
