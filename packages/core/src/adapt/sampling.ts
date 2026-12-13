@@ -9,6 +9,8 @@ import type { Sampling, ThinkingLevel } from "../providers/types.ts";
 const PUBLISHED: { model: RegExp; thinking: Sampling }[] = [
   // huggingface.co/Qwen/Qwen3.6-35B-A3B, "precise coding tasks", with thinking.
   { model: /qwen-?3\.6[-:_ ]35b-a3b/i, thinking: { temperature: 0.6, topP: 0.95, topK: 20, minP: 0, presencePenalty: 0, repeatPenalty: 1 } },
+  // huggingface.co/Qwen/Qwen4-35B-A3B, thinking (its one set for it; fine-tunes such as Swift-Qwen4 keep the base's).
+  { model: /qwen-?4[-:_ ]35b-a3b/i, thinking: { temperature: 1.0, topP: 0.95, topK: 20, minP: 0, presencePenalty: 0, repeatPenalty: 1 } },
 ];
 
 /** The person's own settings win, one by one, over the published ones. Undefined when there are neither. */

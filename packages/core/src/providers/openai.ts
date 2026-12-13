@@ -42,6 +42,8 @@ export class OpenAICompatProvider implements Provider {
   private baseUrl: string;
   private headers: Record<string, string>;
   private noThinkingFields = new Set<string>();
+  /** Models whose server refused top_k, min_p or repeat_penalty: they go without them from then on. */
+  private noExtraSampling = new Set<string>();
   /**
    * The field each model's thinking arrived in. Thinking from earlier in the turn goes back in the same field,
    * so a server only ever gets a field it uses itself (null: it refused even that).
@@ -124,7 +126,7 @@ export class OpenAICompatProvider implements Provider {
       tools: req.tools?.length
         ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
         : undefined,
-      ...samplingFields(req),
+      ...samplingFields(req, !this.noExtraSampling.has(req.model)),
       ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
       ...(this.noThinkingFields.has(req.model) ? {} : thinkingFields(req.thinking, this.effortLevels.get(req.model))),
     };
@@ -133,6 +135,13 @@ export class OpenAICompatProvider implements Provider {
     try {
       stream = await postStream(`${this.baseUrl}/chat/completions`, body, this.headers, req.signal);
     } catch (err) {
+      // A server that doesn't take top_k, min_p or repeat_penalty (hosted ones refuse them by name) gets the request
+      // again without them, and never again; local engines (llama.cpp, vLLM) take them.
+      if (!this.noExtraSampling.has(req.model) && EXTRA_SAMPLING.some((f) => f in body) && err instanceof ProviderError && (err.status === 400 || err.status === 422) && /top_k|min_p|repeat_penalty/i.test(err.message)) {
+        this.noExtraSampling.add(req.model);
+        yield* this.chat(req);
+        return;
+      }
       // A template that takes other thinking levels than asked says which: the request goes again with the closest
       // one (before the checks below, which would take this for a refusal of thinking itself).
       const levels = err instanceof ProviderError && (err.status === 400 || err.status === 422) ? supportedEffortLevels(err.message) : undefined;
@@ -325,10 +334,21 @@ export function supportedEffortLevels(message: string): string[] | undefined {
   return m ? m[1]!.split(",").map((l) => l.trim().toLowerCase()).filter(Boolean) : undefined;
 }
 
-/** Only the fields every server of this kind knows: hosted ones refuse the rest (top_k, min_p, repeat_penalty). */
-function samplingFields(req: ChatRequest): Record<string, number> {
+/** Fields not every server of this kind knows: local engines take them, hosted ones may refuse them. */
+const EXTRA_SAMPLING = ["top_k", "min_p", "repeat_penalty"];
+
+/**
+ * The sampling settings asked for. top_k, min_p and repeat_penalty go too unless the server refused them (`extra`):
+ * left out, a local engine uses its own defaults (llama.cpp: min_p 0.05), not what the model's makers published.
+ */
+function samplingFields(req: ChatRequest, extra: boolean): Record<string, number> {
   const s = req.sampling ?? {};
-  const all = { temperature: req.temperature ?? s.temperature, top_p: s.topP, presence_penalty: s.presencePenalty };
+  const all = {
+    temperature: req.temperature ?? s.temperature,
+    top_p: s.topP,
+    presence_penalty: s.presencePenalty,
+    ...(extra ? { top_k: s.topK, min_p: s.minP, repeat_penalty: s.repeatPenalty } : {}),
+  };
   return Object.fromEntries(Object.entries(all).filter((e): e is [string, number] => e[1] !== undefined));
 }
 

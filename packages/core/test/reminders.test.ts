@@ -123,6 +123,8 @@ describe("sampling", () => {
     expect(samplingFor("qwen3.6:35b-a3b", "off")).toBeUndefined(); // published for thinking
     expect(samplingFor("qwen3.6:35b-a3b", "high", { temperature: 0.3 })).toEqual({ ...qwen, temperature: 0.3 });
     expect(samplingFor("other", undefined, { topK: 40 })).toEqual({ topK: 40 });
+    const qwen4 = { temperature: 1.0, topP: 0.95, topK: 20, minP: 0, presencePenalty: 0, repeatPenalty: 1 };
+    for (const m of ["unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M", "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_XXS", "qwen4:35b-a3b"]) expect(samplingFor(m, undefined), m).toEqual(qwen4);
   });
 
   it("goes with the agent's requests, and a switched model gets its own", async () => {
@@ -148,9 +150,26 @@ describe("sampling", () => {
     expect((await bodyOf(new OllamaProvider(), { sampling: qwen })).options).toEqual({ num_ctx: 32768, temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0, repeat_penalty: 1 });
     expect((await bodyOf(new OllamaProvider(), { sampling: qwen, temperature: 0.1 })).options.temperature).toBe(0.1);
     expect((await bodyOf(new OllamaProvider(), {})).options).toEqual({ num_ctx: 32768 });
+    // Local engines take top_k, min_p and repeat_penalty; left out, llama.cpp would use its own min_p of 0.05.
     const b = await bodyOf(new OpenAICompatProvider({ baseUrl: "http://x/v1" }), { sampling: qwen });
-    expect(b).toMatchObject({ temperature: 0.6, top_p: 0.95, presence_penalty: 0 });
-    for (const k of ["top_k", "min_p", "repeat_penalty"]) expect(b).not.toHaveProperty(k);
+    expect(b).toMatchObject({ temperature: 0.6, top_p: 0.95, presence_penalty: 0, top_k: 20, min_p: 0, repeat_penalty: 1 });
     expect(await bodyOf(new OpenAICompatProvider({ baseUrl: "http://x/v1" }), {})).not.toHaveProperty("top_p");
+  });
+
+  it("goes again without top_k, min_p and repeat_penalty when a server refuses them, and without them from then on", async () => {
+    const bodies: any[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      if (bodies.length === 1) return new Response(JSON.stringify({ error: { message: "Unrecognized request argument supplied: top_k" } }), { status: 400 });
+      return new Response("data: [DONE]\n\n");
+    }));
+    const p = new OpenAICompatProvider({ baseUrl: "http://x/v1" });
+    for (let i = 0; i < 2; i++) for await (const _ of p.chat({ model: "m", messages: [{ role: "user", content: "x" }], sampling: qwen }));
+    expect(bodies).toHaveLength(3);
+    expect(bodies[0]).toHaveProperty("top_k", 20);
+    for (const b of bodies.slice(1)) {
+      expect(b).toMatchObject({ temperature: 0.6, top_p: 0.95 });
+      for (const k of ["top_k", "min_p", "repeat_penalty"]) expect(b).not.toHaveProperty(k);
+    }
   });
 });
