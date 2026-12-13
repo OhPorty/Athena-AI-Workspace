@@ -89,6 +89,20 @@ describe("ConversationMemory: current turn", () => {
     expect(mem.recall({ id: "m2" })).toContain("x".repeat(100));
   });
 
+  it("clears the newer results too, all but the latest, before a prompt would go past the window", () => {
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 8192 });
+    mem.beginTurn("read them");
+    // Each result within its share of the window, but with many tools described the newest two no longer fit.
+    for (let i = 1; i <= 4; i++) round(mem, i, "x".repeat(3300));
+    const out = mem.context(5900);
+    expect(mem.lastSize.tokens + 5900).toBeLessThanOrEqual(8192 - 1024);
+    // The latest result stays whole, word for word; the one before it is cleared, not shortened.
+    const tools = toolContents(out);
+    expect(tools.at(-1)).toBe(`4:${"x".repeat(3298)}`);
+    expect(tools.at(-2)).toMatch(/^\[read output cleared/);
+    expect(tools.some((c) => c.includes("characters cut here"))).toBe(false);
+  });
+
   it("clips one huge result, and clears all but the newest when that is what it takes", () => {
     const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 4000 });
     mem.beginTurn("go");

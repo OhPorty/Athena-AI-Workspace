@@ -372,6 +372,10 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     const room = window - this.replyRoom(window) - toolTokens;
     const budget = Math.min(window * this.opts.policy.budgetShare, MAX_BUDGET, room);
     if (!holdClearing && size(out) > budget && this.clearResults((size(out) - budget * CLEAR_TO) / this.scale)) out = this.assemble();
+    // Still more than the window takes with the reply's room (the newest results and the calls that made them can be
+    // whole files): clear the newer ones too, all but the latest. What they held is on disk or recallable, word for
+    // word, which a shortened copy isn't. Even in a step held for notes: a prompt past the window can't be sent at all.
+    if (size(out) > room && this.clearResults((size(out) - room) / this.scale, 1)) out = this.assemble();
     // Past what fits, engines cut the start of the prompt (or refuse it), so give things up here first, in order:
     // long results, then old thinking, then long answers of earlier turns. All of it stays recallable.
     const maxChars = this.maxResultChars();
@@ -523,9 +527,12 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     ].filter(Boolean).join("\n");
   }
 
-  /** Clear older tool results of the current turn, oldest first, until about `tokens` are saved. False when none could be. */
-  private clearResults(tokens: number): boolean {
-    const victims = this.pickVictims(tokens);
+  /**
+   * Clear older tool results of the current turn, oldest first, until about `tokens` are saved, keeping the newest
+   * `keep` of them. False when none could be.
+   */
+  private clearResults(tokens: number, keep = KEEP_RESULTS): boolean {
+    const victims = this.pickVictims(tokens, keep);
     if (!victims.length) return false;
     for (const v of victims) v.compacted = true;
     const text = this.keptState();
@@ -534,8 +541,8 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     return true;
   }
 
-  /** The older tool results of the current turn that clearing about `tokens` takes, oldest first. */
-  private pickVictims(tokens: number): StoredMessage[] {
+  /** The older tool results of the current turn that clearing about `tokens` takes, oldest first, past the newest `keep`. */
+  private pickVictims(tokens: number, keep = KEEP_RESULTS): StoredMessage[] {
     const results = this.entries.filter((e) => e.turn === this.turn && e.message.role === "tool" && e.message.toolName !== REMINDER);
     const calls = new Map<string, { call: ToolCall; thinking: number }>();
     for (const e of this.entries) {
@@ -547,7 +554,7 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     let saved = 0;
     // The model's latest notes stay in view; earlier lists of them are out of date anyway.
     const latestNotes = results.findLast((e) => e.message.role === "tool" && e.message.toolName === "working_notes" && !e.message.isError);
-    for (const e of results.slice(0, -KEEP_RESULTS)) {
+    for (const e of results.slice(0, -keep)) {
       if (saved >= tokens) break;
       if (e.compacted || e.message.role !== "tool" || e === latestNotes) continue;
       const made = calls.get(e.message.toolCallId);
