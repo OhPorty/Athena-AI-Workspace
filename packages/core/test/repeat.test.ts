@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProfile } from "../src/adapt/profile.ts";
-import { Agent, CircleWatch, CodeWatch, RepeatWatch, type AgentEvent } from "../src/loop/agent.ts";
+import { Agent, CircleWatch, RepeatWatch, type AgentEvent } from "../src/loop/agent.ts";
 import type { ChatRequest, Provider, StreamEvent } from "../src/providers/types.ts";
 import { coreTools } from "../src/tools/index.ts";
 
@@ -135,36 +135,16 @@ describe("a reply that repeats itself", () => {
 describe("code written out in a thought", () => {
   const draft = (n: number) => ["```ts", ...Array.from({ length: n }, (_, i) => `export const node${i} = { id: "n${i}", respawn: ${i} };`), "```"].join("\n");
 
-  it("is noticed once it is code, fenced or not, and not while the design is in words", () => {
-    const words = new CodeWatch();
-    const design = Array.from({ length: 80 }, (_, i) => `Step ${i}: the registry keeps each node by id, and nodes.ts places them per chunk with a seeded generator.`).join("\n");
-    expect(words.add(design + "\n")).toBe(false);
-    const fenced = new CodeWatch();
-    expect(fenced.add(draft(20) + "\n")).toBe(false);
-    expect(fenced.add(draft(25) + "\n")).toBe(true);
-    const bare = new CodeWatch();
-    const code = Array.from({ length: 45 }, (_, i) => (i % 3 === 0 ? `function f${i}(a: number) {` : i % 3 === 1 ? `  return a + ${i};` : "}")).join("\n");
-    expect(bare.add(code + "\n")).toBe(true);
-  });
-
-  it("is stopped, the model is asked to write it to the file, and the turn goes on", async () => {
+  it("is the model's own thinking: it runs to the end, and the call it leads to is made", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-draft-"));
-    const requests: ChatRequest[] = [];
     let n = 0;
     const provider: Provider = {
       id: "s",
-      async *chat(req): AsyncIterable<StreamEvent> {
-        requests.push(structuredClone({ ...req, signal: undefined }));
+      async *chat(): AsyncIterable<StreamEvent> {
         n++;
         if (n === 1) {
           yield { type: "thinking", text: "The design: a registry of node defs.\n" };
-          // Streamed in pieces, as a model writes it; nothing after the stop is taken.
           for (const line of draft(60).split("\n")) yield { type: "thinking", text: `${line}\n` };
-          yield { type: "tool_call", call: { id: "late", name: "bash", args: { command: "touch late" } } };
-          yield { type: "done", stopReason: "tool_calls" };
-        } else if (n === 2) {
-          // Right after the stop it may think in code once more: that round runs as it is.
-          yield { type: "thinking", text: draft(50) + "\n" };
           yield { type: "tool_call", call: { id: "w", name: "write", args: { path: "resources.ts", content: draft(60) } } };
           yield { type: "done", stopReason: "tool_calls" };
         } else {
@@ -177,14 +157,9 @@ describe("code written out in a thought", () => {
     const agent = new Agent({ provider, model: "m", tools: coreTools, cwd: dir, systemPrompt: "s", ask: async () => true, mode: "full-auto", profile: buildProfile("ollama", { id: "big-70b" }) });
     const events: AgentEvent[] = [];
     for await (const ev of agent.run("build step 1")) events.push(ev);
-    expect(events.find((e) => e.type === "notice")).toMatchObject({ text: "Athena was writing code in its thinking, so it was stopped and asked to write it to the file." });
+    expect(events.some((e) => e.type === "notice")).toBe(false);
     expect(events.at(-1)).toMatchObject({ type: "turn_end", reason: "done" });
-    // The call after the stop was never made; the file was written.
-    expect(await fs.stat(path.join(dir, "late")).then(() => true, () => false)).toBe(false);
     expect(await fs.readFile(path.join(dir, "resources.ts"), "utf8")).toContain("node59");
-    const second = JSON.stringify(requests[1]!.messages);
-    expect(second).toContain("You were writing the code out in your thinking. Write it with write or edit now instead");
-    expect(second).toContain("stopped here: code goes into the file with write or edit");
-    expect(requests).toHaveLength(3);
+    expect(n).toBe(2);
   });
 });
