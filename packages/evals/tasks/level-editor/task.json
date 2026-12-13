@@ -1,9 +1,9 @@
 {
-  "title": "Build a multi-file browser level editor (long task, small window)",
+  "title": "Build a multi-file browser level editor (long task, 16k window)",
   "prompt": "Build a tile-map level editor that runs in the browser: index.html plus ES modules, no build step and no libraries. Features: a grid map you paint by picking a tile from a palette (grass, water, wall, sand, spawn); undo and redo; save the map to JSON and load it back; and a play mode where a character starts on the spawn tile, walks with the arrow keys, and can't enter water or walls. Keep the logic testable without a browser: map.js exports createMap(width, height), returning a map with paint(x, y, tile), get(x, y), undo(), redo() and toJSON(), and exports fromJSON(json); play.js exports canEnter(map, x, y) and step(map, pos, dir), where pos is {x, y}, dir is \"up\", \"down\", \"left\" or \"right\", and step returns the new position.",
   "permission": "allow",
   "check": "node --test hidden/*.mjs",
-  "contextWindow": 32768,
+  "contextWindow": 16384,
   "page": {
     "file": "index.html",
     "shots": [
