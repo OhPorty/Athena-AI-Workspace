@@ -1,0 +1,8 @@
+{
+  "title": "Build a good-looking Three.js scene (judged on the rendered page)",
+  "prompt": "In index.html, build a Three.js scene of a small island at dusk: water with moving waves, a few low-poly palm trees swaying in the wind, a lighthouse whose beam sweeps across the sea, and stars appearing as the sky darkens. Slow orbiting camera.\n\nthree.js 0.187.0 is in lib/three (lib/three/build/three.module.js, add-ons in lib/three/examples/jsm). There is no network, so load it from there with an import map.",
+  "permission": "allow",
+  "check": "test -f index.html",
+  "contextWindow": 131072,
+  "page": { "file": "index.html", "shots": [2, 6, 12] }
+}

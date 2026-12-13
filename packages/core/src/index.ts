@@ -19,6 +19,8 @@ export { Hooks, type HooksConfig, type HookSpec, type HookEvent } from "./extens
 export { mcpTools, closeMcp, type McpServerConfig, type McpStatus } from "./extensions/mcp.ts";
 export { makeWebTools, fetchPage, htmlToMarkdown, isLocalAddress, type WebOptions } from "./tools/web.ts";
 export { codeVersion } from "./version.ts";
+export { browserSetup, type BrowserSetup } from "./browser/jail.ts";
+export { checkPage, type PageCheck } from "./browser/check.ts";
 export { BlobStore, IMAGE_TYPES, MAX_IMAGE_BYTES } from "./memory/blobs.ts";
 export { findMadeFiles, SHOWN_TYPES, type MadeFile } from "./files/made.ts";
 export { githubRepoTool, parseRepo } from "./tools/github.ts";
