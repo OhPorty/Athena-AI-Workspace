@@ -667,6 +667,7 @@ export class Agent {
         text = withoutTurnNotes(text);
         this.memory.add({ role: "assistant", content: text, toolCalls: calls.length ? calls : undefined, thinking: thinking || undefined });
         yield { type: "round_end", usage, stopReason };
+        this.memory.noteReply(usage?.outputTokens, stopReason === "max_tokens");
         // A note-taking step that ends with nothing is no answer: the task goes on, now with room made. (One that ends
         // in words is the answer: the model had what it needed.)
         if (noting && !calls.length && !text.trim()) continue;
@@ -675,7 +676,13 @@ export class Agent {
         // thought itself out of room, or its output got cut). Never end a turn on it silently.
         if (!calls.length && !text.trim()) {
           if (stopReason === "max_tokens") {
-            return yield { type: "turn_end", reason: "error", error: "The model ran out of room before replying (its context window or output limit is full)." };
+            // It needed more room than was left. The room kept for replies has grown to fit (noteReply), so older output
+            // is cleared to make it and the step runs again; only when nothing is left to clear does the turn end.
+            if (this.memory.clearingDue(toolTokens).length) {
+              yield { type: "notice", text: "Athena's reply needed more room than was left, so older output is cleared to make room and it goes on." };
+              continue;
+            }
+            return yield { type: "turn_end", reason: "error", error: "The model ran out of room before replying: its context window is full even with older output cleared. A larger context window would help." };
           }
           emptyInARow++;
           if (emptyInARow > 2) return yield { type: "turn_end", reason: "error", error: "The model kept returning empty replies." };

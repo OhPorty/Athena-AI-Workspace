@@ -108,6 +108,8 @@ export class ConversationMemory implements RecallSource {
   private systemPrompt: string;
   /** Real tokens per estimated one (see calibrate). */
   private scale = 1;
+  /** Output tokens of the latest replies (see replyRoom). */
+  private replies: number[] = [];
   /** Left out of what the model sees: rounds it made again and again (see foldRound). */
   private folded = new Set<number>();
   private outline?: (paths: string[], maxChars: number) => string;
@@ -161,6 +163,24 @@ export class ConversationMemory implements RecallSource {
   }
 
   /** A different model or window changes how much fits; compaction follows from here on. */
+  /**
+   * Room kept for the reply, thinking included: at least an eighth of the window (within reason), and at least what the
+   * model's recent replies took, with some to spare, so a model that thinks at length isn't cut off mid-reply. At most
+   * half the window.
+   */
+  private replyRoom(window: number): number {
+    const base = Math.min(8192, Math.max(1024, Math.floor(window / 8)));
+    const seen = this.replies.length ? Math.max(...this.replies) : 0;
+    return Math.min(Math.floor(window / 2), Math.max(base, Math.ceil(seen * 1.25)));
+  }
+
+  /** How long a reply was (output tokens, thinking included); one cut off for room needed more than it got. */
+  noteReply(outputTokens: number | undefined, cutOff: boolean) {
+    if (!outputTokens) return;
+    this.replies.push(cutOff ? Math.ceil(outputTokens * 1.5) : outputTokens);
+    if (this.replies.length > 8) this.replies.shift();
+  }
+
   setLimits(policy: CompactionPolicy, contextWindow: number) {
     this.opts.policy = policy;
     this.opts.contextWindow = contextWindow;
@@ -349,7 +369,7 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     const window = this.opts.contextWindow;
     const size = (msgs: Message[]) => Math.round(tokensOf(msgs) * this.scale);
     // Messages keep to their share; and everything together leaves the reply room.
-    const room = window - replyRoom(window) - toolTokens;
+    const room = window - this.replyRoom(window) - toolTokens;
     const budget = Math.min(window * this.opts.policy.budgetShare, MAX_BUDGET, room);
     if (!holdClearing && size(out) > budget && this.clearResults((size(out) - budget * CLEAR_TO) / this.scale)) out = this.assemble();
     // Past what fits, engines cut the start of the prompt (or refuse it), so give things up here first, in order:
@@ -377,7 +397,7 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
    */
   clearingDue(toolTokens = 0): { seq: number; call: string }[] {
     const window = this.opts.contextWindow;
-    const room = window - replyRoom(window) - toolTokens;
+    const room = window - this.replyRoom(window) - toolTokens;
     const budget = Math.min(window * this.opts.policy.budgetShare, MAX_BUDGET, room);
     const size = Math.round(tokensOf(this.assemble()) * this.scale);
     if (size <= budget) return [];
@@ -735,10 +755,6 @@ function tokensOf(messages: Message[]): number {
   }, 0);
 }
 
-/** Room kept for the reply (with its thinking): an eighth of the window, within reason. */
-function replyRoom(window: number): number {
-  return Math.min(8192, Math.max(1024, Math.floor(window / 8)));
-}
 
 /** Tighter limits for when the prompt wouldn't fit the window otherwise. */
 interface AssembleLimits {

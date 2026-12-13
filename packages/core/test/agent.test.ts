@@ -88,6 +88,27 @@ describe("Agent", () => {
     expect((await collect(a2.run("go"))).at(-1)).toMatchObject({ reason: "error", error: expect.stringContaining("ran out of room") });
   });
 
+  it("makes room and goes on when a long reply runs out of it, keeping more room for replies after", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-agent-"));
+    for (const f of ["a", "b", "c"]) await fs.writeFile(path.join(dir, `${f}.txt`), `${f}: ${"word ".repeat(1100)}\n`);
+    const read = (id: string, f: string): StreamEvent => ({ type: "tool_call", call: { id, name: "read", args: { path: `${f}.txt` } } });
+    const provider = scripted([
+      [read("1", "a"), read("2", "b"), read("3", "c"), { type: "done", stopReason: "tool_calls" }],
+      // A long thought that runs out of room before any reply.
+      [{ type: "thinking", text: Array.from({ length: 300 }, (_, i) => `step ${i} weighs option ${(i * 7919) % 1000}`).join(", ") }, { type: "done", stopReason: "max_tokens", usage: { inputTokens: 3000, outputTokens: 2000 } }],
+      [{ type: "text", text: "Done." }, { type: "done", stopReason: "end" }],
+    ]);
+    const tools = coreTools.filter((t) => t.name === "read");
+    const agent = new Agent({ provider, model: "m", tools, cwd: dir, systemPrompt: "s", mode: "full-auto", ask: async () => true, contextWindow: 8192 });
+    const events = await collect(agent.run("read the three files"));
+    expect(events.at(-1)).toEqual({ type: "turn_end", reason: "done" });
+    expect(events.some((e) => e.type === "notice" && /more room/.test(e.text))).toBe(true);
+    // The step after has older output cleared (a.txt's result), so the reply has the room it needed.
+    const last = JSON.stringify(provider.requests[2]!.messages);
+    expect(last).not.toContain(`a: ${"word ".repeat(50)}`);
+    expect(last).toContain(`c: ${"word ".repeat(50)}`);
+  });
+
   it("reports provider errors and stops", async () => {
     const provider = scripted([]);
     const agent = new Agent({ provider, model: "m", tools: [], cwd: os.tmpdir(), systemPrompt: "s", ask: async () => false });
