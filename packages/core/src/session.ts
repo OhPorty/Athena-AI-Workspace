@@ -215,10 +215,17 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     if (!session) throw new Error(opts.resume === "latest" ? "No earlier conversation in this workspace." : `No session ${opts.resume}.`);
   }
   const resumed = !!session;
-  // Levels an engine reports are kept per model, so they're known (and offered) while the model isn't loaded too.
+  // A model's full list of levels is kept per model, so it's known (and offered) while the model isn't loaded too;
+  // until it's known, what the engine takes for every model (llama.cpp's "none").
   const withLevels = (c: ModelChoice): ModelChoice => {
-    if (c.info.thinkingLevels?.length) store.saveThinkingLevels(c.spec, c.info.thinkingLevels);
-    else c.info.thinkingLevels = store.thinkingLevels(c.spec);
+    if (c.info.thinkingLevels?.length && !c.info.thinkingLevelsPartial) store.saveThinkingLevels(c.spec, c.info.thinkingLevels);
+    else {
+      const kept = store.thinkingLevels(c.spec);
+      if (kept) {
+        c.info.thinkingLevels = kept;
+        c.info.thinkingLevelsPartial = false;
+      }
+    }
     return c;
   };
   let current = withLevels(await chooseModel(config, opts.model, opts.provider));
@@ -474,13 +481,14 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
       return contextWindow;
     },
     refreshModel: async () => {
-      // Once per model, while its levels aren't known: after a turn it has loaded, and then it says if it ever will.
-      if (current.info.thinkingLevels?.length || refreshed.has(current.spec)) return false;
+      // Once per model, while its full list isn't known: after a turn it has loaded, and then it says if it ever will.
+      if ((current.info.thinkingLevels?.length && !current.info.thinkingLevelsPartial) || refreshed.has(current.spec)) return false;
       refreshed.add(current.spec);
       const info = await current.provider.describe?.(current.model).catch(() => undefined);
       const levels = info?.thinkingLevels;
-      if (!levels?.length) return false;
+      if (!levels?.length || info?.thinkingLevelsPartial) return false;
       current.info.thinkingLevels = levels;
+      current.info.thinkingLevelsPartial = false;
       store.saveThinkingLevels(current.spec, levels);
       return true;
     },

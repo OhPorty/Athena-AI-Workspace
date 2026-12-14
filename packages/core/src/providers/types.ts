@@ -118,6 +118,11 @@ export interface ModelInfo {
   supportsThinking?: boolean;
   /** The thinking levels its engine reports the model takes, lowest first. Undefined when the engine hasn't said. */
   thinkingLevels?: string[];
+  /**
+   * True when thinkingLevels are only those the engine takes for every model (llama.cpp's "none"), the model's own
+   * not known yet (llama.cpp works them out from its template when it loads it).
+   */
+  thinkingLevelsPartial?: boolean;
 }
 
 export interface Provider {

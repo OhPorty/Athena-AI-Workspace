@@ -120,6 +120,26 @@ describe("a server that takes the window at load (Apollo)", () => {
 });
 
 describe("the thinking levels a model takes", () => {
+  it("are the ones Apollo reports from each model's chat template, loaded or not, in the model list too", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      if (url === "http://box:11436/models")
+        return new Response(JSON.stringify({ models: [{ id: "qwen4", thinking: { values: ["xhigh", "high", "low", "off"], default: "high" } }, { id: "spark", thinking: { values: ["high", "low"], default: "high" } }, { id: "plain" }] }));
+      if (url.endsWith("/v1/models")) return new Response(JSON.stringify({ data: ["qwen4", "spark", "plain"].map((id) => ({ id, owned_by: "llamacpp", status: { value: "unloaded" } })) }));
+      return new Response(JSON.stringify({ error: { message: "model is not loaded" } }), { status: 400 });
+    }));
+    const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1", loadUrl: "http://box:11436" });
+    // The template's own way to turn thinking off ("off"); llama.cpp's "none" only where it has none.
+    expect((await p.describe("qwen4")).thinkingLevels).toEqual(["xhigh", "high", "low", "off"]);
+    expect((await p.describe("spark")).thinkingLevels).toEqual(["none", "high", "low"]);
+    expect(await p.describe("plain")).toMatchObject({ thinkingLevels: ["none"], thinkingLevelsPartial: true });
+    expect((await p.listModels()).map((m) => [m.id, m.thinkingLevels])).toEqual([["qwen4", ["xhigh", "high", "low", "off"]], ["spark", ["none", "high", "low"]], ["plain", ["none"]]]);
+    // Read once a minute, not on every question; never by loading a model.
+    expect(urls.filter((u) => u === "http://box:11436/models")).toHaveLength(1);
+    expect(urls.some((u) => u.includes("autoload=true"))).toBe(false);
+  });
+
   it("with llama.cpp include \"none\", sent so that thinking is off", async () => {
     const bodies: any[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -139,7 +159,7 @@ describe("the thinking levels a model takes", () => {
 
   it("are read from llama-server for a model it has loaded, asked so that one isn't loaded just to say", async () => {
     const urls: string[] = [];
-    const listed = { data: [{ id: "q4", status: { value: "loaded" } }, { id: "idle", status: { value: "unloaded" } }] };
+    const listed = { data: [{ id: "q4", owned_by: "llamacpp", status: { value: "loaded" } }, { id: "idle", owned_by: "llamacpp", status: { value: "unloaded" } }] };
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -153,7 +173,8 @@ describe("the thinking levels a model takes", () => {
     const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1" });
     // "none" first: llama.cpp turns thinking off for it with every template.
     expect((await p.describe("q4")).thinkingLevels).toEqual(["none", "low", "high", "xhigh"]);
-    expect((await p.describe("idle")).thinkingLevels).toBeUndefined();
+    // Not loaded: its template's levels aren't known yet, but "none" (thinking off) already is.
+    expect(await p.describe("idle")).toMatchObject({ thinkingLevels: ["none"], thinkingLevelsPartial: true });
     expect(urls.filter((u) => u.includes("/props?model="))).toEqual(["http://box:11435/props?model=q4&autoload=false", "http://box:11435/props?model=idle&autoload=false"]);
   });
 });

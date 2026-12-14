@@ -118,14 +118,16 @@ describe("conversation settings", () => {
         return [];
       },
       async describe(model) {
-        return { id: model, supportsThinking: true, ...(reported ? { thinkingLevels: reported } : {}) };
+        return { id: model, supportsThinking: true, ...(reported ? { thinkingLevels: reported } : { thinkingLevels: ["none"], thinkingLevelsPartial: true }) };
       },
     });
     const base = { cwd: dir, ask: async () => true, snapshots: false, dbPath: path.join(dir, "a.db"), config: { providers: { ollama: { type: "ollama" as const } } } };
-    // Not loaded yet: the engine hasn't said, so only the model's own default is taken.
+    // Not loaded yet: only what the engine takes for every model is known ("none", thinking off).
     const s = await createAgent({ ...base, model: "ollama:q4", provider: engine() });
-    expect(s.settings().thinkingLevels).toBeUndefined();
-    await expect(s.configure({ thinking: "high" })).rejects.toThrow("hasn't reported which thinking levels it takes yet");
+    expect(s.settings().thinkingLevels).toEqual(["none"]);
+    expect(await s.configure({ thinking: "none" })).toMatchObject({ thinking: "none" });
+    await expect(s.configure({ thinking: "high" })).rejects.toThrow("takes these thinking levels: none");
+    await s.configure({ thinking: null });
     // Loaded by a turn: now it says, and the levels are offered (and kept for when it isn't loaded). Asked once.
     reported = ["low", "high", "xhigh"];
     expect(await s.refreshModel()).toBe(true);
@@ -134,6 +136,7 @@ describe("conversation settings", () => {
     expect(await s.configure({ thinking: "xhigh" })).toMatchObject({ thinking: "xhigh" });
     await expect(s.configure({ thinking: "medium" })).rejects.toThrow("takes these thinking levels: low, high, xhigh, or its own default");
     expect(s.settings().thinking).toBe("xhigh"); // a refused change changes nothing
+    // Unloaded again: the full list it reported is kept, not replaced by the partial one.
     reported = undefined;
     const later = await createAgent({ ...base, model: "ollama:q4", provider: engine() });
     expect(later.settings().thinkingLevels).toEqual(["low", "high", "xhigh"]);

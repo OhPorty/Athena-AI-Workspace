@@ -527,18 +527,24 @@ async function listFolders(dir: string) {
 async function listModels(config: AthenaConfig, dbFile: string) {
   const models = new Set<string>();
   const embedModels = new Set<string>();
+  const reported: Record<string, string[]> = {};
+  const stored = openStore(dbFile).allThinkingLevels();
   if (config.defaultModel) models.add(config.defaultModel);
   await Promise.all(
     Object.entries(config.providers).map(async ([name, cfg]) => {
       try {
-        for (const m of await createProvider(name, cfg).listModels()) (/embed|minilm/i.test(m.id) ? embedModels : models).add(`${name}:${m.id}`);
+        for (const m of await createProvider(name, cfg).listModels()) {
+          (/embed|minilm/i.test(m.id) ? embedModels : models).add(`${name}:${m.id}`);
+          // A full list beats one remembered from before; only llama.cpp's "none" doesn't replace a full one.
+          if (m.thinkingLevels?.length && !(m.thinkingLevelsPartial && stored[`${name}:${m.id}`])) reported[`${name}:${m.id}`] = m.thinkingLevels;
+        }
       } catch {
         /* no key, or not running */
       }
     }),
   );
-  // The thinking levels each model's engine has reported (known once a model has run), for choosing one per model.
-  const thinkingLevels = openStore(dbFile).allThinkingLevels();
+  // The thinking levels each model's engine reports (Apollo: from its chat template), else what it reported before.
+  const thinkingLevels = { ...stored, ...reported };
   return { defaultModel: config.defaultModel, subagentModel: config.subagentModel, models: [...models], embedModels: [...embedModels], thinkingLevels };
 }
 

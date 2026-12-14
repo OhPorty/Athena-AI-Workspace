@@ -13,8 +13,9 @@ export interface OpenAICompatOptions {
   apiKey?: string;
   headers?: Record<string, string>;
   /**
-   * Where the server takes the window a model loads with (Apollo's POST /window). llama-server sets a model's window
-   * when it loads it, so Athena asks for the session's window there before using the model.
+   * Apollo's address for apps (http://127.0.0.1:11436): where the server takes the window a model loads with (POST
+   * /window; llama-server sets a model's window when it loads it), and where it reports each model's thinking levels,
+   * read from its chat template when it was pulled (GET /models), so they're known without loading it.
    */
   loadUrl?: string;
 }
@@ -55,6 +56,8 @@ export class OpenAICompatProvider implements Provider {
   private effortLevels = new Map<string, string[]>();
   /** The window each model was last set to, so it's asked for only when it changes. */
   private windowSet = new Map<string, number>();
+  /** Apollo's report of its models' thinking levels, and when it was read (see reportedLevels). */
+  private levelsReport?: { at: number; levels?: Map<string, string[]> };
 
   constructor(opts: OpenAICompatOptions) {
     this.id = opts.id ?? "openai-compat";
@@ -208,15 +211,31 @@ export class OpenAICompatProvider implements Provider {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const res = await getJson<{ data: { id: string; context_length?: number; meta?: { n_ctx?: number; n_ctx_train?: number; n_params?: number } }[] }>(
+    const res = await getJson<{ data: { id: string; owned_by?: string; context_length?: number; meta?: { n_ctx?: number; n_ctx_train?: number; n_params?: number } }[] }>(
       `${this.baseUrl}/models`,
       this.headers,
     );
+    const reported = await this.reportedLevels();
     return res.data.map((m) => ({
       id: m.id,
       contextWindow: m.meta?.n_ctx ?? m.context_length ?? m.meta?.n_ctx_train,
       parameterCount: m.meta?.n_params,
+      // As describe() has them: the template's levels where Apollo reports them, else llama.cpp's "none" alone.
+      ...(reported?.has(m.id) ? { thinkingLevels: withNone(reported.get(m.id)!) } : m.owned_by === "llamacpp" ? { thinkingLevels: ["none"], thinkingLevelsPartial: true } : {}),
     }));
+  }
+
+  /**
+   * The thinking levels Apollo reports for its models, as their chat templates name them (GET /models on its address
+   * for apps); undefined without one, or when it doesn't answer. Asked again after a minute (a model pulled meanwhile).
+   */
+  private async reportedLevels(): Promise<Map<string, string[]> | undefined> {
+    if (!this.loadUrl) return undefined;
+    if (this.levelsReport && Date.now() - this.levelsReport.at < 60_000) return this.levelsReport.levels;
+    const res = await getJson<{ models?: { id: string; thinking?: { values?: string[] } }[] }>(`${this.loadUrl}/models`, this.headers, 3000).catch(() => undefined);
+    const levels = res?.models ? new Map(res.models.filter((m) => m.thinking?.values?.length).map((m) => [m.id, m.thinking!.values!])) : undefined;
+    this.levelsReport = { at: Date.now(), levels };
+    return levels;
   }
 
   /**
@@ -246,6 +265,8 @@ export class OpenAICompatProvider implements Provider {
       meta?: { n_ctx?: number; n_ctx_train?: number; n_params?: number };
       /** llama-server's router: whether the model is loaded. */
       status?: { value?: string };
+      /** "llamacpp" for a model llama-server serves. */
+      owned_by?: string;
     }
     interface Props {
       default_generation_settings?: { n_ctx?: number };
@@ -269,18 +290,26 @@ export class OpenAICompatProvider implements Provider {
     // Hosted lists and vLLM have said it all; the rest is for servers running on someone's own computer.
     if (m?.max_model_len || m?.supported_parameters) return info;
     const root = this.baseUrl.replace(/\/v1$/, "");
+    // The levels the model's chat template names, as Apollo read them when it was pulled: known loaded or not.
+    const declared = (await this.reportedLevels())?.get(model);
+    if (declared) info.thinkingLevels = withNone(declared);
     // The levels a llama.cpp model's template takes, which the server works out when it loads it: a router answers
     // for a model it has loaded (autoload=false: never loaded just to ask), a server with one model for that one.
     const levelsOf = (p: Props | undefined) => {
       const l = p?.chat_template_caps?.reasoning_effort_levels;
       return Array.isArray(l) ? withNone(l) : undefined;
     };
-    if (list.length > 1 || m?.status) {
+    if (!declared && (list.length > 1 || m?.status)) {
       const own = await get<Props>(`${root}/props?model=${encodeURIComponent(model)}&autoload=false`);
       info.thinkingLevels = levelsOf(own) ?? info.thinkingLevels;
     }
     const props = await get<Props>(`${root}/props`);
-    info.thinkingLevels ??= levelsOf(props);
+    if (!declared) info.thinkingLevels ??= levelsOf(props);
+    // A model llama-server serves but hasn't loaded: its template's levels aren't known yet, "none" already is.
+    if (!info.thinkingLevels && m?.owned_by === "llamacpp") {
+      info.thinkingLevels = ["none"];
+      info.thinkingLevelsPartial = true;
+    }
     if (props?.default_generation_settings || props?.chat_template_caps) {
       if (!this.loadUrl) info.contextWindow = props.default_generation_settings?.n_ctx || info.contextWindow;
       if (props.modalities?.vision !== undefined) info.supportsVision = props.modalities.vision;
@@ -342,11 +371,11 @@ export function thinkingFields(level: ChatRequest["thinking"], levels?: string[]
 }
 
 /**
- * llama.cpp's levels with "none" first: its server turns thinking off for "none" with every template (whether or not
- * the template has a level of that name), so for any model it serves "none" is the way to turn thinking off.
+ * llama.cpp's levels with "none" first where the template has no level of its own that turns thinking off: its server
+ * turns thinking off for "none" with every template, so for any model it serves that is the way to turn it off.
  */
 function withNone(levels: string[]): string[] {
-  return levels.includes("none") ? levels : ["none", ...levels];
+  return levels.some((l) => thinkingOff(l)) ? levels : ["none", ...levels];
 }
 
 /** The levels a server says a model's template takes, from its refusal of another (llama.cpp: "supported levels: low, high, xhigh"). */
