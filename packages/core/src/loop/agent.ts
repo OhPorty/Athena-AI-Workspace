@@ -50,6 +50,13 @@ export type AgentEvent =
   | { type: "plan"; steps: PlanStep[] }
   | { type: "mode"; mode: PermissionMode; reason: string }
   | { type: "notice"; text: string }
+  /**
+   * The model is asked again: about this many tokens go (Athena's estimate): `tokens` of messages, `systemTokens` of
+   * them system messages, and `toolTokens` of tool descriptions.
+   */
+  | { type: "round_start"; tokens: number; systemTokens: number; toolTokens: number }
+  /** What the engine says while it reads the prompt and writes (see StreamEvent "engine"). */
+  | { type: "engine"; reading?: { processed: number; total: number; cached: number; ms: number }; written?: { tokens: number; ms: number } }
   | { type: "round_end"; usage?: Usage; stopReason: StopReason }
   /** A page (an .html file in the workspace) to show in a panel. `fromAnswer`: it was made from the answer just given. */
   | { type: "page"; path: string; title: string; fromAnswer?: boolean }
@@ -457,6 +464,7 @@ export class Agent {
           });
         // The person's level, else the model's own (the same on every step: the step that writes the code needs it most).
         const level = this.opts.thinking;
+        yield { type: "round_start", tokens: size.tokens, systemTokens: size.systemTokens, toolTokens: size.toolTokens };
         try {
           for await (const ev of this.opts.provider.chat({
             model: this.opts.model,
@@ -468,6 +476,10 @@ export class Agent {
             thinking: level,
             signal: round.signal,
           })) {
+            if (ev.type === "engine") {
+              yield ev;
+              continue;
+            }
             firstMs ??= Date.now() - sentAt;
             if (ev.type === "text") {
               text += ev.text;

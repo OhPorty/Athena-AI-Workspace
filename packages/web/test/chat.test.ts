@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "@athena/core";
 import { fromHistory, mainArg, mergeDeltas, reduce, type LiveState } from "../src/chat.ts";
+import { readRate, writeRate } from "../src/run.ts";
 
 const empty: LiveState = { blocks: [], busy: false, contextUsed: 0, plan: [] };
 
@@ -126,5 +127,32 @@ describe("streamed text taken a frame at a time", () => {
     const strip = (s: LiveState) => s.blocks.map(({ id: _id, ...b }) => b);
     expect(strip(atOnce)).toEqual(strip(oneByOne));
     expect(strip(atOnce).at(-1)).toEqual({ k: "assistant", text: "It works.", live: true });
+  });
+});
+
+describe("what the turn is doing right now", () => {
+  const ev = (event: AgentEvent) => ({ type: "event" as const, event });
+  it("follows the step from sending to reading, thinking, writing and tools, and keeps the last step's numbers", () => {
+    let s = reduce(empty, { type: "turn_start", text: "go" });
+    expect(s.run?.phase).toBe("between");
+    s = reduce(s, ev({ type: "round_start", tokens: 900, systemTokens: 300, toolTokens: 200 }));
+    expect(s.run).toMatchObject({ phase: "waiting", steps: 1, prompt: { tokens: 900, systemTokens: 300, toolTokens: 200 } });
+    s = reduce(s, ev({ type: "engine", reading: { processed: 500, total: 1100, cached: 300, ms: 100 } }));
+    expect(s.run).toMatchObject({ phase: "reading", reading: { processed: 500 } });
+    expect(readRate(s.run!)).toBeUndefined(); // too soon to say
+    s = reduce(s, ev({ type: "engine", reading: { processed: 1100, total: 1100, cached: 300, ms: 400 } }));
+    expect(readRate(s.run!)).toBe(2000);
+    s = reduce(s, { type: "events", events: [{ type: "thinking", text: "hmm" }, { type: "engine", written: { tokens: 40, ms: 1000 } }] });
+    expect(s.run?.phase).toBe("thinking");
+    expect(writeRate(s.run!)).toEqual({ perSec: 40, estimated: false });
+    s = reduce(s, ev({ type: "tool_start", call: { id: "1", name: "bash", args: {} } }));
+    expect(s.run).toMatchObject({ phase: "tool", tool: "bash" });
+    s = reduce(s, ev({ type: "round_end", stopReason: "tool_calls", usage: { inputTokens: 1100, cachedTokens: 300, outputTokens: 60 } }));
+    expect(s.run?.last).toMatchObject({ input: 1100, cached: 300, output: 60 });
+    s = reduce(s, ev({ type: "round_start", tokens: 1000, systemTokens: 300, toolTokens: 200 }));
+    expect(s.run).toMatchObject({ steps: 2, reading: undefined, written: undefined, chars: 0 });
+    s = reduce(s, ev({ type: "turn_end", reason: "done" }));
+    expect(s.run?.phase).toBe("idle");
+    expect(s.blocks.filter((b) => b.k === "user")).toHaveLength(1); // the live view's events add nothing to the conversation
   });
 });

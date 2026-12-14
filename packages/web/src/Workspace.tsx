@@ -7,6 +7,8 @@ import { ago, base, hueFor, initials, modelName } from "./util.ts";
 import { Composer, MODES, MODE_LABEL, PagePanel, Question, Thread, type Attachment, type ComposerSettings } from "./Chat.tsx";
 import { Menu } from "./Menu.tsx";
 import { fromHistory, reduce, type LiveState } from "./chat.ts";
+import { Monitor } from "./Monitor.tsx";
+import { idleRun } from "./run.ts";
 import { MemoryPage } from "./MemoryPage.tsx";
 import { Tasks } from "./Tasks.tsx";
 import { AthenaMark, ChatsIcon, ClockIcon, MemoryIcon, MoreIcon, NotesIcon, ResearchIcon, SettingsIcon, LogoutIcon, MenuIcon, MoonIcon, PanelIcon, PlusIcon, SunIcon, SystemIcon, UndoIcon } from "./icons.tsx";
@@ -404,9 +406,11 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
       if (r) {
         s = reduce(s, { type: "turn_start", text: r.text, images: r.images });
         s = reduce(s, { type: "events", events: r.events });
+        // Replayed all at once, the events carry no times: the turn's start is the server's, and speed is measured afresh.
+        if (s.run) s = { ...s, run: { ...s.run, turnAt: r.startedAt, at: Date.now(), chars: 0, firstAt: undefined } };
         setStarted(r.startedAt);
       }
-      dispatch({ type: "reset", blocks: s.blocks, busy: !!r, plan: s.plan });
+      dispatch({ type: "reset", blocks: s.blocks, busy: !!r, plan: s.plan, run: s.run });
       const queued = waiting.current;
       waiting.current = null;
       for (const m of queued) handle(m);
@@ -654,7 +658,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
         <>
           <div className="scrim narrow-only" onClick={onCloseDetails} />
           <aside className="card details" aria-label="Details">
-            {remoteOrigin && <RemoteLink url={`${remoteOrigin.replace(/\/$/, "")}/s/${id}`} />}
+            <Monitor id={id} run={state.run ?? idleRun()} busy={state.busy} helper={state.helper} contextWindow={detail?.contextWindow} />
             {detail && (
               <section className="section">
                 <h3>Session</h3>
@@ -713,6 +717,7 @@ function Session({ id, models, detailsOpen, onCloseDetails, onChanged, onDeleted
               <button className="btn danger-outline" onClick={remove}>
                 Delete conversation
               </button>
+              {remoteOrigin && <RemoteLink url={`${remoteOrigin.replace(/\/$/, "")}/s/${id}`} />}
             </section>
             {detail?.mcp.length ? (
               <section className="section">
@@ -797,16 +802,23 @@ function NewSession({ recent, models, defaultModel, onClose, onCreated }: { rece
   );
 }
 
-/** This conversation's address on other devices, with a QR code for a phone. */
+/** This conversation's address on other devices, with a QR code for a phone, shown when asked for. */
 function RemoteLink({ url }: { url: string }) {
   const [qr, setQr] = useState("");
   const [copied, setCopied] = useState(false);
+  const [open, setOpen] = useState(false);
   useEffect(() => {
+    if (!open) return;
     void import("qrcode").then((q) => q.default.toString(url, { type: "svg", margin: 1 })).then(setQr, () => undefined);
-  }, [url]);
+  }, [url, open]);
+  if (!open)
+    return (
+      <button className="btn" onClick={() => setOpen(true)}>
+        Open on another device
+      </button>
+    );
   return (
-    <section className="section remote-link">
-      <h3>Open on another device</h3>
+    <div className="remote-link">
       {qr && <div className="qr small-qr" dangerouslySetInnerHTML={{ __html: qr }} />}
       <code className="secret">{url}</code>
       <button
@@ -820,6 +832,6 @@ function RemoteLink({ url }: { url: string }) {
       >
         {copied ? "Copied" : "Copy link"}
       </button>
-    </section>
+    </div>
   );
 }

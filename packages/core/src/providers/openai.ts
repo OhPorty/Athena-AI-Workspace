@@ -31,7 +31,9 @@ interface Chunk {
   choices?: { delta?: Delta; finish_reason?: string | null }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
   /** llama.cpp and Strata. */
-  timings?: { cache_n?: number; prompt_ms?: number; predicted_ms?: number };
+  timings?: { cache_n?: number; prompt_ms?: number; predicted_n?: number; predicted_ms?: number };
+  /** llama.cpp, with return_progress: how far it has read the prompt (processed counts its cache in). */
+  prompt_progress?: { total?: number; cache?: number; processed?: number; time_ms?: number };
   error?: { message?: string };
 }
 
@@ -45,6 +47,8 @@ export class OpenAICompatProvider implements Provider {
   private noThinkingFields = new Set<string>();
   /** Models whose server refused top_k, min_p or repeat_penalty: they go without them from then on. */
   private noExtraSampling = new Set<string>();
+  /** Models whose server refused return_progress or timings_per_token (see PROGRESS_FIELDS). */
+  private noProgress = new Set<string>();
   /**
    * The field each model's thinking arrived in. Thinking from earlier in the turn goes back in the same field,
    * so a server only ever gets a field it uses itself (null: it refused even that).
@@ -131,6 +135,7 @@ export class OpenAICompatProvider implements Provider {
         : undefined,
       ...samplingFields(req, !this.noExtraSampling.has(req.model)),
       ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
+      ...(this.noProgress.has(req.model) ? {} : PROGRESS_FIELDS),
       ...(this.noThinkingFields.has(req.model) ? {} : thinkingFields(req.thinking, this.effortLevels.get(req.model))),
     };
     let stream: ReadableStream<Uint8Array>;
@@ -142,6 +147,11 @@ export class OpenAICompatProvider implements Provider {
       // again without them, and never again; local engines (llama.cpp, vLLM) take them.
       if (!this.noExtraSampling.has(req.model) && EXTRA_SAMPLING.some((f) => f in body) && err instanceof ProviderError && (err.status === 400 || err.status === 422) && /top_k|min_p|repeat_penalty/i.test(err.message)) {
         this.noExtraSampling.add(req.model);
+        yield* this.chat(req);
+        return;
+      }
+      if (!this.noProgress.has(req.model) && err instanceof ProviderError && (err.status === 400 || err.status === 422) && /return_progress|timings_per_token/i.test(err.message)) {
+        this.noProgress.add(req.model);
         yield* this.chat(req);
         return;
       }
@@ -170,6 +180,8 @@ export class OpenAICompatProvider implements Provider {
     const pending = new Map<number, { id?: string; name: string; args: string }>();
     let finish: string | null | undefined;
     let usage: Usage | undefined;
+    let lastReading = 0;
+    let lastWritten = 0;
 
     for await (const data of sseData(stream)) {
       if (data === "[DONE]") break;
@@ -183,6 +195,20 @@ export class OpenAICompatProvider implements Provider {
       if (chunk.timings) {
         const t = chunk.timings;
         usage = { ...usage, promptMs: t.prompt_ms, outputMs: t.predicted_ms, ...(t.cache_n !== undefined ? { cachedTokens: t.cache_n } : {}) };
+        // Sent with every token (timings_per_token): passed on a few times a second, which is all a person can read.
+        const now = Date.now();
+        if (t.predicted_n !== undefined && t.predicted_ms !== undefined && now - lastWritten >= ENGINE_EVERY_MS) {
+          lastWritten = now;
+          yield { type: "engine", written: { tokens: t.predicted_n, ms: t.predicted_ms } };
+        }
+      }
+      const p = chunk.prompt_progress;
+      if (p?.total && p.processed !== undefined) {
+        const now = Date.now();
+        if (now - lastReading >= ENGINE_EVERY_MS || p.processed >= p.total) {
+          lastReading = now;
+          yield { type: "engine", reading: { processed: p.processed, total: p.total, cached: p.cache ?? 0, ms: p.time_ms ?? 0 } };
+        }
       }
       for (const choice of chunk.choices ?? []) {
         const d = choice.delta;
@@ -383,6 +409,14 @@ export function supportedEffortLevels(message: string): string[] | undefined {
   const m = /reasoning_effort[\s\S]{0,200}?supported levels?:\s*([a-z_]+(?:\s*,\s*[a-z_]+)*)/i.exec(message);
   return m ? m[1]!.split(",").map((l) => l.trim().toLowerCase()).filter(Boolean) : undefined;
 }
+
+/**
+ * Asked of every server: llama.cpp then says how far it has read the prompt and how fast it writes, as it goes. Others
+ * leave them be (vLLM, Ollama) or refuse them by name (then they're left out from then on).
+ */
+const PROGRESS_FIELDS = { return_progress: true, timings_per_token: true };
+/** How often what the engine says is passed on. */
+const ENGINE_EVERY_MS = 250;
 
 /** Fields not every server of this kind knows: local engines take them, hosted ones may refuse them. */
 const EXTRA_SAMPLING = ["top_k", "min_p", "repeat_penalty"];

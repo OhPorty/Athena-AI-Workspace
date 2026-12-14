@@ -1,7 +1,7 @@
 // Talking to the Athena server from the browser. Logins use an HttpOnly
 // cookie; every change carries x-athena-csrf, which other sites can't send.
 
-import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionSummary, SettingsUpdate, TaskInput, TaskView } from "@athena/server";
+import type { ClientMessage, CreateSessionBody, ServerMessage, SessionDetail, SessionMonitor, SessionSummary, SettingsUpdate, TaskInput, TaskView } from "@athena/server";
 import type { Fact, Note, NoteSummary, PermissionMode, ResearchRun } from "@athena/core";
 
 export interface ResearchThread {
@@ -59,6 +59,7 @@ export const api = {
   logout: () => call<{ ok: boolean }>("POST", "/api/logout"),
   sessions: () => call<{ sessions: SessionSummary[] }>("GET", "/api/sessions"),
   session: (id: string) => call<SessionDetail>("GET", `/api/sessions/${id}`),
+  monitor: (id: string) => call<SessionMonitor>("GET", `/api/sessions/${id}/monitor`),
   open: (body: CreateSessionBody) => call<SessionDetail>("POST", "/api/sessions", body),
   setMode: (id: string, mode: PermissionMode) => call<SessionSummary>("PATCH", `/api/sessions/${id}`, { mode }),
   setSettings: (id: string, update: SettingsUpdate) => call<SessionDetail & { applied: boolean }>("PATCH", `/api/sessions/${id}`, update),

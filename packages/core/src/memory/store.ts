@@ -48,6 +48,27 @@ export interface TurnRecord {
 }
 
 /** One call to the model. */
+/** One model step as stored: tokens (prompt ones include `cached`), and times in ms. */
+export interface RoundStat {
+  turn: number;
+  round: number;
+  outcome: string;
+  input?: number;
+  cached?: number;
+  output?: number;
+  firstMs?: number;
+  totalMs: number;
+  promptMs?: number;
+  outputMs?: number;
+  at: number;
+}
+
+export interface RoundStats {
+  recent: RoundStat[];
+  /** `outputPerSec` and `readPerSec` (uncached prompt tokens read a second) over the steps whose engine timed them. */
+  totals: { rounds: number; input: number; cached: number; output: number; totalMs: number; outputPerSec?: number; readPerSec?: number; firstMs?: number; since?: number };
+}
+
 export interface RoundRecord {
   turn: number;
   round: number;
@@ -240,6 +261,41 @@ export class MemoryStore {
         int(r.usage?.inputTokens), int(r.usage?.cachedTokens), int(r.usage?.outputTokens), int(r.firstMs), Math.round(r.totalMs),
         int(r.usage?.loadMs), int(r.usage?.promptMs), int(r.usage?.outputMs), Date.now(),
       );
+  }
+
+  /**
+   * The conversation's latest model steps (at most `limit`, oldest first) with what each took, and totals over all of
+   * them. Prompt tokens include the cached ones.
+   */
+  roundStats(sessionId: string, limit = 30): RoundStats {
+    const recent = (
+      this.db
+        .prepare(
+          `SELECT turn, round, outcome, input_tokens AS input, cached_tokens AS cached, output_tokens AS output, first_ms AS firstMs,
+           total_ms AS totalMs, prompt_ms AS promptMs, output_ms AS outputMs, created_at AS at
+           FROM rounds WHERE session_id = ? ORDER BY turn DESC, round DESC LIMIT ?`,
+        )
+        .all(sessionId, limit) as unknown as RoundStat[]
+    ).reverse();
+    const t = this.db
+      .prepare(
+        `SELECT COUNT(*) AS rounds, COALESCE(SUM(input_tokens), 0) AS input, COALESCE(SUM(cached_tokens), 0) AS cached,
+         COALESCE(SUM(output_tokens), 0) AS output, COALESCE(SUM(total_ms), 0) AS totalMs,
+         SUM(CASE WHEN output_ms > 0 THEN output_tokens END) AS timedOutput, SUM(CASE WHEN output_ms > 0 THEN output_ms END) AS outputMs,
+         SUM(CASE WHEN prompt_ms > 0 THEN input_tokens - COALESCE(cached_tokens, 0) END) AS timedRead, SUM(CASE WHEN prompt_ms > 0 THEN prompt_ms END) AS promptMs,
+         AVG(first_ms) AS firstMs, MIN(created_at) AS since
+         FROM rounds WHERE session_id = ?`,
+      )
+      .get(sessionId) as unknown as Record<string, number | null>;
+    const rate = (tokens: number | null, ms: number | null) => (tokens && ms ? Math.round((tokens / ms) * 10_000) / 10 : undefined);
+    return {
+      recent: recent.map((r) => Object.fromEntries(Object.entries(r).filter(([, v]) => v !== null)) as RoundStat),
+      totals: {
+        rounds: t.rounds ?? 0, input: t.input ?? 0, cached: t.cached ?? 0, output: t.output ?? 0, totalMs: t.totalMs ?? 0,
+        outputPerSec: rate(t.timedOutput ?? null, t.outputMs ?? null), readPerSec: rate(t.timedRead ?? null, t.promptMs ?? null),
+        firstMs: t.firstMs === null || t.firstMs === undefined ? undefined : Math.round(t.firstMs), since: t.since ?? undefined,
+      },
+    };
   }
 
   /** Changes tried in vain at a fault that is still there (see tools/trials.ts). */

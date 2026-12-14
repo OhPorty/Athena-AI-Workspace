@@ -310,7 +310,8 @@ export class LiveSession {
   /** Keep a reply's events as it goes, merging streamed text and thinking into whole pieces. */
   private remember(event: AgentEvent) {
     const r = this.running;
-    if (!r) return;
+    // What the engine says as it goes is for the moment only: a viewer who comes later gets the next.
+    if (!r || event.type === "engine") return;
     const last = r.events.at(-1);
     if ((event.type === "text" || event.type === "thinking") && last?.type === event.type) {
       r.events[r.events.length - 1] = { ...last, text: last.text + event.text };

@@ -106,6 +106,11 @@ export type StreamEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "tool_call"; call: ToolCall }
+  /**
+   * What the engine says while it works, when it says (llama.cpp): how far it has read the prompt (`reading`: tokens
+   * read so far, its cache included, of `total`) and how much it has written (`written` tokens in `writeMs`).
+   */
+  | { type: "engine"; reading?: { processed: number; total: number; cached: number; ms: number }; written?: { tokens: number; ms: number } }
   | { type: "done"; stopReason: StopReason; usage?: Usage };
 
 export interface ModelInfo {

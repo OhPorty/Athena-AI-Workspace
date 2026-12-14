@@ -2,6 +2,7 @@
 // saved history, then extended by live events as a turn runs.
 
 import type { AgentEvent, Message, PlanStep } from "@athena/core";
+import { idleRun, startTurn, track, type Run } from "./run.ts";
 
 export type Block =
   | { k: "user"; id: string; text: string; images?: Shown[] }
@@ -133,10 +134,12 @@ export interface LiveState {
   contextUsed: number;
   plan: PlanStep[];
   helper?: { description: string; kind: string; calls: number; current?: string };
+  /** What the turn is doing right now (see run.ts). */
+  run?: Run;
 }
 
 export type Action =
-  | { type: "reset"; blocks: Block[]; busy: boolean; plan?: PlanStep[] }
+  | { type: "reset"; blocks: Block[]; busy: boolean; plan?: PlanStep[]; run?: Run }
   | { type: "user"; text: string; images?: Shown[] }
   | { type: "event"; event: AgentEvent }
   /** Several events at once (streamed text arrives many times a second; the page takes it a frame at a time). */
@@ -176,16 +179,17 @@ function closeLive(blocks: Block[]): Block[] {
 export function reduce(s: LiveState, a: Action): LiveState {
   switch (a.type) {
     case "reset":
-      return { ...s, blocks: a.blocks, busy: a.busy, plan: a.plan ?? [], helper: undefined };
+      return { ...s, blocks: a.blocks, busy: a.busy, plan: a.plan ?? [], helper: undefined, run: a.run ?? (a.busy ? startTurn(idleRun()) : idleRun()) };
     case "user":
       return { ...s, blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text, ...(a.images?.length ? { images: a.images } : {}) }] };
     case "turn_start": {
       // A message sent from somewhere else (the terminal, another browser) shows here too.
       const last = s.blocks.at(-1);
       const fromHere = last?.k === "user" && last.text === a.text;
-      if (a.text === undefined || fromHere) return { ...s, busy: true, plan: [] };
+      const run = startTurn(s.run ?? idleRun());
+      if (a.text === undefined || fromHere) return { ...s, busy: true, plan: [], run };
       const images = a.images?.filter((im) => im.ref).map((im) => ({ src: `/api/blobs/${im.ref}`, name: im.name }));
-      return { ...s, busy: true, plan: [], blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text, ...(images?.length ? { images } : {}) }] };
+      return { ...s, busy: true, plan: [], run, blocks: [...closeLive(s.blocks), { k: "user", id: uid(), text: a.text, ...(images?.length ? { images } : {}) }] };
     }
     case "note":
       return { ...s, blocks: [...closeLive(s.blocks), { k: "note", id: uid(), text: a.text, tone: a.tone }] };
@@ -205,9 +209,9 @@ export function reduce(s: LiveState, a: Action): LiveState {
       };
     }
     case "event":
-      return applyEvent(s, a.event);
+      return { ...applyEvent(s, a.event), run: track(s.run ?? idleRun(), a.event) };
     case "events":
-      return mergeDeltas(a.events).reduce(applyEvent, s);
+      return { ...mergeDeltas(a.events).reduce(applyEvent, s), run: a.events.reduce((r, ev) => track(r, ev), s.run ?? idleRun()) };
     case "progress":
       return { ...s, blocks: s.blocks.map((b) => (b.k === "tool" && b.id === a.id ? { ...b, progress: a.text } : b)) };
   }
@@ -259,6 +263,9 @@ function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
       const looked = lookedBlock(ev.images, ev.from);
       return looked ? { ...s, blocks: [...closeLive(blocks), looked] } : s;
     }
+    case "round_start":
+    case "engine":
+      return s;
     case "round_end":
       return { ...s, blocks: closeLive(blocks), contextUsed: ev.usage?.inputTokens ? ev.usage.inputTokens + (ev.usage.outputTokens ?? 0) : s.contextUsed };
     case "turn_end": {

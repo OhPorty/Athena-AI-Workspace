@@ -25,6 +25,7 @@ import { NoteFiles, notesRoute } from "./notes.ts";
 import { ResearchRunner, researchResult, researchRoute } from "./research.ts";
 import { localAddress, SettingsService } from "./settings.ts";
 import { bearer, ConnectorLink, readHello } from "./connect.ts";
+import { Hardware } from "./hardware.ts";
 import { HttpError, LiveSession, LOCAL_OWNER, SessionManager, type AgentFactory, type Viewer } from "./sessions.ts";
 
 export const TOKEN_PATH = path.join(CONFIG_DIR, "server-token");
@@ -119,6 +120,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
     process.env.INVOCATION_ID && opts.onShutdown ? () => process.exit(75) : undefined,
   );
   const blobs = openBlobs(storePath(opts.config, opts.dbPath));
+  const hardware = new Hardware();
   const trustProxy = !!opts.config.server?.trustProxy;
   const webDir = opts.webDir ?? DEFAULT_WEB_DIR;
   const version = codeVersion();
@@ -306,7 +308,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         }
       }
 
-      const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo|file|page))?$/);
+      const m = url.pathname.match(/^\/api\/sessions(?:\/([\w-]+))?(?:\/(undo|file|page|monitor))?$/);
       if (!m) return send(404, { error: "Not found." });
       const [, id, action] = m;
 
@@ -323,6 +325,10 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         if (live.busy) return send(409, { error: "A turn is running; stop it before undoing." });
         const res = await live.agent.undo();
         return send(200, res ? { undone: true, ...res } : { undone: false });
+      }
+      // What the conversation's model steps took, and what this computer's hardware is doing (for its live view).
+      if (action === "monitor" && req.method === "GET") {
+        return send(200, { rounds: openStore(storePath(opts.config, opts.dbPath)).roundStats(live.agent.session.id), hardware: await hardware.read() });
       }
       if (action === "file" && req.method === "GET") return serveWorkspaceFile(live.agent.session.workspace, url, res, send);
       if (action === "page" && req.method === "GET") return serveWorkspacePage(live.agent.session.workspace, url, res, send);

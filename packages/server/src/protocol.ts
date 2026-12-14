@@ -2,7 +2,8 @@
 // app). HTTP for sessions and history; one WebSocket per session for the live
 // stream, since permission and plan questions go both ways mid-turn.
 
-import type { AgentEvent, ConversationSettings, ImagePart, Message, SessionControl, PermissionMode, PermissionRequest, PlanStep, ThinkingLevel } from "@athena/core";
+import type { HardwareReading } from "./hardware.ts";
+import type { AgentEvent, RoundStats, ConversationSettings, ImagePart, Message, SessionControl, PermissionMode, PermissionRequest, PlanStep, ThinkingLevel } from "@athena/core";
 
 export interface SessionSummary {
   id: string;
@@ -48,6 +49,12 @@ export interface SessionDetail extends SessionSummary {
   commands: { name: string; description: string }[];
   /** Configured MCP servers and whether they connected. */
   mcp: { name: string; ok: boolean; tools: number; error?: string }[];
+}
+
+/** GET /api/sessions/:id/monitor: what the conversation's model steps took, and what the server's computer is doing. */
+export interface SessionMonitor {
+  rounds: RoundStats;
+  hardware: HardwareReading;
 }
 
 export interface CreateSessionBody {

@@ -128,7 +128,8 @@ export class ConversationMemory implements RecallSource {
   /** What was kept for the model when output was last cleared: it goes with the last cleared result until the next. */
   private kept?: { seq: number; text: string };
   /** What the last context() came to: the messages, the tools sent with them, and whether it all fits the window. */
-  lastSize = { tokens: 0, toolTokens: 0, fits: true };
+  /** `systemTokens`: what of `tokens` are system messages (Athena's instructions, notes and summaries). */
+  lastSize = { tokens: 0, toolTokens: 0, systemTokens: 0, fits: true };
 
   constructor(private opts: MemoryOptions) {
     this.systemPrompt = opts.systemPrompt;
@@ -412,7 +413,7 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
       out = this.assemble({ ...step, resultChars: Math.min(maxChars, Math.max(600, step.resultChars ?? maxChars)) });
     }
     const tokens = size(out);
-    this.lastSize = { tokens, toolTokens, fits: tokens + toolTokens <= window };
+    this.lastSize = { tokens, toolTokens, systemTokens: size(out.filter((m) => m.role === "system")), fits: tokens + toolTokens <= window };
     return out;
   }
 

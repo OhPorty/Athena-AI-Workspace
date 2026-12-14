@@ -5,3 +5,4 @@ export { AthenaClient, SessionStream } from "./client.ts";
 export { Accounts, checkPassword, type Account } from "./accounts.ts";
 export { newTotpSecret, totpCode, verifyTotp, otpauthUri } from "./totp.ts";
 export type { Task, TaskView, TaskInput, TaskPowers } from "./tasks.ts";
+export type { HardwareReading, GpuReading } from "./hardware.ts";
