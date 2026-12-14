@@ -160,6 +160,8 @@ interface TurnState {
   pagesShown: Set<string>;
   /** Events from calls a running script makes, passed on as they happen. */
   queue: EventQueue;
+  /** What the checks before an answer stands have said this turn (see beforeFinishing). */
+  finishing: { misfitsSaid: boolean; uncheckedSaid: boolean; unfinishedSaid: boolean; pageFaults: Set<string>; hookContinued: boolean };
 }
 
 interface PageRun {
@@ -345,13 +347,12 @@ export class Agent {
     this.recording = true;
     let roundNo = 0;
     let saidTooBig = false;
-    let hookContinued = false;
     // A second of slack: some filesystems keep coarse modification times.
     const turnStarted = Date.now() - 1000;
     const small = this.profile.tier === "small";
     const plan = new PlanState(small);
     this.memory.setPlanView(() => (plan.steps.length ? plan.render() : ""));
-    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, pageRan: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue(), ...(this.opts.showWrittenPages !== false ? { watch: new FileWatch(this.opts.cwd) } : {}) };
+    const st: TurnState = { plan, snapshotTaken: false, changedSomething: false, scripts: false, pageRan: false, savedMemory: false, madePage: false, htmlWritten: [], pagesShown: new Set(), queue: new EventQueue(), finishing: { misfitsSaid: false, uncheckedSaid: false, unfinishedSaid: false, pageFaults: new Set(), hookContinued: false }, ...(this.opts.showWrittenPages !== false ? { watch: new FileWatch(this.opts.cwd) } : {}) };
     // Small models always plan first and wait for approval; others plan when the session is in plan mode.
     const planFirst = (this.runOpts.planFirst ?? this.opts.planFirst) !== false;
     // The session's mode as it is now: the person can change it while a turn runs. A run's own mode (a task's) stays.
@@ -381,10 +382,6 @@ export class Agent {
 
     const textMode = this.profile.textTools;
     let emptyInARow = 0;
-    let remindedUnfinished = false;
-    let remindedUnchecked = false;
-    let remindedMisfits = false;
-    const pageFaults = new Set<string>();
     let textPlanAsked = false;
     let repeatsInARow = 0;
     let lastRound = "";
@@ -570,81 +567,9 @@ export class Agent {
             }
             continue;
           }
-          // Also what changed while nothing was looking (a background command, a helper).
-          if (st.watch) this.noteChanges(await st.watch.changes(), st);
-          // Files that don't fit together can't work: said once, with what is really there.
-          if (st.scripts && this.opts.showWrittenPages !== false && !remindedMisfits) {
-            const found = await misfits(this.opts.cwd).catch(() => []);
-            if (found.length) {
-              remindedMisfits = true;
-              this.remind(`[Some files don't fit together yet:\n${shown(found)}\nFix these, or say why they're fine, before you finish.]`);
-              yield { type: "notice", text: `Athena was told that ${found.length === 1 ? "one thing doesn't" : `${found.length} things don't`} fit together between files.` };
-              continue;
-            }
-          }
-          // For what was made in this very turn: now there are files to check.
-          if (st.scripts && (yield* this.askedFor(signal))) st.pageRan = false;
-          // A page that doesn't work isn't done. Said as long as something new is wrong with it; the same thing once.
-          if (st.scripts && !st.pageRan && this.opts.runPage) {
-            yield { type: "notice", text: "Athena is running the page to see whether it works." };
-            // One that is already running, or has run since the last change, counts.
-            const c = await (st.pageRun ?? this.startPageRun(st, signal)).done;
-            st.pageRun = undefined;
-            if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
-            st.pageRan = true;
-            if (c) st.pageSaid = pageGist(c);
-            const vain = c ? await this.pageHeard(c) : "";
-            if (c?.verdict === "yes" && vain) {
-              plan.record("run");
-              this.remind(vain);
-              yield { type: "notice", text: "Athena was asked about earlier changes that didn't fix the page." };
-              continue;
-            }
-            if (c?.verdict === "yes") plan.record("run");
-            else if (c?.verdict === "no" && !pageFaults.has(faultKey(c))) {
-              pageFaults.add(faultKey(c));
-              this.remind(`[Before you finish, it was run, and it doesn't work yet.\n${c.report}\nFix this, or say plainly in your answer that it doesn't work.]`);
-              yield { type: "notice", text: `The page doesn't work yet (${c.faults[0]?.text.trim().split("\n")[0]?.slice(0, 120) ?? "see the report"}), so Athena was told.` };
-              continue;
-            }
-          }
-          // Working isn't looking right: a model that sees looks at what it made, once for each state of it.
-          if (st.scripts && this.opts.runPage && this.opts.seesResults?.() && !st.looked) {
-            const c = await this.opts.runPage(st.htmlWritten, signal).catch(() => undefined);
-            if (signal?.aborted) return yield { type: "turn_end", reason: "aborted" };
-            st.looked = true;
-            const images = c && this.screen(c, st);
-            if (images) {
-              this.remind("[Before you finish: the picture is what the page looks like now, after a click and a few steps. Compare it with what the person asked for and said is wrong. If it doesn't look like that, go on; if it does, finish your answer.]", images);
-              yield { type: "notice", text: "Athena was shown what the page looks like before finishing." };
-              continue;
-            }
-          }
-          // All but the largest models: changed files that nothing has run since get one reminder (done means seen working).
-          if (this.profile.tier !== "large" && plan.changedSinceRun.length && !remindedUnchecked) {
-            remindedUnchecked = true;
-            this.remind(`[You changed ${plan.changedSinceRun.join(", ")} and nothing has run successfully since. Run the tests or the program and check the output before you finish, or say why it can't be run.]`);
-            yield { type: "notice", text: `Athena was reminded to run what it changed (${plan.changedSinceRun.join(", ")}) before finishing.` };
-            continue;
-          }
-          // One reminder when an approved plan still has open steps; after that the model's answer stands.
-          const open = plan.unfinished();
-          if (open.length && !remindedUnfinished) {
-            remindedUnfinished = true;
-            this.remind(`[These plan steps are not marked done: ${open.map((s) => `"${s.text}"`).join(", ")}. Continue with them, or if you stopped on purpose, say why in your answer.]`);
-            yield { type: "notice", text: `Athena was reminded that ${open.length === 1 ? "a plan step wasn't" : `${open.length} plan steps weren't`} marked done.` };
-            continue;
-          }
-          if (hooks?.has("turn_end")) {
-            const h = await hooks.run("turn_end", { ...sessionInfo, continued: hookContinued, answer: text });
-            for (const p of h.problems) yield { type: "notice", text: p };
-            if (h.act) {
-              hookContinued = true;
-              yield { type: "notice", text: `A hook asked to continue: ${h.message}` };
-              this.remind(`[A hook asked you to continue:]\n${h.message}`);
-              continue;
-            }
-          }
+          const verdict = yield* this.beforeFinishing(st, text, signal);
+          if (verdict === "aborted") return yield { type: "turn_end", reason: "aborted" };
+          if (verdict === "again") continue;
           // What the model made is what the person sees: the .html files it wrote open as pages, and then (as when it
           // made a page or a document) no page is made from its answer on top of them.
           for (const rel of st.htmlWritten.filter((p) => !st.pagesShown.has(p))) {
@@ -711,6 +636,91 @@ export class Agent {
   }
 
   /** What the person asked for, made into checks (once for a conversation). */
+  /**
+   * Checks on what the turn made, once the model gives its answer: files that don't fit together, a page that doesn't
+   * work or doesn't look like what was asked, changes nothing has run, plan steps left open, a hook. Each is said once
+   * (a page fault once per fault), with what to do next. "again" when the model has something to act on first,
+   * "aborted" when the turn was stopped meanwhile, "done" when the answer stands.
+   */
+  private async *beforeFinishing(st: TurnState, text: string, signal?: AbortSignal): AsyncGenerator<AgentEvent, "again" | "aborted" | "done"> {
+    // Also what changed while nothing was looking (a background command, a helper).
+    if (st.watch) this.noteChanges(await st.watch.changes(), st);
+    // Files that don't fit together can't work: said once, with what is really there.
+    if (st.scripts && this.opts.showWrittenPages !== false && !st.finishing.misfitsSaid) {
+      const found = await misfits(this.opts.cwd).catch(() => []);
+      if (found.length) {
+        st.finishing.misfitsSaid = true;
+        this.remind(`[Some files don't fit together yet:\n${shown(found)}\nFix these, or say why they're fine, before you finish.]`);
+        yield { type: "notice", text: `Athena was told that ${found.length === 1 ? "one thing doesn't" : `${found.length} things don't`} fit together between files.` };
+        return "again";
+      }
+    }
+    // For what was made in this very turn: now there are files to check.
+    if (st.scripts && (yield* this.askedFor(signal))) st.pageRan = false;
+    // A page that doesn't work isn't done. Said as long as something new is wrong with it; the same thing once.
+    if (st.scripts && !st.pageRan && this.opts.runPage) {
+      yield { type: "notice", text: "Athena is running the page to see whether it works." };
+      // One that is already running, or has run since the last change, counts.
+      const c = await (st.pageRun ?? this.startPageRun(st, signal)).done;
+      st.pageRun = undefined;
+      if (signal?.aborted) return "aborted";
+      st.pageRan = true;
+      if (c) st.pageSaid = pageGist(c);
+      const vain = c ? await this.pageHeard(c) : "";
+      if (c?.verdict === "yes" && vain) {
+        st.plan.record("run");
+        this.remind(vain);
+        yield { type: "notice", text: "Athena was asked about earlier changes that didn't fix the page." };
+        return "again";
+      }
+      if (c?.verdict === "yes") st.plan.record("run");
+      else if (c?.verdict === "no" && !st.finishing.pageFaults.has(faultKey(c))) {
+        st.finishing.pageFaults.add(faultKey(c));
+        this.remind(`[Before you finish, it was run, and it doesn't work yet.\n${c.report}\nFix this, or say plainly in your answer that it doesn't work.]`);
+        yield { type: "notice", text: `The page doesn't work yet (${c.faults[0]?.text.trim().split("\n")[0]?.slice(0, 120) ?? "see the report"}), so Athena was told.` };
+        return "again";
+      }
+    }
+    // Working isn't looking right: a model that sees looks at what it made, once for each state of it.
+    if (st.scripts && this.opts.runPage && this.opts.seesResults?.() && !st.looked) {
+      const c = await this.opts.runPage(st.htmlWritten, signal).catch(() => undefined);
+      if (signal?.aborted) return "aborted";
+      st.looked = true;
+      const images = c && this.screen(c, st);
+      if (images) {
+        this.remind("[Before you finish: the picture is what the page looks like now, after a click and a few steps. Compare it with what the person asked for and said is wrong. If it doesn't look like that, go on; if it does, finish your answer.]", images);
+        yield { type: "notice", text: "Athena was shown what the page looks like before finishing." };
+        return "again";
+      }
+    }
+    // All but the largest models: changed files that nothing has run since get one reminder (done means seen working).
+    if (this.profile.tier !== "large" && st.plan.changedSinceRun.length && !st.finishing.uncheckedSaid) {
+      st.finishing.uncheckedSaid = true;
+      this.remind(`[You changed ${st.plan.changedSinceRun.join(", ")} and nothing has run successfully since. Run the tests or the program and check the output before you finish, or say why it can't be run.]`);
+      yield { type: "notice", text: `Athena was reminded to run what it changed (${st.plan.changedSinceRun.join(", ")}) before finishing.` };
+      return "again";
+    }
+    // One reminder when an approved plan still has open steps; after that the model's answer stands.
+    const open = st.plan.unfinished();
+    if (open.length && !st.finishing.unfinishedSaid) {
+      st.finishing.unfinishedSaid = true;
+      this.remind(`[These plan steps are not marked done: ${open.map((s) => `"${s.text}"`).join(", ")}. Continue with them, or if you stopped on purpose, say why in your answer.]`);
+      yield { type: "notice", text: `Athena was reminded that ${open.length === 1 ? "a plan step wasn't" : `${open.length} plan steps weren't`} marked done.` };
+      return "again";
+    }
+    if (this.opts.hooks?.has("turn_end")) {
+      const h = await this.opts.hooks.run("turn_end", { session: this.memory.sessionId, continued: st.finishing.hookContinued, answer: text });
+      for (const p of h.problems) yield { type: "notice", text: p };
+      if (h.act) {
+        st.finishing.hookContinued = true;
+        yield { type: "notice", text: `A hook asked to continue: ${h.message}` };
+        this.remind(`[A hook asked you to continue:]\n${h.message}`);
+        return "again";
+      }
+    }
+    return "done";
+  }
+
   private async *askedFor(signal?: AbortSignal): AsyncGenerator<AgentEvent, boolean> {
     if (!this.opts.writeChecks || this.opts.readOnly) return false;
     const said = this.memory.messages.filter((m) => m.role === "user").map((m) => m.content).join("\n\n");
