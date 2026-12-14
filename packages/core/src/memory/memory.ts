@@ -376,14 +376,18 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     // whole files): clear the newer ones too, all but the latest. What they held is on disk or recallable, word for
     // word, which a shortened copy isn't. Even in a step held for notes: a prompt past the window can't be sent at all.
     if (size(out) > room && this.clearResults((size(out) - room) / this.scale, 1)) out = this.assemble();
-    // Past what fits, engines cut the start of the prompt (or refuse it), so give things up here first, in order:
-    // long results, then old thinking, then long answers of earlier turns. All of it stays recallable.
+    // Past what fits, engines cut the start of the prompt (or refuse it), so give things up here first, in order: the
+    // thinking (it never goes into a file), then long answers of earlier turns, and only then the results themselves,
+    // which the model quotes from when it edits (a shortened copy makes edits that don't apply). All of it stays
+    // recallable.
     const maxChars = this.maxResultChars();
     const steps: AssembleLimits[] = [
-      { resultChars: Math.floor(maxChars / 2) },
-      { resultChars: Math.floor(maxChars / 4), dropThinking: true },
-      { resultChars: 1500, dropThinking: true, answerChars: 1500 },
-      { resultChars: 600, dropThinking: true, answerChars: 500 },
+      { dropThinking: true },
+      { dropThinking: true, answerChars: 1500 },
+      { dropThinking: true, answerChars: 500, resultChars: Math.floor(maxChars / 2) },
+      { dropThinking: true, answerChars: 500, resultChars: Math.floor(maxChars / 4) },
+      { dropThinking: true, answerChars: 500, resultChars: 1500 },
+      { dropThinking: true, answerChars: 500, resultChars: 600 },
     ];
     for (const step of steps) {
       if (size(out) <= room) break;

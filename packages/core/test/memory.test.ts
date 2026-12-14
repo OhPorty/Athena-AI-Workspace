@@ -103,6 +103,18 @@ describe("ConversationMemory: current turn", () => {
     expect(tools.some((c) => c.includes("characters cut here"))).toBe(false);
   });
 
+  it("past what fits, gives up the thinking before any result is shortened", () => {
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 8192 });
+    mem.beginTurn("read it");
+    const thought = Array.from({ length: 900 }, (_, i) => `consider ${i}`).join(", ");
+    mem.add({ role: "assistant", content: "", thinking: thought, toolCalls: [{ id: "c1", name: "read", args: { path: "f.txt" } }] });
+    mem.add({ role: "tool", toolCallId: "c1", toolName: "read", content: "y".repeat(3300) });
+    const out = mem.context(5000);
+    expect(mem.lastSize.tokens + 5000).toBeLessThanOrEqual(8192 - 1024);
+    expect(toolContents(out)[0]).toBe("y".repeat(3300));
+    expect(out.some((m) => m.role === "assistant" && m.thinking)).toBe(false);
+  });
+
   it("clips one huge result, and clears all but the newest when that is what it takes", () => {
     const mem = new ConversationMemory({ systemPrompt: "sys", policy, contextWindow: 4000 });
     mem.beginTurn("go");
