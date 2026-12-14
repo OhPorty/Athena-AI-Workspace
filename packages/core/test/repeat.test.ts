@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProfile } from "../src/adapt/profile.ts";
-import { Agent, CircleWatch, RepeatWatch, type AgentEvent } from "../src/loop/agent.ts";
+import { Agent, type AgentEvent } from "../src/loop/agent.ts";
+import { CircleWatch, RepeatWatch } from "../src/loop/repeats.ts";
 import type { ChatRequest, Provider, StreamEvent } from "../src/providers/types.ts";
 import { coreTools } from "../src/tools/index.ts";
 
