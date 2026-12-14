@@ -110,6 +110,8 @@ export class ConversationMemory implements RecallSource {
   private scale = 1;
   /** Output tokens of the latest replies (see replyRoom). */
   private replies: number[] = [];
+  /** Pictures given to the model since clients were last told (see takeShown). */
+  private shown: { images: { ref: string; mediaType: string; name?: string }[]; from: string }[] = [];
   /** Left out of what the model sees: rounds it made again and again (see foldRound). */
   private folded = new Set<number>();
   private outline?: (paths: string[], maxChars: number) => string;
@@ -249,6 +251,17 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     this.notesAtTurnStart();
   }
 
+  /** Pictures the model was given (with a tool's result, or by Athena), for clients to show; stored ones only. */
+  private noteShown(images: ImagePart[], from: string) {
+    const kept = images.flatMap((i) => (i.ref ? [{ ref: i.ref, mediaType: i.mediaType, ...(i.name ? { name: i.name } : {}) }] : []));
+    if (kept.length) this.shown.push({ images: kept, from });
+  }
+
+  /** The pictures given to the model since the last call, oldest first. */
+  takeShown(): { images: { ref: string; mediaType: string; name?: string }[]; from: string }[] {
+    return this.shown.splice(0);
+  }
+
   /** Save an image's bytes in the blob store and keep just the reference. */
   private keep(im: ImagePart): ImagePart {
     if (!this.opts.blobs || !im.data) return im;
@@ -272,6 +285,7 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     // (Not the notes: each list of them repeats the ones before, and is the one place the model sees them whole.)
     const lean = given.role === "tool" && given.toolName !== "working_notes" ? { ...given, content: this.withoutRepeatedLines(given.content) } : given;
     const message = lean.role === "tool" && lean.images?.some((i) => i.data) ? { ...lean, images: lean.images.map((i) => this.keep(i)) } : lean;
+    if (message.role === "tool" && message.images?.length) this.noteShown(message.images, message.toolName);
     const entry: StoredMessage = { seq: (this.entries.at(-1)?.seq ?? 0) + 1, turn: this.turn, message, compacted: false };
     this.entries.push(entry);
     if (this.opts.store && this.opts.sessionId) this.opts.store.addMessage(this.opts.sessionId, entry);
@@ -303,7 +317,11 @@ ${renderNotes(notes, this.turn) || "(none)"}` };
     const last = this.entries.at(-1);
     const m = last?.message;
     const thought = this.entries.some((e) => e.turn === this.turn && e.message.role === "assistant" && e.message.thinking);
-    if (!asResult || !thought || !last || m?.role !== "assistant" || m.toolCalls?.length) return this.add({ role: "user", content: text, ...(images ? { images: images.map((i) => this.keep(i)) } : {}) });
+    if (!asResult || !thought || !last || m?.role !== "assistant" || m.toolCalls?.length) {
+      const stored = images?.map((i) => this.keep(i));
+      if (stored?.length) this.noteShown(stored, REMINDER);
+      return this.add({ role: "user", content: text, ...(stored ? { images: stored } : {}) });
+    }
     const call: ToolCall = { id: `${REMINDER}-${last.seq}`, name: REMINDER, args: {} };
     last.message = { ...m, toolCalls: [call] };
     if (this.opts.store && this.opts.sessionId) this.opts.store.setToolCalls(this.opts.sessionId, last.seq, [call]);

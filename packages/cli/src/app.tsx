@@ -162,6 +162,11 @@ export function App({ client, session: initial, resumed, initialPrompt, remoteCo
           flushText();
           add({ kind: "info", text: `Remembered: ${ev.text}`, tone: "ok" });
           break;
+        case "looked":
+          // A terminal can't show the pictures: it says the model looked, and the web app shows them.
+          flushText();
+          add({ kind: "info", text: `Athena looked at ${ev.from === "run_page" || ev.from === "reminder" ? "what the page looks like" : ev.images.length === 1 ? "an image" : `${ev.images.length} images`} (the web app shows ${ev.images.length === 1 ? "it" : "them"})`, tone: "dim" });
+          break;
         case "files":
           flushText();
           add({ kind: "info", text: `Files: ${ev.files.map((f) => `${f.path} (${f.bytes < 1024 ? `${f.bytes} B` : `${Math.round(f.bytes / 1024)} KB`})`).join(", ")}`, tone: "ok" });

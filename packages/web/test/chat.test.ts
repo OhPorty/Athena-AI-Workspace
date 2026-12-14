@@ -5,6 +5,21 @@ import { fromHistory, mainArg, mergeDeltas, reduce, type LiveState } from "../sr
 const empty: LiveState = { blocks: [], busy: false, contextUsed: 0, plan: [] };
 
 describe("conversation blocks", () => {
+  it("shows the pictures the model looked at, where it looked at them, live and when the conversation is opened again", () => {
+    const blocks = fromHistory([
+      { role: "user", content: "make a page" },
+      { role: "assistant", content: "", toolCalls: [{ id: "p1", name: "run_page", args: { page: "index.html" } }] },
+      { role: "tool", toolCallId: "p1", toolName: "run_page", content: "It ran.", images: [{ mediaType: "image/jpeg", ref: "ab.jpg" }] },
+      { role: "user", content: "[Before you finish: the picture is what the page looks like now.]", images: [{ mediaType: "image/jpeg", ref: "cd.jpg" }] },
+      { role: "assistant", content: "Done." },
+    ]);
+    expect(blocks.map((b) => b.k)).toEqual(["user", "tool", "looked", "looked", "assistant"]);
+    expect(blocks[2]).toMatchObject({ text: "Athena looked at what the page looks like", images: [{ src: "/api/blobs/ab.jpg" }] });
+    expect(blocks[3]).toMatchObject({ images: [{ src: "/api/blobs/cd.jpg" }] });
+    const live = reduce(empty, { type: "event", event: { type: "looked", images: [{ ref: "ef.png", mediaType: "image/png" }], from: "read" } as AgentEvent });
+    expect(live.blocks.at(-1)).toMatchObject({ k: "looked", text: "Athena looked at an image", images: [{ src: "/api/blobs/ef.png" }] });
+  });
+
   it("builds blocks from saved history, pairing tool calls with results and hiding internal notes", () => {
     const blocks = fromHistory([
       { role: "system", content: "sys" },

@@ -134,6 +134,21 @@ const ThreadItem = memo(
             <FileCards sessionId={sessionId} files={b.files} />
           </Row>
         );
+      case "looked":
+        return (
+          <Row avatar={showAvatar}>
+            <div className="msg-looked">
+              <div className="looked-label">{b.text}</div>
+              <div className="looked-images">
+                {b.images.map((im, i) => (
+                  <a key={i} href={im.src} target="_blank" rel="noreferrer" title="Open full size">
+                    <img src={im.src} alt={b.text} loading="lazy" />
+                  </a>
+                ))}
+              </div>
+            </div>
+          </Row>
+        );
       case "user":
         return (
           <div className="msg-user">

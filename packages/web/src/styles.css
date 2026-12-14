@@ -348,6 +348,12 @@ code, pre { font-family: var(--mono); }
 .msg-images img { display: block; max-width: 220px; max-height: 180px; border-radius: 10px; object-fit: cover; border: 1px solid rgb(255 255 255 / 0.25); }
 .msg-images:last-child { margin-bottom: 2px; }
 @media (max-width: 640px) { .msg-images img { max-width: 140px; max-height: 120px; } }
+/* Pictures the model looked at: a label, then thumbnails that open full size. */
+.msg-looked { display: flex; flex-direction: column; gap: 6px; margin: 2px 0; min-width: 0; }
+.looked-label { font-size: 13px; color: var(--muted); }
+.looked-images { display: flex; flex-wrap: wrap; gap: 6px; }
+.looked-images img { display: block; max-width: 260px; max-height: 170px; border-radius: 8px; object-fit: cover; border: 1px solid var(--line); }
+@media (max-width: 640px) { .looked-images img { max-width: 180px; max-height: 120px; } }
 
 /* Files a turn made */
 .file-cards { display: grid; gap: 8px; max-width: 560px; margin: 4px 0; }

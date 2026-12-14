@@ -12,7 +12,9 @@ export type Block =
   | { k: "files"; id: string; files: { path: string; bytes?: number }[] }
   | { k: "memory"; id: string; text: string }
   | { k: "page"; id: string; path: string; title: string }
-  | { k: "plan"; id: string; steps: PlanStep[] };
+  | { k: "plan"; id: string; steps: PlanStep[] }
+  /** Pictures the model was given to look at, where it saw them. */
+  | { k: "looked"; id: string; text: string; images: Shown[] };
 
 /** An image shown in the conversation: a URL (stored image or local preview) and its name. */
 export interface Shown {
@@ -35,6 +37,14 @@ export function internalNote(text: string): string | undefined {
   if (text.startsWith("[Before you finish, the page was run")) return "The page was run and didn't work yet, so Athena was told.";
   if (text.startsWith("[A hook asked you to continue")) return "A hook asked Athena to continue.";
   return undefined;
+}
+
+/** The block for pictures the model was given: with a tool's result (`from`: the tool), or by Athena ("reminder"). */
+function lookedBlock(images: { ref?: string; name?: string }[], from: string): Block | undefined {
+  const shown = images.filter((im) => im.ref).map((im) => ({ src: `/api/blobs/${im.ref}`, name: im.name }));
+  if (!shown.length) return undefined;
+  const what = from === "run_page" || from === "reminder" ? "what the page looks like" : shown.length === 1 ? "an image" : `${shown.length} images`;
+  return { k: "looked", id: uid(), text: `Athena looked at ${what}`, images: shown };
 }
 
 /** "Remembered (about this project) [ab12cd34]: Uses pnpm." -> a line the person sees in the conversation. */
@@ -61,6 +71,8 @@ export function fromHistory(messages: Message[]): Block[] {
       if (isInternal(m.content)) {
         const note = internalNote(m.content);
         if (note) out.push({ k: "note", id: uid(), text: note, tone: "dim" });
+        const looked = m.images?.length ? lookedBlock(m.images, "reminder") : undefined;
+        if (looked) out.push(looked);
         continue;
       }
       const images = m.images?.filter((im) => im.ref).map((im) => ({ src: `/api/blobs/${im.ref}`, name: im.name }));
@@ -87,6 +99,8 @@ export function fromHistory(messages: Message[]): Block[] {
     } else if (m.role === "tool") {
       const note = m.toolName === "reminder" ? internalNote(m.content) : undefined;
       if (note) out.push({ k: "note", id: uid(), text: note, tone: "dim" });
+      const looked = m.images?.length ? lookedBlock(m.images, m.toolName) : undefined;
+      if (looked) out.push(looked);
       const b = tools.get(m.toolCallId);
       if (b) {
         b.result = m.content;
@@ -241,6 +255,10 @@ function applyEvent(s: LiveState, ev: AgentEvent): LiveState {
     }
     case "remembered":
       return { ...s, blocks: [...closeLive(blocks), { k: "memory", id: uid(), text: `Remembered: ${ev.text}` }] };
+    case "looked": {
+      const looked = lookedBlock(ev.images, ev.from);
+      return looked ? { ...s, blocks: [...closeLive(blocks), looked] } : s;
+    }
     case "round_end":
       return { ...s, blocks: closeLive(blocks), contextUsed: ev.usage?.inputTokens ? ev.usage.inputTokens + (ev.usage.outputTokens ?? 0) : s.contextUsed };
     case "turn_end": {

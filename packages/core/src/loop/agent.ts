@@ -57,6 +57,12 @@ export type AgentEvent =
   | { type: "remembered"; text: string }
   /** Documents and images the turn made or changed, for clients to offer as downloads. */
   | { type: "files"; files: MadeFile[] }
+  /**
+   * Pictures the model was given to look at (not the person's own): what a page looks like, an image it read. Stored
+   * (`ref`: GET /api/blobs/<ref> on Athena's server). `from`: the tool whose result they came with ("reminder": a
+   * look Athena had it take, such as at the page before it finished).
+   */
+  | { type: "looked"; images: { ref: string; mediaType: string; name?: string }[]; from: string }
   | { type: "turn_end"; reason: "done" | "aborted" | "error"; error?: string };
 
 /** Limits for one run, e.g. a scheduled task that runs with nobody watching. */
@@ -310,8 +316,11 @@ export class Agent {
     try {
       for await (const ev of this.turn(userText, signal, images)) {
         if (ev.type === "turn_end") end = { reason: ev.reason, error: ev.error };
+        // The pictures the model was just given go out first, so clients show them where the model saw them.
+        yield* this.looked();
         yield ev;
       }
+      yield* this.looked();
     } catch (err) {
       end = { reason: "error", error: (err as Error).message };
       throw err;
@@ -322,6 +331,10 @@ export class Agent {
       this.runOpts = {};
       this.background.idleAfter(BACKGROUND_IDLE_MINUTES);
     }
+  }
+
+  private *looked(): Generator<AgentEvent> {
+    for (const s of this.memory.takeShown()) yield { type: "looked", images: s.images, from: s.from };
   }
 
   /** The current turn has begun (and has a record to finish). */

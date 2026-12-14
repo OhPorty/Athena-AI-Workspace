@@ -100,3 +100,22 @@ describe("images in a conversation", () => {
     expect(body.messages.at(-1)).toMatchObject({ role: "tool", images: [png] });
   });
 });
+
+describe("pictures the model is given", () => {
+  it("are told to clients with their stored reference: with a tool's result or from Athena, never the person's own", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "athena-looked-"));
+    const blobs = new BlobStore(path.join(dir, "blobs"));
+    const mem = new ConversationMemory({ systemPrompt: "sys", policy: POLICIES.standard, contextWindow: 32768, blobs });
+    const png = Buffer.from("not really a png").toString("base64");
+    mem.beginTurn("look at mine", [{ mediaType: "image/png", data: png, name: "mine.png" }]);
+    expect(mem.takeShown()).toEqual([]);
+    mem.add({ role: "assistant", content: "", toolCalls: [{ id: "r1", name: "run_page", args: {} }] });
+    mem.add({ role: "tool", toolCallId: "r1", toolName: "run_page", content: "It ran.", images: [{ mediaType: "image/jpeg", data: png }] });
+    mem.remind("[Before you finish: the picture is what the page looks like now.]", false, [{ mediaType: "image/jpeg", data: png }]);
+    const shown = mem.takeShown();
+    expect(shown.map((s) => s.from)).toEqual(["run_page", "reminder"]);
+    for (const s of shown) expect(s.images).toEqual([{ ref: expect.stringMatching(/\.jpg$/), mediaType: "image/jpeg" }]);
+    expect(blobs.base64(shown[0]!.images[0]!.ref)).toBe(png);
+    expect(mem.takeShown()).toEqual([]); // told once
+  });
+});
