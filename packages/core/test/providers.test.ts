@@ -120,6 +120,23 @@ describe("a server that takes the window at load (Apollo)", () => {
 });
 
 describe("the thinking levels a model takes", () => {
+  it("with llama.cpp include \"none\", sent so that thinking is off", async () => {
+    const bodies: any[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/models")) return new Response(JSON.stringify({ data: [{ id: "spark", status: { value: "loaded" } }] }));
+      if (url.includes("/props?model=")) return new Response(JSON.stringify({ chat_template_caps: { reasoning_effort_levels: [] } }));
+      if (url.endsWith("/chat/completions")) {
+        bodies.push(JSON.parse(String(init!.body)));
+        return new Response("data: [DONE]\n\n");
+      }
+      return new Response("{}", { status: 404 });
+    }));
+    const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1" });
+    expect((await p.describe("spark")).thinkingLevels).toEqual(["none"]); // a template with no levels of its own
+    for await (const _ of p.chat({ model: "spark", messages: [{ role: "user", content: "x" }], thinking: "none" }));
+    expect(bodies[0]).toMatchObject({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } });
+  });
+
   it("are read from llama-server for a model it has loaded, asked so that one isn't loaded just to say", async () => {
     const urls: string[] = [];
     const listed = { data: [{ id: "q4", status: { value: "loaded" } }, { id: "idle", status: { value: "unloaded" } }] };
@@ -134,7 +151,8 @@ describe("the thinking levels a model takes", () => {
       }),
     );
     const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1" });
-    expect((await p.describe("q4")).thinkingLevels).toEqual(["low", "high", "xhigh"]);
+    // "none" first: llama.cpp turns thinking off for it with every template.
+    expect((await p.describe("q4")).thinkingLevels).toEqual(["none", "low", "high", "xhigh"]);
     expect((await p.describe("idle")).thinkingLevels).toBeUndefined();
     expect(urls.filter((u) => u.includes("/props?model="))).toEqual(["http://box:11435/props?model=q4&autoload=false", "http://box:11435/props?model=idle&autoload=false"]);
   });
@@ -149,7 +167,7 @@ describe("thinking levels a model's template doesn't take", () => {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         sent.push(body);
         const effort = body.reasoning_effort as string | undefined;
-        if (effort && !["low", "high", "xhigh"].includes(effort)) {
+        if (effort && !["none", "low", "high", "xhigh"].includes(effort)) {
           return new Response(JSON.stringify({ error: { code: 400, message: `reasoning_effort "${effort}" is not supported by the chat template, supported levels: low, high, xhigh` } }), { status: 400 });
         }
         return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
@@ -170,9 +188,10 @@ describe("thinking levels a model's template doesn't take", () => {
     expect(sent).toHaveLength(2);
     expect(medium).toMatchObject({ reasoning_effort: "high", chat_template_kwargs: { enable_thinking: true } });
     expect((medium.messages as Record<string, unknown>[])[1]).toHaveProperty("reasoning_content", "plan");
+    // Known to be llama.cpp now: "none", which its server takes with every template to turn thinking off.
     const off = await say("off");
     expect(off.chat_template_kwargs).toEqual({ enable_thinking: false });
-    expect(off).not.toHaveProperty("reasoning_effort");
+    expect(off).toHaveProperty("reasoning_effort", "none");
     expect(await say("low")).toMatchObject({ reasoning_effort: "low" });
     expect(sent).toHaveLength(4); // refused once, learned for good
   });

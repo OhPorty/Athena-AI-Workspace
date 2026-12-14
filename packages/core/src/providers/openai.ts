@@ -146,7 +146,7 @@ export class OpenAICompatProvider implements Provider {
       // one (before the checks below, which would take this for a refusal of thinking itself).
       const levels = err instanceof ProviderError && (err.status === 400 || err.status === 422) ? supportedEffortLevels(err.message) : undefined;
       if (levels && !this.effortLevels.has(req.model)) {
-        this.effortLevels.set(req.model, levels);
+        this.effortLevels.set(req.model, withNone(levels));
         yield* this.chat(req);
         return;
       }
@@ -273,7 +273,7 @@ export class OpenAICompatProvider implements Provider {
     // for a model it has loaded (autoload=false: never loaded just to ask), a server with one model for that one.
     const levelsOf = (p: Props | undefined) => {
       const l = p?.chat_template_caps?.reasoning_effort_levels;
-      return Array.isArray(l) && l.length ? l : undefined;
+      return Array.isArray(l) ? withNone(l) : undefined;
     };
     if (list.length > 1 || m?.status) {
       const own = await get<Props>(`${root}/props?model=${encodeURIComponent(model)}&autoload=false`);
@@ -328,8 +328,8 @@ const EFFORT_ORDER = ["none", "off", "minimal", "low", "medium", "high", "xhigh"
  */
 export function thinkingFields(level: ChatRequest["thinking"], levels?: string[]): Record<string, unknown> {
   if (!level) return {};
-  if (level === "off") {
-    const effort = !levels ? "minimal" : ["minimal", "none", "off"].find((l) => levels.includes(l));
+  if (thinkingOff(level)) {
+    const effort = level === "none" ? "none" : !levels ? "minimal" : ["minimal", "none", "off"].find((l) => levels.includes(l));
     return { chat_template_kwargs: { enable_thinking: false }, ...(effort ? { reasoning_effort: effort } : {}) };
   }
   let effort: string | undefined = level;
@@ -339,6 +339,14 @@ export function thinkingFields(level: ChatRequest["thinking"], levels?: string[]
     effort = known.find((l) => rank(l) >= rank(level)) ?? known[known.length - 1];
   }
   return { chat_template_kwargs: { enable_thinking: true }, ...(effort ? { reasoning_effort: effort } : {}) };
+}
+
+/**
+ * llama.cpp's levels with "none" first: its server turns thinking off for "none" with every template (whether or not
+ * the template has a level of that name), so for any model it serves "none" is the way to turn thinking off.
+ */
+function withNone(levels: string[]): string[] {
+  return levels.includes("none") ? levels : ["none", ...levels];
 }
 
 /** The levels a server says a model's template takes, from its refusal of another (llama.cpp: "supported levels: low, high, xhigh"). */
