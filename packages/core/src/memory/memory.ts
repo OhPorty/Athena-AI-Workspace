@@ -162,7 +162,6 @@ export class ConversationMemory implements RecallSource {
     this.systemPrompt = prompt;
   }
 
-  /** A different model or window changes how much fits; compaction follows from here on. */
   /**
    * Room kept for the reply, thinking included: at least an eighth of the window (within reason), and at least what the
    * model's recent replies took, with some to spare, so a model that thinks at length isn't cut off mid-reply. At most
@@ -181,6 +180,7 @@ export class ConversationMemory implements RecallSource {
     if (this.replies.length > 8) this.replies.shift();
   }
 
+  /** A different model or window changes how much fits; compaction follows from here on. */
   setLimits(policy: CompactionPolicy, contextWindow: number) {
     this.opts.policy = policy;
     this.opts.contextWindow = contextWindow;
@@ -765,7 +765,6 @@ function tokensOf(messages: Message[]): number {
     return n + estimateTokens(textOf(m)) + thinking + images * IMAGE_TOKENS;
   }, 0);
 }
-
 
 /** Tighter limits for when the prompt wouldn't fit the window otherwise. */
 interface AssembleLimits {
