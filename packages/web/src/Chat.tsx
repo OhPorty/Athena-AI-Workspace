@@ -606,8 +606,8 @@ export function Composer({
                 className="chip-menu"
                 value={thinkValue}
                 onChange={(v) => onSettings({ thinking: v === "default" ? null : (v as ThinkingLevel) })}
-                // The model's default, and the levels its engine reported for it: nothing else is offered.
-                options={["default", ...(settings.supportsThinking === false ? [] : (settings.thinkingLevels ?? []))].map((v) => ({
+                // The model's default, and exactly the levels its engine reported for it, as it named them.
+                options={["default", ...(settings.thinkingLevels ?? [])].map((v) => ({
                   value: v,
                   label: thinkLabel(v),
                   hint: v === "default" ? "let the model decide" : undefined,

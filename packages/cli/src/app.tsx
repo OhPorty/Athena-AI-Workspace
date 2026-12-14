@@ -365,8 +365,8 @@ export function App({ client, session: initial, resumed, initialPrompt, remoteCo
       }
       case "/think": {
         const v = rest[0];
-        // The model's default, and the levels its engine reported for it: nothing else is offered.
-        const options = [...(conv.thinks === false ? [] : (conv.levels ?? [])), "default"];
+        // Exactly the levels the model's engine reported for it, as it named them, and the model's default.
+        const options = [...(conv.levels ?? []), "default"];
         if (!v) {
           const more = conv.thinks !== false && !conv.levels?.length ? " (the model's own levels show here once it has run)" : "";
           add({ kind: "info", text: `Thinking: ${conv.thinking ?? "default"}${conv.thinks === false ? " (this model doesn't think)" : ""}. Options: ${options.join(", ")}${more}`, tone: "dim" });
