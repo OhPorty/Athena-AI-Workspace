@@ -32,7 +32,8 @@ export class AnthropicProvider implements Provider {
   async *chat(req: ChatRequest): AsyncIterable<StreamEvent> {
     const system = req.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
     // Anthropic thinks within a token budget; the answer must have room beyond it.
-    const budget = req.thinking && req.thinking !== "off" ? { low: 2048, medium: 8192, high: 24576 }[req.thinking] : 0;
+    // (Levels only from a setting saved earlier: Anthropic doesn't report levels per model, so none are offered.)
+    const budget = req.thinking && req.thinking !== "off" ? (({ low: 2048, medium: 8192, high: 24576 } as Record<string, number>)[req.thinking] ?? 0) : 0;
     const body = {
       model: req.model,
       stream: true,

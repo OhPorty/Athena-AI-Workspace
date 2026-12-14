@@ -119,6 +119,27 @@ describe("a server that takes the window at load (Apollo)", () => {
   });
 });
 
+describe("the thinking levels a model takes", () => {
+  it("are read from llama-server for a model it has loaded, asked so that one isn't loaded just to say", async () => {
+    const urls: string[] = [];
+    const listed = { data: [{ id: "q4", status: { value: "loaded" } }, { id: "idle", status: { value: "unloaded" } }] };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url.endsWith("/v1/models")) return new Response(JSON.stringify(listed));
+        if (url.includes("/props?model=q4")) return new Response(JSON.stringify({ chat_template_caps: { reasoning_effort_levels: ["low", "high", "xhigh"] } }));
+        if (url.includes("/props?model=")) return new Response(JSON.stringify({ error: { message: "model is not loaded" } }), { status: 400 });
+        return new Response(JSON.stringify({ role: "router", default_generation_settings: { n_ctx: 0 } }));
+      }),
+    );
+    const p = new OpenAICompatProvider({ baseUrl: "http://box:11435/v1" });
+    expect((await p.describe("q4")).thinkingLevels).toEqual(["low", "high", "xhigh"]);
+    expect((await p.describe("idle")).thinkingLevels).toBeUndefined();
+    expect(urls.filter((u) => u.includes("/props?model="))).toEqual(["http://box:11435/props?model=q4&autoload=false", "http://box:11435/props?model=idle&autoload=false"]);
+  });
+});
+
 describe("thinking levels a model's template doesn't take", () => {
   it("learns the levels from the refusal and asks again with the closest, keeping thinking control", async () => {
     const sent: Record<string, unknown>[] = [];

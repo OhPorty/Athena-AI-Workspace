@@ -364,6 +364,8 @@ export interface ComposerSettings {
   contextWindow: number;
   maxContextWindow?: number;
   supportsThinking?: boolean;
+  /** The thinking levels the model's engine reported for it, lowest first; undefined until it has. */
+  thinkingLevels?: string[];
   /** False when the model can't see images. */
   supportsVision?: boolean;
 }
@@ -411,7 +413,8 @@ async function prepare(file: File): Promise<Attachment> {
   }
 }
 
-const THINK_LABEL: Record<ThinkingLevel | "default", string> = { default: "Model default", off: "Off", low: "Low", medium: "Medium", high: "High" };
+/** A thinking level as the menu shows it: the model's default, or the level by the name its engine reported. */
+const thinkLabel = (v: string) => (v === "default" ? "Model default" : v);
 const shortModel = (m: string) => m.replace(/^[^:]+:/, "").replace(/^hf\.co\/[^/]+\//, "");
 const k = (n: number) => (n >= 1024 ? `${Math.round(n / 1024)}k` : String(n));
 
@@ -603,13 +606,20 @@ export function Composer({
                 className="chip-menu"
                 value={thinkValue}
                 onChange={(v) => onSettings({ thinking: v === "default" ? null : (v as ThinkingLevel) })}
-                options={(["default", "off", "low", "medium", "high"] as const).map((v) => ({
+                // The model's default, and the levels its engine reported for it: nothing else is offered.
+                options={["default", ...(settings.supportsThinking === false ? [] : (settings.thinkingLevels ?? []))].map((v) => ({
                   value: v,
-                  disabled: settings.supportsThinking === false && v !== "default",
-                  label: THINK_LABEL[v],
+                  label: thinkLabel(v),
                   hint: v === "default" ? "let the model decide" : undefined,
                 }))}
-                trigger={<span className={`chip ${settings.supportsThinking === false ? "muted-chip" : ""}`}>Thinking: {THINK_LABEL[thinkValue]}</span>}
+                footer={() =>
+                  settings.supportsThinking !== false && !settings.thinkingLevels?.length ? (
+                    <div className="menu-custom">
+                      <span className="muted menu-note">The model's own levels show here once it has run.</span>
+                    </div>
+                  ) : null
+                }
+                trigger={<span className={`chip ${settings.supportsThinking === false ? "muted-chip" : ""}`}>Thinking: {thinkLabel(thinkValue)}</span>}
               />
               <Menu
                 id="context-menu"

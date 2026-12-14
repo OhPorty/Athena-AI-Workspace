@@ -55,9 +55,14 @@ export type Message =
   | { role: "assistant"; content: string; toolCalls?: ToolCall[]; thinking?: string }
   | { role: "tool"; toolCallId: string; toolName: string; content: string; isError?: boolean; images?: ImagePart[] };
 
-/** How much a model thinks before answering. "default" (or undefined) leaves it to the model. */
-export type ThinkingLevel = "off" | "low" | "medium" | "high";
-export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high"];
+/**
+ * How much a model thinks before answering, by the name its engine uses for the level (llama.cpp: "low", "high",
+ * "xhigh"...; see ModelInfo.thinkingLevels). "off" turns thinking off. Undefined leaves it to the model.
+ */
+export type ThinkingLevel = string;
+
+/** A level that turns thinking off: "off", or "none" (a level llama.cpp reports for templates that take it). */
+export const thinkingOff = (level: ThinkingLevel | undefined): boolean => level === "off" || level === "none";
 
 /** How the next word is picked. What isn't set is left to the engine. */
 export interface Sampling {
@@ -111,6 +116,8 @@ export interface ModelInfo {
   supportsVision?: boolean;
   /** The model can think before answering (so a thinking level means something). */
   supportsThinking?: boolean;
+  /** The thinking levels its engine reports the model takes, lowest first. Undefined when the engine hasn't said. */
+  thinkingLevels?: string[];
 }
 
 export interface Provider {

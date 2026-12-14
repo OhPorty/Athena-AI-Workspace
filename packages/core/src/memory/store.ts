@@ -90,7 +90,7 @@ export interface SessionInfo {
 export type SessionControl = "web" | "terminal" | "remote" | "ended";
 
 export interface SessionSettings {
-  thinking?: "off" | "low" | "medium" | "high";
+  thinking?: string;
   contextWindow?: number;
 }
 
@@ -200,6 +200,13 @@ export class MemoryStore {
       );
     `);
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS model_levels (
+        model TEXT PRIMARY KEY,
+        levels TEXT NOT NULL,
+        seen_at REAL NOT NULL
+      );
+    `);
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS snapshots (
         session_id TEXT NOT NULL REFERENCES sessions(id),
         turn INTEGER NOT NULL,
@@ -284,6 +291,22 @@ export class MemoryStore {
 
   setControl(sessionId: string, control: SessionControl) {
     this.db.prepare("UPDATE sessions SET control = ? WHERE id = ?").run(control, sessionId);
+  }
+
+  /** The thinking levels a model's engine reported ("provider:model"), kept so they're known while it isn't loaded. */
+  thinkingLevels(model: string): string[] | undefined {
+    const row = this.db.prepare("SELECT levels FROM model_levels WHERE model = ?").get(model) as { levels: string } | undefined;
+    return row ? (JSON.parse(row.levels) as string[]) : undefined;
+  }
+
+  /** All models' reported thinking levels, by "provider:model". */
+  allThinkingLevels(): Record<string, string[]> {
+    const rows = this.db.prepare("SELECT model, levels FROM model_levels").all() as { model: string; levels: string }[];
+    return Object.fromEntries(rows.map((r) => [r.model, JSON.parse(r.levels) as string[]]));
+  }
+
+  saveThinkingLevels(model: string, levels: string[]) {
+    this.db.prepare("INSERT OR REPLACE INTO model_levels (model, levels, seen_at) VALUES (?, ?, ?)").run(model, JSON.stringify(levels), Date.now());
   }
 
   setMode(sessionId: string, mode: string) {

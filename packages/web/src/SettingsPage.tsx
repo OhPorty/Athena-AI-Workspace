@@ -20,7 +20,18 @@ const SECTIONS: { id: Section; label: string; hint: string; owner?: boolean }[] 
   { id: "extensions", label: "Extensions", hint: "MCP, hooks, skills, commands", owner: true },
 ];
 
-export default function SettingsPage({ models, embedModels = [], onModelsChanged }: { models: string[]; embedModels?: string[]; onModelsChanged?: () => void }) {
+export default function SettingsPage({
+  models,
+  embedModels = [],
+  thinkingLevels = {},
+  onModelsChanged,
+}: {
+  models: string[];
+  embedModels?: string[];
+  /** The thinking levels each model's engine has reported, by "provider:model" (known once a model has run). */
+  thinkingLevels?: Record<string, string[]>;
+  onModelsChanged?: () => void;
+}) {
   const [s, setS] = useState<Settings>();
   const [section, setSection] = useState<Section | undefined>(() => (location.pathname.match(/^\/settings\/([\w]+)/)?.[1] as Section | undefined) ?? (innerWidth > 900 ? "you" : undefined));
   const [error, setError] = useState("");
@@ -103,7 +114,7 @@ export default function SettingsPage({ models, embedModels = [], onModelsChanged
               {note && <p className="note ok">{note}</p>}
               {section === "you" && <You s={s} models={models} onSaved={load} onError={setError} save={server} />}
               {section === "account" && <Account s={s} onError={setError} onNote={setNote} />}
-              {section === "models" && <Models s={s} models={models} save={server} />}
+              {section === "models" && <Models s={s} models={models} thinkingLevels={thinkingLevels} save={server} />}
               {section === "behaviour" && <Behaviour s={s} embedModels={embedModels} save={server} guarded={guarded} />}
               {section === "accounts" && <Accounts s={s} guarded={guarded} />}
               {section === "extensions" && <Extensions s={s} save={server} guarded={guarded} />}
@@ -450,7 +461,7 @@ function Computers({ onError, onNote }: { onError: (m: string) => void; onNote: 
 
 const PROVIDER_TYPES = ["ollama", "openai-compat", "anthropic", "gemini"] as const;
 
-function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: Record<string, unknown>, done?: string) => Promise<void> }) {
+function Models({ s, models, thinkingLevels, save }: { s: Settings; models: string[]; thinkingLevels: Record<string, string[]>; save: (p: Record<string, unknown>, done?: string) => Promise<void> }) {
   const c = s.server;
   const providers = Object.entries((c.providers ?? {}) as Record<string, any>);
   const [ctx, setCtx] = useState(String(c.contextWindow ?? ""));
@@ -546,7 +557,8 @@ function Models({ s, models, save }: { s: Settings; models: string[]; save: (p: 
             className="field-menu set-menu"
             value={o.thinking ?? ""}
             onChange={(thinking) => setOverrides(overrides.map((x, j) => (j === i ? [x[0], { ...x[1], thinking: thinking || undefined }] : x)))}
-            options={[{ value: "", label: "Thinking: model default" }, ...["off", "low", "medium", "high"].map((t) => ({ value: t, label: `Thinking: ${t}` }))]}
+            // The model's default, and the levels its engine reported for it (once it has run): nothing else.
+            options={[{ value: "", label: "Thinking: model default" }, ...(thinkingLevels[model] ?? []).map((t) => ({ value: t, label: `Thinking: ${t}` }))]}
             trigger={<span className="field-value">{o.thinking ? `Thinking: ${o.thinking}` : "Thinking: model default"}</span>}
           />
           <button className="btn small" onClick={() => setOverrides(overrides.filter((_, j) => j !== i))}>

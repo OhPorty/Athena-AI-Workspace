@@ -3,7 +3,7 @@
 
 import { getJson, postJson, sseData, postStream } from "./http.ts";
 import type { ChatRequest, Message, ModelInfo, Provider, StopReason, StreamEvent, Usage } from "./types.ts";
-import { ProviderError } from "./types.ts";
+import { ProviderError, thinkingOff } from "./types.ts";
 import { newCallId, oneSystemFirst, parseArgs } from "./types.ts";
 
 export interface OpenAICompatOptions {
@@ -122,7 +122,7 @@ export class OpenAICompatProvider implements Provider {
       stream_options: { include_usage: true },
       // Until the server shows its own field, thinking goes back as reasoning_content (llama.cpp, vLLM); a server that
       // refuses it gets the request again without, below.
-      messages: withToolImages(oneSystemFirst(req.messages), (m) => toOpenAIMessage(m, req.thinking === "off" ? null : this.thinkingField.has(req.model) ? this.thinkingField.get(req.model) : "reasoning_content")),
+      messages: withToolImages(oneSystemFirst(req.messages), (m) => toOpenAIMessage(m, thinkingOff(req.thinking) ? null : this.thinkingField.has(req.model) ? this.thinkingField.get(req.model) : "reasoning_content")),
       tools: req.tools?.length
         ? req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }))
         : undefined,
@@ -244,13 +244,15 @@ export class OpenAICompatProvider implements Provider {
       supported_parameters?: string[];
       architecture?: { input_modalities?: string[] };
       meta?: { n_ctx?: number; n_ctx_train?: number; n_params?: number };
+      /** llama-server's router: whether the model is loaded. */
+      status?: { value?: string };
     }
     interface Props {
       default_generation_settings?: { n_ctx?: number };
       modalities?: { vision?: boolean };
-      chat_template_caps?: { supports_tools?: boolean; supports_tool_calls?: boolean };
+      chat_template_caps?: { supports_tools?: boolean; supports_tool_calls?: boolean; reasoning_effort_levels?: string[] };
     }
-    const info: ModelInfo = { id: model };
+    const info: ModelInfo = { id: model, ...(this.effortLevels.has(model) ? { thinkingLevels: this.effortLevels.get(model) } : {}) };
     const get = <T>(url: string) => getJson<T>(url, this.headers, 2000).catch(() => undefined);
     const data = (await get<{ data?: Listed[] }>(`${this.baseUrl}/models`))?.data;
     const list = Array.isArray(data) ? data : [];
@@ -267,7 +269,18 @@ export class OpenAICompatProvider implements Provider {
     // Hosted lists and vLLM have said it all; the rest is for servers running on someone's own computer.
     if (m?.max_model_len || m?.supported_parameters) return info;
     const root = this.baseUrl.replace(/\/v1$/, "");
+    // The levels a llama.cpp model's template takes, which the server works out when it loads it: a router answers
+    // for a model it has loaded (autoload=false: never loaded just to ask), a server with one model for that one.
+    const levelsOf = (p: Props | undefined) => {
+      const l = p?.chat_template_caps?.reasoning_effort_levels;
+      return Array.isArray(l) && l.length ? l : undefined;
+    };
+    if (list.length > 1 || m?.status) {
+      const own = await get<Props>(`${root}/props?model=${encodeURIComponent(model)}&autoload=false`);
+      info.thinkingLevels = levelsOf(own) ?? info.thinkingLevels;
+    }
     const props = await get<Props>(`${root}/props`);
+    info.thinkingLevels ??= levelsOf(props);
     if (props?.default_generation_settings || props?.chat_template_caps) {
       if (!this.loadUrl) info.contextWindow = props.default_generation_settings?.n_ctx || info.contextWindow;
       if (props.modalities?.vision !== undefined) info.supportsVision = props.modalities.vision;

@@ -18,6 +18,9 @@ interface Part {
   functionResponse?: { name: string; response: Record<string, unknown> };
 }
 
+/** Thinking budgets for levels saved earlier (Gemini reports no levels per model, so none are offered now). */
+const GEMINI_BUDGETS: Record<string, number> = { off: 0, low: 1024, medium: 8192, high: 24576 };
+
 export class GeminiProvider implements Provider {
   readonly id = "gemini";
   /** A tool's pictures go with its response, as image parts of the same turn. */
@@ -40,7 +43,8 @@ export class GeminiProvider implements Provider {
           [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }]
         : undefined,
       generationConfig: {
-        ...(req.thinking ? { thinkingConfig: { thinkingBudget: { off: 0, low: 1024, medium: 8192, high: 24576 }[req.thinking], includeThoughts: req.thinking !== "off" } } : {}),
+        // (Levels only from a setting saved earlier: Gemini doesn't report levels per model, so none are offered.)
+        ...(req.thinking && GEMINI_BUDGETS[req.thinking] !== undefined ? { thinkingConfig: { thinkingBudget: GEMINI_BUDGETS[req.thinking], includeThoughts: req.thinking !== "off" } } : {}),
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
         ...(req.maxOutputTokens !== undefined ? { maxOutputTokens: req.maxOutputTokens } : {}),
       },

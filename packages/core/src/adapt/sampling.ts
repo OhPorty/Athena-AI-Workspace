@@ -4,7 +4,7 @@
 // settings: a presence penalty, for one, pushes a model away from words it has
 // already used, and code has to use the same names again and again.
 
-import type { Sampling, ThinkingLevel } from "../providers/types.ts";
+import { thinkingOff, type Sampling, type ThinkingLevel } from "../providers/types.ts";
 
 const PUBLISHED: { model: RegExp; thinking: Sampling }[] = [
   // huggingface.co/Qwen/Qwen3.6-35B-A3B, "precise coding tasks", with thinking.
@@ -16,7 +16,7 @@ const PUBLISHED: { model: RegExp; thinking: Sampling }[] = [
 /** The person's own settings win, one by one, over the published ones. Undefined when there are neither. */
 export function samplingFor(model: string, thinking: ThinkingLevel | undefined, own: Sampling = {}): Sampling | undefined {
   // Published for the model thinking; with thinking off its makers say otherwise, so nothing is assumed.
-  const published = thinking === "off" ? undefined : PUBLISHED.find((p) => p.model.test(model))?.thinking;
+  const published = thinkingOff(thinking) ? undefined : PUBLISHED.find((p) => p.model.test(model))?.thinking;
   const out: Sampling = { ...published };
   for (const [k, v] of Object.entries(own) as [keyof Sampling, number | undefined][]) if (v !== undefined) out[k] = v;
   return Object.keys(out).length ? out : undefined;

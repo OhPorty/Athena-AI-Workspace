@@ -195,6 +195,7 @@ export class LiveSession {
       thinking: set.thinking,
       maxContextWindow: set.maxContextWindow,
       supportsThinking: set.supportsThinking,
+      thinkingLevels: set.thinkingLevels,
       supportsVision: set.supportsVision,
       pendingSettings: this.pendingSettings,
       messages: this.agent.agent.messages,
@@ -291,6 +292,8 @@ export class LiveSession {
       this.busy = false;
       this.unattended = false;
       this.controller = undefined;
+      // A model the turn loaded may now say which thinking levels it takes: clients get them to offer.
+      if (await this.agent.refreshModel().catch(() => false)) this.broadcast({ type: "settings", settings: this.agent.settings() });
       const pending = this.pendingSettings;
       this.pendingSettings = undefined;
       if (pending) {

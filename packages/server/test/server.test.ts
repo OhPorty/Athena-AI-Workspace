@@ -210,6 +210,9 @@ describe("settings during a reply", () => {
       async listModels() {
         return [];
       },
+      async describe(model) {
+        return { id: model, supportsThinking: true, thinkingLevels: ["low", "high"] };
+      },
     };
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-pending-"));
     const workspace = path.join(dir, "ws");

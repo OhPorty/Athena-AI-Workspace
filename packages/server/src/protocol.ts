@@ -34,6 +34,8 @@ export interface SessionDetail extends SessionSummary {
   maxContextWindow?: number;
   /** False when the model doesn't think. */
   supportsThinking?: boolean;
+  /** The thinking levels the model's engine reported for it, lowest first; undefined until it has. */
+  thinkingLevels?: string[];
   /** False when the model can't see images. */
   supportsVision?: boolean;
   /** A settings change waiting for the running turn to end. */

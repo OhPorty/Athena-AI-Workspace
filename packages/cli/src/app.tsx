@@ -39,7 +39,7 @@ export interface AppProps {
 const HELP = [
   "Enter sends · end a line with \\ for a new line · ↑/↓ history",
   "Shift+Tab cycles the permission mode · Esc stops a turn · Ctrl+O shows thinking · Ctrl+C twice quits",
-  "/model [name]  /think [off|low|medium|high|default]  /ctx [size, e.g. 64k]",
+  "/model [name]  /think [level|default]  /ctx [size, e.g. 64k]",
   "/image <file> [message] attaches a picture (paste a path or drag the file in)",
   "/config [key] [value] changes settings · /settings shows the settings page link",
   "/rc turns on remote control (drive this conversation from your phone or the website) · /rc off",
@@ -67,7 +67,7 @@ export function App({ client, session: initial, resumed, initialPrompt, remoteCo
     },
   ]);
   const [mode, setMode] = useState<PermissionMode>(initial.mode);
-  const [conv, setConv] = useState({ model: initial.model, thinking: initial.thinking as string | undefined, contextWindow: initial.contextWindow, max: initial.maxContextWindow, thinks: initial.supportsThinking, sees: initial.supportsVision });
+  const [conv, setConv] = useState({ model: initial.model, thinking: initial.thinking as string | undefined, contextWindow: initial.contextWindow, max: initial.maxContextWindow, thinks: initial.supportsThinking, levels: initial.thinkingLevels, sees: initial.supportsVision });
   const [busy, setBusy] = useState(initial.busy);
   const [liveText, setLiveText] = useState("");
   const [thinking, setThinking] = useState("");
@@ -231,7 +231,7 @@ export function App({ client, session: initial, resumed, initialPrompt, remoteCo
         }
         case "settings": {
           const st = msg.settings;
-          setConv({ model: st.model, thinking: st.thinking, contextWindow: st.contextWindow, max: st.maxContextWindow, thinks: st.supportsThinking, sees: st.supportsVision });
+          setConv({ model: st.model, thinking: st.thinking, contextWindow: st.contextWindow, max: st.maxContextWindow, thinks: st.supportsThinking, levels: st.thinkingLevels, sees: st.supportsVision });
           add({
             kind: "info",
             text: `${msg.pending ? "After this reply: " : ""}${st.model} · thinking ${st.thinking ?? "default"} · ${Math.round(st.contextWindow / 1024)}k context${st.tier ? ` · ${st.tier} model` : ""}`,
@@ -365,15 +365,18 @@ export function App({ client, session: initial, resumed, initialPrompt, remoteCo
       }
       case "/think": {
         const v = rest[0];
+        // The model's default, and the levels its engine reported for it: nothing else is offered.
+        const options = [...(conv.thinks === false ? [] : (conv.levels ?? [])), "default"];
         if (!v) {
-          add({ kind: "info", text: `Thinking: ${conv.thinking ?? "default"}${conv.thinks === false ? " (this model doesn't think)" : ""}. Options: off, low, medium, high, default`, tone: "dim" });
+          const more = conv.thinks !== false && !conv.levels?.length ? " (the model's own levels show here once it has run)" : "";
+          add({ kind: "info", text: `Thinking: ${conv.thinking ?? "default"}${conv.thinks === false ? " (this model doesn't think)" : ""}. Options: ${options.join(", ")}${more}`, tone: "dim" });
           return true;
         }
-        if (!["off", "low", "medium", "high", "default"].includes(v)) {
-          add({ kind: "info", text: "Use /think off, low, medium, high or default.", tone: "error" });
+        if (!options.includes(v)) {
+          add({ kind: "info", text: `Use /think ${options.join(", ")}.`, tone: "error" });
           return true;
         }
-        await client.setSettings(session.id, { thinking: v === "default" ? null : (v as "off") }).catch((e: Error) => add({ kind: "info", text: e.message, tone: "error" }));
+        await client.setSettings(session.id, { thinking: v === "default" ? null : v }).catch((e: Error) => add({ kind: "info", text: e.message, tone: "error" }));
         return true;
       }
       case "/ctx": {

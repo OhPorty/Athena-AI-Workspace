@@ -16,7 +16,7 @@ export interface ModelOverride {
   /** Sampling settings for this model, over the ones Athena knows (top_p and so on). */
   sampling?: Sampling;
   /** Default thinking level for this model. */
-  thinking?: "off" | "low" | "medium" | "high";
+  thinking?: string;
 }
 
 export interface ModelProfile {

@@ -81,7 +81,7 @@ describe("conversation settings", () => {
       return [];
     },
     async describe(model) {
-      return { id: model, contextWindow: 131072, supportsThinking: true };
+      return { id: model, contextWindow: 131072, supportsThinking: true, thinkingLevels: ["low", "high"] };
     },
   });
 
@@ -90,7 +90,7 @@ describe("conversation settings", () => {
     const seen: ChatRequest[] = [];
     const base = { cwd: dir, ask: async () => true, snapshots: false, dbPath: path.join(dir, "a.db"), config: { providers: { ollama: { type: "ollama" as const } } } };
     const s = await createAgent({ ...base, model: "ollama:mid-12b", provider: fake(seen) });
-    expect(s.settings()).toMatchObject({ model: "ollama:mid-12b", contextWindow: 32768, maxContextWindow: 131072, supportsThinking: true, tier: "standard" });
+    expect(s.settings()).toMatchObject({ model: "ollama:mid-12b", contextWindow: 32768, maxContextWindow: 131072, supportsThinking: true, thinkingLevels: ["low", "high"], tier: "standard" });
 
     expect(await s.configure({ thinking: "low", contextWindow: 65536 })).toMatchObject({ thinking: "low", contextWindow: 65536 });
     for await (const _ of s.agent.run("hi"));
@@ -103,6 +103,43 @@ describe("conversation settings", () => {
     await again.configure({ thinking: null });
     const third = await createAgent({ ...base, model: "ollama:mid-12b", provider: fake(seen), resume: s.session.id });
     expect(third.settings().thinking).toBeUndefined();
+  });
+
+  it("offer only the thinking levels the model's engine reported, remember them per model, and learn them once it runs", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "athena-levels-"));
+    let reported: string[] | undefined;
+    const engine = (): Provider => ({
+      id: "engine",
+      async *chat() {
+        yield { type: "text", text: "ok" };
+        yield { type: "done", stopReason: "end" };
+      },
+      async listModels() {
+        return [];
+      },
+      async describe(model) {
+        return { id: model, supportsThinking: true, ...(reported ? { thinkingLevels: reported } : {}) };
+      },
+    });
+    const base = { cwd: dir, ask: async () => true, snapshots: false, dbPath: path.join(dir, "a.db"), config: { providers: { ollama: { type: "ollama" as const } } } };
+    // Not loaded yet: the engine hasn't said, so only the model's own default is taken.
+    const s = await createAgent({ ...base, model: "ollama:q4", provider: engine() });
+    expect(s.settings().thinkingLevels).toBeUndefined();
+    await expect(s.configure({ thinking: "high" })).rejects.toThrow("hasn't reported which thinking levels it takes yet");
+    // Loaded by a turn: now it says, and the levels are offered (and kept for when it isn't loaded). Asked once.
+    reported = ["low", "high", "xhigh"];
+    expect(await s.refreshModel()).toBe(true);
+    expect(await s.refreshModel()).toBe(false);
+    expect(s.settings().thinkingLevels).toEqual(["low", "high", "xhigh"]);
+    expect(await s.configure({ thinking: "xhigh" })).toMatchObject({ thinking: "xhigh" });
+    await expect(s.configure({ thinking: "medium" })).rejects.toThrow("takes these thinking levels: low, high, xhigh, or its own default");
+    expect(s.settings().thinking).toBe("xhigh"); // a refused change changes nothing
+    reported = undefined;
+    const later = await createAgent({ ...base, model: "ollama:q4", provider: engine() });
+    expect(later.settings().thinkingLevels).toEqual(["low", "high", "xhigh"]);
+    // Another model that takes no such level: the level goes back to that model's own default.
+    const other = await later.configure({ model: "ollama:other" });
+    expect(other.thinking).toBeUndefined();
   });
 
   it("switching model changes the help level and keeps the conversation", async () => {

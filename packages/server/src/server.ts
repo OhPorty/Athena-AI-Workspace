@@ -16,7 +16,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, extendPath, shutdownLanguageServers, createProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, THINKING_LEVELS, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
+import { closeMcp, codeVersion, CONFIG_DIR, CONFIG_PATH, extendPath, shutdownLanguageServers, createProvider, openBlobs, openMemories, openNotes, SHOWN_TYPES, PERMISSION_MODES, storePath, openStore, type AthenaConfig, type PermissionMode, type ThinkingLevel } from "@athena/core";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Accounts, LOGIN_DAYS, type Account } from "./accounts.ts";
 import type { ClientMessage, CreateSessionBody, ServerMessage } from "./protocol.ts";
@@ -202,7 +202,7 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
         setImmediate(opts.onShutdown);
         return;
       }
-      if (url.pathname === "/api/models" && req.method === "GET") return send(200, await listModels(opts.config));
+      if (url.pathname === "/api/models" && req.method === "GET") return send(200, await listModels(opts.config, storePath(opts.config, opts.dbPath)));
       // Attached images, by content hash (unguessable; still only for logged-in viewers).
       const blob = url.pathname.match(/^\/api\/blobs\/([\w.]+)$/);
       if (blob && req.method === "GET") {
@@ -333,8 +333,9 @@ export async function startServer(opts: ServerOptions): Promise<{ url: string; p
           if (!PERMISSION_MODES.includes(b.mode as PermissionMode)) return send(400, { error: `mode must be one of ${PERMISSION_MODES.join(", ")}` });
           live.setMode(b.mode as PermissionMode);
         }
-        if (b.thinking !== undefined && b.thinking !== null && !THINKING_LEVELS.includes(b.thinking as ThinkingLevel)) {
-          return send(400, { error: `thinking must be one of ${THINKING_LEVELS.join(", ")}, or null for the model's default` });
+        // Which levels a model takes is the session's to check (its engine reports them); here only the shape.
+        if (b.thinking !== undefined && b.thinking !== null && (typeof b.thinking !== "string" || !b.thinking.trim())) {
+          return send(400, { error: "thinking must be one of the model's thinking levels, or null for the model's default" });
         }
         if (b.model !== undefined || b.thinking !== undefined || b.contextWindow !== undefined) {
           try {
@@ -523,7 +524,7 @@ async function listFolders(dir: string) {
  * Every model the configured providers offer. A provider without its key, or one that doesn't answer, is left out.
  * Embedding models can't chat, so they're listed apart, for research's embeddings.
  */
-async function listModels(config: AthenaConfig) {
+async function listModels(config: AthenaConfig, dbFile: string) {
   const models = new Set<string>();
   const embedModels = new Set<string>();
   if (config.defaultModel) models.add(config.defaultModel);
@@ -536,7 +537,9 @@ async function listModels(config: AthenaConfig) {
       }
     }),
   );
-  return { defaultModel: config.defaultModel, subagentModel: config.subagentModel, models: [...models], embedModels: [...embedModels] };
+  // The thinking levels each model's engine has reported (known once a model has run), for choosing one per model.
+  const thinkingLevels = openStore(dbFile).allThinkingLevels();
+  return { defaultModel: config.defaultModel, subagentModel: config.subagentModel, models: [...models], embedModels: [...embedModels], thinkingLevels };
 }
 
 async function readJson(req: http.IncomingMessage, max = 1_000_000): Promise<unknown> {

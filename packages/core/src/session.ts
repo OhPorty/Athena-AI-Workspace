@@ -112,6 +112,11 @@ export interface AgentSession {
   setMode: (mode: PermissionMode) => void;
   /** The conversation's model, thinking level and context window, plus what the model allows. */
   settings: () => ConversationSettings;
+  /**
+   * Ask the model's engine again what it reports (a model loaded since the conversation started now says which
+   * thinking levels it takes). True when something changed, so clients get the new settings.
+   */
+  refreshModel: () => Promise<boolean>;
   /** Change model, thinking level or context window for this conversation (saved with it). */
   configure: (update: { model?: string; thinking?: ThinkingLevel | null; contextWindow?: number }) => Promise<ConversationSettings>;
   /** Custom slash commands from .athena/commands and ~/.athena/commands. */
@@ -131,6 +136,8 @@ export interface ConversationSettings {
   maxContextWindow?: number;
   /** False when the model doesn't think, so a thinking level does nothing. */
   supportsThinking?: boolean;
+  /** The thinking levels the model's engine reported for it, lowest first; undefined until it has. */
+  thinkingLevels?: string[];
   /** False when the model can't see images; undefined when unknown. */
   supportsVision?: boolean;
   tier: string;
@@ -208,7 +215,15 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     if (!session) throw new Error(opts.resume === "latest" ? "No earlier conversation in this workspace." : `No session ${opts.resume}.`);
   }
   const resumed = !!session;
-  let current = await chooseModel(config, opts.model, opts.provider);
+  // Levels an engine reports are kept per model, so they're known (and offered) while the model isn't loaded too.
+  const withLevels = (c: ModelChoice): ModelChoice => {
+    if (c.info.thinkingLevels?.length) store.saveThinkingLevels(c.spec, c.info.thinkingLevels);
+    else c.info.thinkingLevels = store.thinkingLevels(c.spec);
+    return c;
+  };
+  let current = withLevels(await chooseModel(config, opts.model, opts.provider));
+  /** Models asked again for their levels after a turn (see refreshModel). */
+  const refreshed = new Set<string>();
   session ??= store.createSession(opts.cwd, current.spec, opts.accountId);
   const saved = session.settings ?? {};
   let contextWindow = Math.min(saved.contextWindow ?? current.defaultWindow, current.maxWindow);
@@ -438,6 +453,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     contextWindow,
     maxContextWindow: current.info.contextWindow,
     supportsThinking: current.info.supportsThinking,
+    thinkingLevels: current.info.thinkingLevels,
     supportsVision: current.info.supportsVision,
     tier: current.profile.tier,
     tierWhy: current.profile.why,
@@ -457,19 +473,41 @@ export async function createAgent(opts: CreateAgentOptions): Promise<AgentSessio
     get contextWindow() {
       return contextWindow;
     },
+    refreshModel: async () => {
+      // Once per model, while its levels aren't known: after a turn it has loaded, and then it says if it ever will.
+      if (current.info.thinkingLevels?.length || refreshed.has(current.spec)) return false;
+      refreshed.add(current.spec);
+      const info = await current.provider.describe?.(current.model).catch(() => undefined);
+      const levels = info?.thinkingLevels;
+      if (!levels?.length) return false;
+      current.info.thinkingLevels = levels;
+      store.saveThinkingLevels(current.spec, levels);
+      return true;
+    },
     configure: async (update) => {
       const userWindow = update.contextWindow ?? (session!.settings?.contextWindow);
-      if (update.model && update.model !== current.spec) {
-        current = await chooseModel(config, update.model);
+      const next = update.model && update.model !== current.spec ? withLevels(await chooseModel(config, update.model)) : current;
+      // Nothing changes unless all of it can: a thinking level is one the model's engine reported for it.
+      if (update.contextWindow !== undefined && !(Number.isFinite(update.contextWindow) && update.contextWindow >= 2048)) throw new Error("The context window must be at least 2048 tokens.");
+      if (update.thinking) {
+        const levels = next.info.thinkingLevels;
+        if (!levels?.includes(update.thinking)) {
+          throw new Error(
+            levels?.length
+              ? `${next.spec} takes these thinking levels: ${levels.join(", ")}, or its own default.`
+              : `${next.spec} hasn't reported which thinking levels it takes yet; they're offered once it has run. Until then it thinks at its own default.`,
+          );
+        }
+      }
+      if (next !== current) {
+        current = next;
         // A window the person chose stays; otherwise the new model's own default applies.
         contextWindow = Math.min(userWindow ?? current.defaultWindow, current.maxWindow);
-        if (update.thinking === undefined && !session!.settings?.thinking) thinking = current.override.thinking;
+        // A level chosen for the last model stays only where this one takes it too; else this model's own setting.
+        if (update.thinking === undefined && !(thinking && current.info.thinkingLevels?.includes(thinking))) thinking = current.override.thinking;
         agent.configure({ provider: current.provider, model: current.model, profile: current.profile, contextWindow, temperature: current.override.temperature, sampling: current.override.sampling });
       }
-      if (update.contextWindow) {
-        if (!Number.isFinite(update.contextWindow) || update.contextWindow < 2048) throw new Error("The context window must be at least 2048 tokens.");
-        contextWindow = Math.min(Math.round(update.contextWindow), current.maxWindow);
-      }
+      if (update.contextWindow) contextWindow = Math.min(Math.round(update.contextWindow), current.maxWindow);
       if (update.thinking !== undefined) thinking = update.thinking ?? undefined;
       agent.configure({ contextWindow, thinking: thinking ?? null });
       const keep: SessionSettings = {
